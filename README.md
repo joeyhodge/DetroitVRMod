@@ -153,3 +153,14 @@ rejects the headset's eye geometry, try Synced or AFR.
 
 See [credits](CREDITS.md), [third-party notices](THIRD_PARTY_NOTICES.md) and
 the [license](LICENSE).
+
+
+  Copyright (c) 2026 DetroitVR (@joeyhodge)
+  DetroitVR Community License 1.0
+
+  Free to use, modify, and redistribute with attribution.
+  Sale and paid access require prior written permission.
+ 
+https://github.com/joeyhodge
+ See LICENSE.md for complete terms.
+
