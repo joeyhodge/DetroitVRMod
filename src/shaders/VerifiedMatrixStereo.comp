@@ -1,0 +1,182 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct S_VIEWPORT_MATRICES {
+    mat4 view_projection[2];
+    mat4 previous_view_projection[2];
+    mat4 view[2];
+    uvec4 camera_shifted;
+};
+
+struct S_MATRICES {
+    mat4 model_view_projection;
+    mat4 previous_model_view_projection;
+    mat4 model_view;
+    mat4 inverse_model_view;
+};
+
+layout(set = 0, binding = 52, std140) uniform CountBuffer {
+    uint count;
+} count_buffer;
+
+layout(set = 0, binding = 24, std430) readonly buffer ObjectIndices {
+    uint values[];
+} object_indices;
+
+layout(set = 0, binding = 25, std430) readonly buffer ViewportIndices {
+    uint values[];
+} viewport_indices;
+
+layout(set = 0, binding = 26, std430) readonly buffer ModelMatrices {
+    mat4 values[];
+} model_matrices;
+
+layout(set = 0, binding = 27, std430) readonly buffer PreviousModelMatrices {
+    mat4 values[];
+} previous_model_matrices;
+
+layout(set = 0, binding = 28, std430) readonly buffer ViewportMatrices {
+    S_VIEWPORT_MATRICES values[];
+} viewport_matrices;
+
+layout(set = 0, binding = 44, std430) buffer OutputMatrices {
+    S_MATRICES values[];
+} output_matrices;
+
+const uint control_magic = 0x44565243;
+
+bool finite_matrix(mat4 value) {
+    for (uint column = 0; column < 4; ++column) {
+        for (uint row = 0; row < 4; ++row) {
+            if (isnan(value[column][row]) || isinf(value[column][row]) ||
+                abs(value[column][row]) > 100000.0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool rigid_transform(mat4 value) {
+    if (!finite_matrix(value) ||
+        abs(value[0][3]) > 0.001 ||
+        abs(value[1][3]) > 0.001 ||
+        abs(value[2][3]) > 0.001 ||
+        abs(value[3][3] - 1.0) > 0.001) {
+        return false;
+    }
+
+    vec3 right = value[0].xyz;
+    vec3 up = value[1].xyz;
+    vec3 forward = value[2].xyz;
+    return abs(length(right) - 1.0) < 0.03 &&
+        abs(length(up) - 1.0) < 0.03 &&
+        abs(length(forward) - 1.0) < 0.03 &&
+        abs(dot(right, up)) < 0.03 &&
+        abs(dot(right, forward)) < 0.03 &&
+        abs(dot(up, forward)) < 0.03;
+}
+
+bool perspective_projection(mat4 value) {
+    return finite_matrix(value) &&
+        abs(value[3][3]) < 0.001 &&
+        abs(abs(value[2][3]) - 1.0) < 0.03 &&
+        abs(value[0][0]) >= 0.25 &&
+        abs(value[0][0]) <= 16.0 &&
+        abs(value[1][1]) >= 0.25 &&
+        abs(value[1][1]) <= 16.0;
+}
+
+void main() {
+    const uint matrix_index = gl_GlobalInvocationID.x;
+    if (matrix_index >= count_buffer.count) {
+        return;
+    }
+
+    const uint object_index = object_indices.values[matrix_index];
+    const uint viewport_index = viewport_indices.values[matrix_index];
+    const mat4 model = model_matrices.values[object_index];
+    const S_VIEWPORT_MATRICES viewport =
+        viewport_matrices.values[viewport_index];
+    const mat4 previous_model = viewport.camera_shifted.x > 0
+        ? model
+        : previous_model_matrices.values[object_index];
+
+    // This is Detroit's original normal matrix-compute path. It remains the
+    // complete fallback whenever the private viewport clone has no valid
+    // DetroitVR control payload.
+    const mat4 original_model_view = viewport.view[0] * model;
+    const mat4 original_model_view_projection =
+        viewport.view_projection[0] * model;
+    const mat4 original_inverse_model_view =
+        inverse(original_model_view);
+    output_matrices.values[matrix_index].model_view_projection =
+        original_model_view_projection;
+    output_matrices.values[matrix_index].previous_model_view_projection =
+        viewport.previous_view_projection[0] * previous_model;
+    output_matrices.values[matrix_index].model_view = original_model_view;
+    output_matrices.values[matrix_index].inverse_model_view =
+        original_inverse_model_view;
+
+    // Only binding 28 is redirected to a private clone. Record zero carries
+    // the submit-time payload in fields ignored by Detroit's normal shader,
+    // so the game's source viewport buffer is never modified.
+    const uvec4 control_flags =
+        viewport_matrices.values[0].camera_shifted;
+    if (control_flags.y != control_magic || control_flags.w >= 2) {
+        return;
+    }
+
+    const mat4 local_pose =
+        viewport_matrices.values[0].view_projection[1];
+    const mat4 inverse_local_pose =
+        viewport_matrices.values[0].view[1];
+    const mat4 original_view = viewport.view[0];
+    if (!rigid_transform(local_pose) ||
+        !rigid_transform(inverse_local_pose) ||
+        !rigid_transform(original_view) ||
+        !finite_matrix(original_inverse_model_view)) {
+        return;
+    }
+
+    mat4 projection =
+        original_model_view_projection * original_inverse_model_view;
+    if (!perspective_projection(projection)) {
+        return;
+    }
+
+    if (control_flags.z != 0) {
+        const vec4 fov =
+            viewport_matrices.values[0].previous_view_projection[1][0];
+        projection[0][0] = fov.x;
+        projection[1][1] = fov.y;
+        projection[2][0] = fov.z;
+        projection[2][1] = fov.w;
+        if (!perspective_projection(projection)) {
+            return;
+        }
+    }
+
+    const mat4 adjusted_model_view =
+        inverse_local_pose * original_model_view;
+    const mat4 adjusted_model_view_projection =
+        projection * adjusted_model_view;
+    const mat4 adjusted_inverse_model_view =
+        original_inverse_model_view * local_pose;
+    if (!finite_matrix(adjusted_model_view) ||
+        !finite_matrix(adjusted_model_view_projection) ||
+        !finite_matrix(adjusted_inverse_model_view)) {
+        return;
+    }
+
+    output_matrices.values[matrix_index].model_view_projection =
+        adjusted_model_view_projection;
+    // Alternating eyes cannot share Detroit's previous-camera transform.
+    // Suppress only camera history while retaining a coherent current eye.
+    output_matrices.values[matrix_index].previous_model_view_projection =
+        adjusted_model_view_projection;
+    output_matrices.values[matrix_index].model_view = adjusted_model_view;
+    output_matrices.values[matrix_index].inverse_model_view =
+        adjusted_inverse_model_view;
+}

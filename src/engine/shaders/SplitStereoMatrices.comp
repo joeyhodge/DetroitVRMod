@@ -1,0 +1,19 @@
+#version 450
+// Detroit's stereo B44 is field-major, NOT a pair of mono records.
+// Produce private arrays for readers expecting a 256-byte B24 stride.
+layout(local_size_x=64) in;
+struct Pair { mat4 mvp[2], previous[2], view[2], inverseView[2]; };
+struct Mono { mat4 mvp, previous, view, inverseView; };
+layout(std430,set=0,binding=44) readonly buffer Source { Pair inputPair[]; };
+layout(std430,set=0,binding=0) writeonly buffer Left { Mono leftEye[]; };
+layout(std430,set=0,binding=1) writeonly buffer Right { Mono rightEye[]; };
+layout(set=0,binding=52) uniform Counts { uint count; };
+
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+    if(i>=count || i>=inputPair.length() || i>=leftEye.length() || i>=rightEye.length()) return;
+    leftEye[i]=Mono(inputPair[i].mvp[0],inputPair[i].previous[0],
+                    inputPair[i].view[0],inputPair[i].inverseView[0]);
+    rightEye[i]=Mono(inputPair[i].mvp[1],inputPair[i].previous[1],
+                     inputPair[i].view[1],inputPair[i].inverseView[1]);
+}

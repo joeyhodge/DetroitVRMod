@@ -1,0 +1,18 @@
+#version 450
+// Synthetic consumer contract used only by connector tests.
+layout(local_size_x = 1) in;
+struct Camera { mat4 vp; mat4 unjittered; mat4 v; mat4 inverseV; mat4 p; };
+struct Eye {
+    Camera current[2]; Camera previous[2];
+    mat4 jittered[2]; mat4 unjittered[2]; mat4 inverseVP[2];
+    vec4 direction[2]; vec4 position[2];
+};
+struct Pass { Eye eye; };
+struct Generated { mat4 vp; mat4 previousVP; mat4 v; mat4 inverseV; };
+layout(set = 0, binding = 53, std140) uniform PassBlock { Pass passData; };
+layout(set = 0, binding = 44, std430) readonly buffer GeneratedBlock { Generated result[]; };
+layout(set = 0, binding = 70, std430) buffer Pixels { mat4 pixel[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    pixel[i] = passData.eye.current[0].vp * result[i].vp;
+}

@@ -1,0 +1,59 @@
+#version 450
+
+// Frozen replay candidate for shader 501. Keep the target ABI and the
+// half-float metadata expected by shader 513, without the history sampler.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform usampler2D currentReflection;
+layout(set = 0, binding = 4) uniform sampler2D averageLuminance;
+layout(set = 0, binding = 5) uniform sampler2D reflectionMotion;
+layout(set = 0, binding = 16, rgba16f) uniform writeonly image2D colorOutput;
+layout(set = 0, binding = 19, r8ui) uniform writeonly uimage2D tileOutput;
+layout(std140, set = 0, binding = 52) uniform ResolveConstants {
+    layout(offset = 0) vec4 viewport;
+    layout(offset = 32) ivec4 origin;
+    layout(offset = 48) int topFringe;
+    layout(offset = 84) float exposureScale;
+};
+
+shared uint validLanes;
+
+float withHalfFlag(float value, uint flag)
+{
+    uint bits = packHalf2x16(vec2(value, 0.0)) & 0xfffeu;
+    return unpackHalf2x16(bits | flag).x;
+}
+
+void main()
+{
+    if (gl_LocalInvocationIndex == 0u)
+        validLanes = 0u;
+    barrier();
+
+    ivec2 dispatchPixel = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(dispatchPixel, ivec2(viewport.xy)))) {
+        bool fringe = dispatchPixel.y > int(viewport.y - 1.0 - float(topFringe));
+        ivec2 pixel = dispatchPixel + (fringe ? ivec2(0) : origin.xy);
+        vec4 color = vec4(0.0);
+        if (!fringe && texelFetch(reflectionMotion, pixel, 0).x != 512.0) {
+            uvec4 packed = texelFetch(currentReflection, pixel, 0);
+            vec4 current = vec4(unpackHalf2x16(packed.x | (packed.y << 16)),
+                                unpackHalf2x16(packed.z | (packed.w << 16)));
+            float lum = max(0.001, max(exposureScale, texelFetch(averageLuminance, ivec2(0), 0).g));
+            float peak = max(current.r, max(current.g, current.b));
+            vec3 mapped = current.rgb * (lum * (1.0 / (1.0 + peak * lum)));
+            float confidence = current.a * current.a;
+            mapped = (mapped * confidence) / max(0.0001, confidence);
+            float peakMapped = max(mapped.r, max(mapped.g, mapped.b));
+            vec3 decoded = mapped * (1.0 / (lum * (1.0 - peakMapped)));
+            color = vec4(withHalfFlag(decoded.r, 0u), withHalfFlag(decoded.g, 1u),
+                         decoded.b, withHalfFlag(current.a, packed.w & 1u));
+            // Valid reflection, with no history clamp event (bit 128).
+            atomicOr(validLanes, 64u);
+        }
+        imageStore(colorOutput, pixel, color);
+    }
+
+    barrier();
+    if (gl_LocalInvocationIndex == 0u)
+        imageStore(tileOutput, ivec2(gl_WorkGroupID.xy), uvec4(validLanes, 0, 0, 0));
+}

@@ -1,0 +1,395 @@
+#include "layer/StockAtlas.hpp"
+#include "layer/StockAtlasReflection.hpp"
+#include "layer/StockAtlasMarker.hpp"
+#include "layer/LayerState.hpp"
+#include "common/Log.hpp"
+
+#include <cstring>
+#include <sstream>
+#include <unordered_map>
+
+namespace detroitvr::atlas {
+namespace {
+constexpr unsigned vertexSlot=15,capacity=4096;
+#define ATLAS_API(X) X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) \
+    X(FreeMemory) X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateShaderModule) X(DestroyShaderModule) \
+    X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) X(CmdSetScissor) X(CmdSetViewport) \
+    X(CmdBindVertexBuffers)
+struct Api {
+#define FIELD(fn) PFN_vk##fn fn{};
+    ATLAS_API(FIELD)
+#undef FIELD
+    bool load(const DeviceState& dev) {
+#define LOAD(fn) fn=reinterpret_cast<PFN_vk##fn>(dev.next_get_device_proc_addr(dev.device,"vk" #fn)); if(!fn) return false;
+        ATLAS_API(LOAD)
+#undef LOAD
+        return true;
+    }
+};
+#undef ATLAS_API
+struct Pass {bool z{};uint32_t colors{};};
+struct Program {
+    VkPipeline original{},alternate{};
+    bool depth{},color{},blend{},cloth{};
+    LightProgram light{};
+};
+struct Record {
+    std::optional<VkViewport> viewport;
+    std::optional<VkRect2D> scissor;
+    Program p;
+    Ticket ticket;
+    uint32_t draws{};
+    bool reserved{};
+    void inherit(const Ticket& f,uint32_t n) {
+        if(!f || !n) return;
+        if(ticket && ticket!=f) {ticket->conflict=true;f->conflict=true;}
+        else {ticket=f;draws+=n;}
+    }
+    void unset() {viewport.reset();scissor.reset();p={};}
+};
+struct State {
+    Api api;
+    VkDevice device{};
+    VkBuffer stream{};
+    VkDeviceMemory memory{};
+    void* data{};
+    // Constant attributes use a zero stride. Append only, so even a pending
+    // or resubmitted secondary can never see a rewritten camera value.
+    std::array<ClipRows,capacity> rows{};
+    unsigned used{};
+    std::optional<VkDeviceSize> row(const ClipRows& in) {
+        for(unsigned i=0;i<used;++i) if(rows[i].same(in)) return i*sizeof(ClipRows);
+        if(used==capacity) return {};
+        const auto offset=used*sizeof(ClipRows);
+        rows[used++]=in;
+        std::memcpy(static_cast<std::byte*>(data)+offset,&in,sizeof(in));
+        return offset;
+    }
+    std::unordered_map<VkShaderModule,std::shared_ptr<const Variant>> variants;
+    std::unordered_map<VkShaderModule,LightProgram> effects;
+    std::unordered_map<VkRenderPass,Pass> passes;
+    std::unordered_map<VkPipeline,Program> programs;
+    std::unordered_map<VkCommandBuffer,Record> recordings;
+    uint32_t created{},refused{},failures{},modules{},depthPasses{},missNotes{};
+} state;
+std::mutex gate;
+void clear() {
+    auto& s=state;
+    for(auto& [_,p]:s.programs) if(p.alternate) s.api.DestroyPipeline(s.device,p.alternate,nullptr);
+    if(s.data) s.api.UnmapMemory(s.device,s.memory);
+    if(s.stream) s.api.DestroyBuffer(s.device,s.stream,nullptr);
+    if(s.memory) s.api.FreeMemory(s.device,s.memory,nullptr);
+    s=State{};
+}
+bool setup(const DeviceState& dev) {
+    auto& s=state;
+    if(!s.api.load(dev)) return false;
+    s.device=dev.device;
+    VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    b.size=capacity*sizeof(ClipRows);b.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    if(s.api.CreateBuffer(s.device,&b,nullptr,&s.stream)!=VK_SUCCESS) return false;
+    VkMemoryRequirements req{};
+    s.api.GetBufferMemoryRequirements(s.device,s.stream,&req);
+    auto& m=dev.memory_properties;
+    constexpr auto bits=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for(uint32_t i=0;i<m.memoryTypeCount;i++) {
+        if(!(req.memoryTypeBits&(1u<<i)) || (m.memoryTypes[i].propertyFlags&bits)!=bits) continue;
+        VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        a.allocationSize=req.size;a.memoryTypeIndex=i;
+        if(s.api.AllocateMemory(s.device,&a,nullptr,&s.memory)!=VK_SUCCESS) return false;
+        return s.api.BindBufferMemory(s.device,s.stream,s.memory,0)==VK_SUCCESS &&
+            s.api.MapMemory(s.device,s.memory,0,req.size,0,&s.data)==VK_SUCCESS;
+    }
+    return false;
+}
+
+VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Variant& vertex,const Variant* fragment) {
+    const auto* input=src.pVertexInputState;
+    const auto* viewport=src.pViewportState;
+    const auto* dyn=src.pDynamicState;
+    if(!input || input->pNext || input->vertexBindingDescriptionCount>15 ||
+       input->vertexAttributeDescriptionCount>14 || !dyn || !viewport ||
+       viewport->viewportCount!=1 || viewport->scissorCount!=1 ||
+       (src.flags&(VK_PIPELINE_CREATE_LIBRARY_BIT_KHR|VK_PIPELINE_CREATE_DERIVATIVE_BIT)) ||
+       src.pNext || src.stageCount>2 || src.pStages[vs].pSpecializationInfo) return {};
+    bool vp{},sc{};
+    for(uint32_t i=0;i<dyn->dynamicStateCount;++i) {
+        auto d=dyn->pDynamicStates[i];
+        vp|=d==VK_DYNAMIC_STATE_VIEWPORT;
+        sc|=d==VK_DYNAMIC_STATE_SCISSOR;
+        if(d==VK_DYNAMIC_STATE_VERTEX_INPUT_EXT || d==VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE) return {};
+    }
+    if(!vp || !sc) return {};
+    VkVertexInputAttributeDescription attrs[16]{};
+    VkVertexInputBindingDescription binds[16]{};
+    auto vi=*input;
+    for(uint32_t j=0;j<vi.vertexAttributeDescriptionCount;++j) {
+        attrs[j]=vi.pVertexAttributeDescriptions[j];
+        if(attrs[j].location>=14) return {};
+    }
+    for(uint32_t j=0;j<vi.vertexBindingDescriptionCount;++j) {
+        binds[j]=vi.pVertexBindingDescriptions[j];
+        if(binds[j].binding==vertexSlot) return {};
+    }
+    attrs[vi.vertexAttributeDescriptionCount++]={14,vertexSlot,VK_FORMAT_R32G32B32A32_SFLOAT,0};
+    attrs[vi.vertexAttributeDescriptionCount++]={15,vertexSlot,VK_FORMAT_R32G32B32A32_SFLOAT,16};
+    binds[vi.vertexBindingDescriptionCount++]={vertexSlot,0,VK_VERTEX_INPUT_RATE_VERTEX};
+    vi.pVertexBindingDescriptions=binds;
+    vi.pVertexAttributeDescriptions=attrs;
+
+    auto& s=state;
+    VkShaderModule module{};
+    VkShaderModuleCreateInfo code{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    code.codeSize=vertex.code.size()*4;code.pCode=vertex.code.data();
+    if(s.api.CreateShaderModule(s.device,&code,nullptr,&module)!=VK_SUCCESS) return {};
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    std::copy_n(src.pStages,src.stageCount,stages);
+    stages[vs].module=module;
+    VkShaderModule pixel{};
+    if(fragment) {
+        code.codeSize=fragment->code.size()*4;code.pCode=fragment->code.data();
+        if(s.api.CreateShaderModule(s.device,&code,nullptr,&pixel)!=VK_SUCCESS) {
+            s.api.DestroyShaderModule(s.device,module,nullptr);
+            return {};
+        }
+        stages[1-vs].module=pixel;
+    }
+    auto ci=src;
+    ci.pStages=stages;ci.pVertexInputState=&vi;
+    ci.flags=0;ci.basePipelineHandle={};ci.basePipelineIndex=-1;
+    VkPipeline result{};
+    const auto status=s.api.CreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&ci,nullptr,&result);
+    if(pixel) s.api.DestroyShaderModule(s.device,pixel,nullptr);
+    s.api.DestroyShaderModule(s.device,module,nullptr);
+    if(status!=VK_SUCCESS) {
+        if(result) s.api.DestroyPipeline(s.device,result,nullptr);
+        return {};
+    }
+    return result;
+}
+} // namespace
+
+void open(const DeviceState& dev) noexcept try {
+    std::scoped_lock guard(gate);
+    if(state.device) return;
+    if(!setup(dev)) {
+        clear();
+        log::write(log::Level::Warning,"Native atlas: no compatible vertex stream; stock only");
+    } else log::write(log::Level::Info,"Native atlas: private vertex stream ready");
+} catch(...) {}
+void shutdown(VkDevice d) noexcept {
+    std::scoped_lock guard(gate);
+    if(d==state.device) {Recorder::active.store({});clear();}
+}
+void pass(VkDevice d,VkRenderPass h,const VkRenderPassCreateInfo* p) noexcept try {
+    std::scoped_lock guard(gate);
+    if(d!=state.device) return;
+    state.passes.erase(h);
+    if(!p || p->subpassCount!=1 || !p->pSubpasses || !p->pAttachments) return;
+    auto& sub=p->pSubpasses[0];
+    auto z=sub.pDepthStencilAttachment;
+    if(!z || z->attachment>=p->attachmentCount || p->pAttachments[z->attachment].format!=VK_FORMAT_D32_SFLOAT_S8_UINT) return;
+    state.passes[h]={true,sub.colorAttachmentCount};
+    ++state.depthPasses;
+} catch(...) {}
+void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) noexcept try {
+    std::shared_ptr<const Variant> v;
+    LightProgram fx{};
+    if(info && !info->flags && !info->pNext && info->pCode && !(info->codeSize%4)) {
+        const std::span<const uint32_t> words{info->pCode,info->codeSize/4};
+        fx=light_program(words,true);
+        auto adjusted=marker_coverage_variant(words);
+        if(!adjusted) adjusted=fx==LightProgram::Reflection || light_program(words,false)==LightProgram::Reflection ?
+            reflection_variant(words,fx==LightProgram::Reflection) : vertex_variant(words);
+        if(adjusted) v=std::make_shared<Variant>(std::move(*adjusted));
+    }
+    std::scoped_lock guard(gate);
+    if(d!=state.device) return;
+    if(v) {state.variants[h]=std::move(v);++state.modules;}
+    else state.variants.erase(h);
+    if(fx!=LightProgram::None) state.effects[h]=fx;
+    else state.effects.erase(h);
+} catch(...) {}
+void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noexcept try {
+    std::unique_lock guard(gate);
+    auto& s=state;
+    if(d!=s.device) return;
+    if(auto node=s.programs.extract(h);node && node.mapped().alternate)
+        s.api.DestroyPipeline(d,node.mapped().alternate,nullptr);
+    if(!p || !p->pStages) return;
+    unsigned vs=0;
+    while(vs<p->stageCount && p->pStages[vs].stage!=VK_SHADER_STAGE_VERTEX_BIT) ++vs;
+    if(vs==p->stageCount) return;
+    auto entry=s.variants.find(p->pStages[vs].module);
+    if(entry==s.variants.end()) {++s.refused;return;}
+    auto vertex=entry->second;
+    std::shared_ptr<const Variant> fragment;
+    Program prog{};
+    prog.original=h;
+    prog.light=vertex->light;
+    if(prog.light==LightProgram::Marker) {
+        // The exact VS/FS pair and the live graded attachment are checked
+        // by stock_hud_raster at draw time, not inferred from cpos alone.
+        if(!stock_hud_pipeline(*p) || p->pStages[1-vs].stage!=VK_SHADER_STAGE_FRAGMENT_BIT) return;
+        const auto fs=s.variants.find(p->pStages[1-vs].module);
+        if(fs!=s.variants.end() && fs->second->light==LightProgram::Marker)
+            fragment=fs->second;
+    } else if(prog.light!=LightProgram::None) {
+        if(p->stageCount!=2 || p->pStages[1-vs].stage!=VK_SHADER_STAGE_FRAGMENT_BIT) return;
+        auto fs=s.effects.find(p->pStages[1-vs].module);
+        if(fs==s.effects.end() || fs->second!=prog.light) return;
+        if(prog.light==LightProgram::Reflection) {
+            auto replacement=s.variants.find(fs->first);
+            if(replacement==s.variants.end() || p->pStages[1-vs].pSpecializationInfo) return;
+            fragment=replacement->second;
+        }
+        prog.color=true;
+    } else {
+        const auto it=s.passes.find(p->renderPass);
+        if(it==s.passes.end() || !p->pDepthStencilState || !p->pDepthStencilState->depthTestEnable) return;
+        prog.depth=p->pDepthStencilState->depthWriteEnable!=0;
+        prog.color=it->second.colors!=0;prog.cloth=!vertex->matrices;
+    }
+    if(prog.color && p->pColorBlendState && p->pColorBlendState->attachmentCount &&
+       p->pColorBlendState->pAttachments)
+        prog.blend=p->pColorBlendState->pAttachments[0].blendEnable!=0;
+    guard.unlock();
+    prog.alternate=clone(*p,vs,*vertex,fragment.get());
+    // Never lose stereo placement just because an optional coverage shader
+    // was rejected. Keep the same per-eye vertex path with stock shading.
+    if(!prog.alternate && fragment && prog.light==LightProgram::Marker) {
+        fragment.reset();
+        prog.alternate=clone(*p,vs,*vertex,nullptr);
+    }
+    guard.lock();
+    if(prog.alternate) ++s.created;
+    else ++s.failures;
+    s.programs.emplace(h,prog);
+    if(fragment || (s.created+s.failures)%1000==1) {
+        std::ostringstream msg;
+        msg<<"Native atlas pipelines: modules="<<s.modules<<" created="<<s.created
+            <<" failed="<<s.failures<<" other="<<s.refused<<" depthPasses="<<s.depthPasses
+            <<" reflection="<<bool(fragment && prog.alternate && prog.light==LightProgram::Reflection)
+            <<" markerCoverage="<<bool(fragment && prog.alternate && prog.light==LightProgram::Marker);
+        log::write(log::Level::Info,msg.str());
+    }
+} catch(...) {}
+void begin(VkCommandBuffer cb) noexcept try {
+    std::scoped_lock guard(gate);state.recordings[cb]={};
+} catch(...) {}
+void reserve_vertex_input(VkCommandBuffer cb,uint32_t first,uint32_t count) noexcept {
+    if(first>vertexSlot || vertexSlot-first>=count) return;
+    std::scoped_lock guard(gate);
+    if(auto i=state.recordings.find(cb);i!=state.recordings.end()) i->second.reserved=true;
+}
+void viewport(VkCommandBuffer cb,const VkViewport* v) noexcept {
+    std::scoped_lock guard(gate);
+    if(auto i=state.recordings.find(cb);i!=state.recordings.end()) {
+        i->second.viewport.reset();
+        if(v) i->second.viewport=*v;
+    }
+}
+void scissor(VkCommandBuffer cb,const VkRect2D* c) noexcept {
+    std::scoped_lock guard(gate);
+    if(auto i=state.recordings.find(cb);i!=state.recordings.end()) {
+        i->second.scissor.reset();
+        if(c) i->second.scissor=*c;
+    }
+}
+void bind(VkCommandBuffer cb,VkPipeline p) noexcept {
+    std::scoped_lock guard(gate);
+    if(auto i=state.recordings.find(cb);i!=state.recordings.end()) {
+        const auto it=state.programs.find(p);
+        i->second.p=it==state.programs.end() ? Program{} : it->second;
+    }
+}
+void executed(VkCommandBuffer cb,std::span<const VkCommandBuffer> seconds) noexcept {
+    std::scoped_lock guard(gate);
+    auto& db=state.recordings;
+    auto i=db.find(cb);
+    if(i==db.end()) return;
+    i->second.unset();
+    for(auto h:seconds) if(auto j=db.find(h);j!=db.end()) i->second.inherit(j->second.ticket,j->second.draws);
+}
+void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
+    std::scoped_lock guard(gate);
+    auto& db=state.recordings;
+    for(auto& sub:info) for(unsigned n=0;n<sub.commandBufferCount;++n) {
+        if(auto i=db.find(sub.pCommandBuffers[n]);i!=db.end() && i->second.ticket) {
+            auto& frame=*i->second.ticket;
+            const auto id=reinterpret_cast<uintptr_t>(queue);
+            if(frame.graphics && frame.graphics!=id) frame.conflict=true;
+            frame.graphics=id;
+            frame.submitted+=i->second.draws;
+        }
+    }
+}
+std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noexcept try {
+    auto f=Recorder::active.load();
+    if(!f || !f->valid()) return {};
+    std::scoped_lock guard(gate);
+    auto i=state.recordings.find(cb);
+    if(i==state.recordings.end()) return {};
+    auto& r=i->second;
+    if((r.p.light==LightProgram::Marker)!=bool(marker)) return {};
+    if(marker && (marker->pair!=f->pair || marker->eye || marker->kind!=StockHudKind::Marker ||
+                  !f->color || !f->marker)) return {};
+    if(!r.p.original || !r.viewport || !r.scissor) return {};
+    auto tiles=split_viewport(*r.viewport,*r.scissor,f->size);
+    if(!tiles) return {};
+    auto rows=f->rows;
+    std::optional<VkDeviceSize> left;
+    const bool fullscreen=r.p.light==LightProgram::Reflection;
+    if(marker) {
+        left=state.row({{1,-1,0,0},{0,1,0,0}});
+        if(!left) {++f->missed;return {};}
+        rows=*f->marker;
+        const float relief=(marker->adjusted.x-marker->original.x)/marker->original.width;
+        for(unsigned side=0;side<2;++side) {
+            auto& v=(*tiles)[side].viewport;
+            v.x+=(side ? -relief : relief)*v.width;
+        }
+    } else if(fullscreen) {
+        // IBL samples both halves in the original fullscreen pass. Do not
+        // repeat the draw or translate its depth/normal texture coordinates.
+        rows=f->probe;
+        ++f->reflections;
+    } else if(r.p.light==LightProgram::Billboard) {
+        left=state.row({{1,-1,0,0},{0,1,0,0}});
+        if(!left) {++f->missed;return {};}
+        rows.x[1]=1;
+        ++f->billboards;
+    } else if(r.p.light==LightProgram::Flare) {
+        // Screen-aligned light halo at infinity, no view-space translation.
+        rows.x[3]=rows.y[3]=0;
+        ++f->flares;
+    }
+    const auto offset=state.row(rows);
+    if(!r.p.alternate || !offset || r.reserved) {++f->missed;return {};}
+    r.inherit(f,1);
+    if(f->conflict) return {};
+    ++f->recorded;
+    if(marker) ++f->markers;
+    if(r.p.color) ++f->color;
+    if(r.p.depth) ++f->depth;
+    if(r.p.blend) ++f->alpha;
+    if(r.p.cloth) ++f->cloth;
+    return Raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
+} catch(...) {return {};}
+void Raster::select(unsigned eye) const noexcept {
+    auto& api=state.api;
+    if(eye || left) {
+        api.CmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,alternate);
+        api.CmdBindVertexBuffers(command,vertexSlot,1,&state.stream,eye ? &offset : &*left);
+    }
+    if(fullscreen) return;
+    api.CmdSetViewport(command,0,1,&tiles[eye].viewport);
+    api.CmdSetScissor(command,0,1,&tiles[eye].scissor);
+}
+void Raster::restore() const noexcept {
+    auto& api=state.api;
+    api.CmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,original);
+    api.CmdSetViewport(command,0,1,&v);
+    api.CmdSetScissor(command,0,1,&c);
+}
+} // namespace detroitvr::atlas

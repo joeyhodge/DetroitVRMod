@@ -1,0 +1,17 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "@DETROITVR_LAYER_NAME@",
+    "type": "GLOBAL",
+    "library_path": "@DETROITVR_LAYER_LIBRARY_PATH@",
+    "api_version": "1.1.0",
+    "implementation_version": "1",
+    "description": "DetroitVR Vulkan OpenXR/OpenVR bridge",
+    "functions": {
+      "vkGetInstanceProcAddr": "vkGetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "vkGetDeviceProcAddr",
+      "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
+    },
+    "disable_environment": { "DETROITVR_DISABLE": "1" }
+  }
+}

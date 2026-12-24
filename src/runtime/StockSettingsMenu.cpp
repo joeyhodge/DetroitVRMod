@@ -1,0 +1,406 @@
+#include "runtime/StockSettingsMenu.hpp"
+#include "runtime/StockDisplayMode.hpp"
+#include "runtime/StockDisplayLaunch.hpp"
+
+#include <Windows.h>
+#include <imgui.h>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <new>
+#include <optional>
+#include <vector>
+
+namespace detroitvr {
+namespace {
+using Row = LiveControls::Row;
+using Page = LiveControls::Page;
+struct Model {
+    Row row;
+    LiveUiLayout layout;
+    StockFraming framing;
+    bool hud_controls;
+    StockHudTuning hud;
+    bool compact{};
+    StockPerformance metrics{};
+    Page page{};
+    uint8_t boost{};
+    bool performance{}, held{};
+    StockCameraTuning camera{};
+    StockShortcuts shortcuts{};
+    uint8_t selected{},occupied{};
+    StockRendering running{},requested{};
+    bool depth_option{};
+    uint8_t route_info{};
+    bool operator==(const Model&) const = default;
+};
+
+constexpr int width = 768, height = 576;
+constexpr auto base = IM_COL32(10, 22, 34, 255);
+constexpr auto white = IM_COL32(238, 247, 253, 255);
+constexpr auto cyan = IM_COL32(101, 227, 235, 255);
+constexpr auto secondary = IM_COL32(173, 201, 219, 255);
+
+void draw_panel(const Model& model) {
+    ImGui::SetNextWindowPos({0,0});
+    ImGui::SetNextWindowSize({width,height});
+    ImGui::Begin("DetroitVR", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    auto* list = ImGui::GetWindowDrawList();
+    list->AddRectFilled({0,0}, {width,5}, cyan);
+    if(model.compact) {
+        const auto& m=model.metrics;
+        char line[128];
+        std::snprintf(line,sizeof(line),"%u.%u pairs/s   P95 %u ms   Missed %u",
+            m.pairs_x10/10,m.pairs_x10%10,m.queue_p95_ms,m.missed);
+        list->AddText({24,16},white,m.active ? line : "DETROIT VR    Waiting for a full 3D interval");
+        std::snprintf(line,sizeof(line),"Gap %u ms   XR upload %u.%02u ms   F9 hide",
+            m.gap_ms,m.upload_us/1000,(m.upload_us/10)%100);
+        list->AddText({24,56},m.missed ? IM_COL32(255,193,114,255) : cyan,
+            m.active && m.upload_us ? line : "XR GPU timing pending or unavailable    F9 hide");
+        ImGui::End();
+        return;
+    }
+    list->AddText({32,23}, cyan, "DETROIT VR");
+    const bool synced=stock_synced_sequential.load(std::memory_order_acquire);
+    const bool native=single_display(stock_display_launch.load(std::memory_order_acquire));
+    const char* title=model.page==Page::Quick ? "Quick settings" :
+        model.page==Page::Reading ? "Full lens / reading" :
+        model.page==Page::Camera ? "Camera / comfort" :
+        model.page==Page::Rendering ? (native ? "Rendering / Native" : synced ? "Rendering / Sync seq" : "Rendering   /   AFR") : "Profiles / controller";
+    list->AddText({width-32-ImGui::CalcTextSize(title).x,23}, white, title);
+    list->AddRectFilled({24,68}, {width-24,70}, IM_COL32(51,77,94,255));
+
+    int index{};
+    const auto row = [&](Row id, const char* label, const char* value) {
+        const float pitch=model.hud_controls ? 44.f : 55.f;
+        const float y = 82.f + pitch * index++;
+        const bool selected = model.row == id;
+        ImGui::SetCursorPos({24,y});
+        ImGui::PushStyleColor(ImGuiCol_Text, selected ? base : white);
+        ImGui::Selectable(label, selected, 0, {width-48,pitch-5});
+        ImGui::PopStyleColor();
+        list->AddText({width-44-ImGui::CalcTextSize(value).x,y+(pitch-32)*.5f}, selected ? base : cyan, value);
+    };
+    if(model.page==Page::Rendering) {
+        const auto& r=model.requested;
+        const auto& m=model.metrics;
+        row(Row::RenderPage,"  Settings page","< Rendering >");
+        row(Row::RouteInfo,"  Route status",model.route_info==1 ?
+            (synced ? "< Sync seq: active >" : "< Sync seq: off >") :
+            model.route_info==2 ? (native ? "< Native: one frame >" : "< Native: off >") :
+                (synced || native ? "< AFR: off >" : "< AFR: active >"));
+        const auto& active=model.running;
+        if(native)
+            row(Row::Spectator,r.unmirrored==active.unmirrored ? "  Desktop hold" : "  Desktop hold *",
+                r.unmirrored ? "< Off >" : "< On >");
+        else
+            row(Row::Spectator,r.unmirrored==active.unmirrored ? "  Desktop" : "  Desktop *",
+                r.unmirrored ? "< Alternating >" : "< Left eye >");
+        row(Row::Focus,r.original_dof==active.original_dof ? "  Depth of field" : "  Depth of field *",
+            r.original_dof ? "< Game >" : "< Sharp >");
+        row(Row::Temporal,r.original_depth==active.original_depth ? "  Current-color TAA" : "  Current-color TAA *",
+            !model.depth_option ? "Game depth" :
+            r.original_depth ? "< Game depth >" : "< Center depth >");
+        row(Row::PairStats,"  Pair stats (F9)",model.performance ? "< On >" : "< Off >");
+        row(Row::RenderReset,"  Reset rendering","Enter / A");
+        row(Row::RenderClose,"  Close settings","Back / B");
+        char stats[96];
+        std::snprintf(stats,sizeof stats,"%u.%u pairs/s  p95 %u ms  Gap %u ms  Missed %u",
+            m.pairs_x10/10,m.pairs_x10%10,m.queue_p95_ms,m.gap_ms,m.missed);
+        if(ImGui::CalcTextSize(stats).x>width-64)
+            std::snprintf(stats,sizeof stats,"Gap %u ms   Missed %u",m.gap_ms,m.missed);
+        list->AddText({32,439},secondary,m.active ? stats : "Waiting for a full 3D interval");
+    } else if(model.page==Page::Camera) {
+        char value[32];
+        row(Row::CameraPage,"  Settings page","< Camera >");
+        std::snprintf(value,sizeof value,"< %d%% >",model.camera.world_percent());
+        row(Row::World,"  World scale",value);
+        std::snprintf(value,sizeof value,"< %d%% >",model.camera.travel_percent());
+        row(Row::Travel,"  Head movement",value);
+        std::snprintf(value,sizeof value,"< %+d cm >",int(model.camera.height));
+        row(Row::Vertical,"  Camera height",value);
+        std::snprintf(value,sizeof value,"< %+d cm >",int(model.camera.forward));
+        row(Row::Forward,"  Camera forward",value);
+        row(Row::CameraReset,"  Reset camera offsets / scale","Enter / A");
+        row(Row::CameraClose,"  Close settings","Back / B");
+    } else if(model.page==Page::Profiles) {
+        char value[32];
+        const auto describe=[](StickAction action) {
+            switch(action) {
+            case StickAction::Menu: return "< Menu >";
+            case StickAction::Recenter: return "< Recenter >";
+            case StickAction::Framing: return "< Framing >";
+            case StickAction::Stats: return "< Stats >";
+            default: return "< Off >";
+            }
+        };
+        row(Row::ProfilesPage,"  Settings page","< Profiles >");
+        const bool saved=model.selected<3 && (model.occupied & (1u<<model.selected));
+        std::snprintf(value,sizeof value,"< %d / 3 >",int(model.selected)+1);
+        row(Row::Slot,"  Camera + HUD preset",value);
+        row(Row::Save,saved ? "  Replace preset" : "  Save preset","Enter / A");
+        row(Row::Load,"  Load preset",saved ? "Enter / A" : "Empty");
+        row(Row::Tap,"  L3 + R3 tap",describe(model.shortcuts.tap));
+        row(Row::Hold,"  L3 + R3 hold",describe(model.shortcuts.hold));
+        std::snprintf(value,sizeof value,"< %.1f s >",model.shortcuts.tenths*.1);
+        row(Row::Duration,"  Hold time",value);
+        row(Row::KeysReset,"  Reset shortcuts","Enter / A");
+        row(Row::ProfilesClose,"  Close settings","Back / B");
+    } else if(model.page==Page::Reading) {
+        char value[32];
+        row(Row::ReadingPage,"  Settings page","< Reading >");
+        std::snprintf(value,sizeof value,"< +%d >",int(model.hud.hint_lift));
+        row(Row::Hints,"  Hint lift",model.hud.hint_lift ? value : "< Default >");
+        std::snprintf(value,sizeof value,"< %d / 3 >",int(model.hud.marker_relief));
+        row(Row::Relief,"  Marker depth relief",model.hud.marker_relief ? value : "< Original >");
+        std::snprintf(value,sizeof value,"< +%d%% >",model.boost*10);
+        row(Row::Boost,model.held ? "  LB / RMB boost (held)" : "  LB / RMB HUD boost",model.boost ? value : "< Off >");
+        row(Row::Stats,"  Pair stats (F9)",model.performance ? "< On >" : "< Off >");
+        row(Row::ResetHud,"  Reset reading / text","Enter / A");
+        row(Row::ReadingClose,"  Close settings","Back / B");
+    } else {
+        char size[64], distance[32], offset[32];
+        std::snprintf(size, sizeof size, "< %.2f m  /  %.0f%% >", model.layout.width, model.layout.safe_fraction*100);
+        std::snprintf(distance, sizeof distance, "< %.1f m >", model.layout.distance);
+        std::snprintf(offset, sizeof offset, "< %+.2f m >", model.layout.vertical_offset);
+        row(Row::Center, "  Recenter view", model.hud_controls ? "Enter / A    < Page >" : "Enter / A");
+        row(Row::Framing, "  3D framing", model.framing == StockFraming::Full ? "< Full lens >" :
+            model.framing == StockFraming::Fitted ? "< Fitted >" : "< Wide >");
+        if(model.hud_controls) {
+            char lift[24], scale[24];
+            std::snprintf(lift,sizeof lift,"< %+d >",int(model.hud.subtitle_lift));
+            std::snprintf(scale,sizeof scale,"< %d%% >",model.hud.scale_percent());
+            row(Row::SubtitleLift, "  Full lens: subtitle lift",model.hud.subtitle_lift ? lift : "< Default >");
+            row(Row::HudScale, "  Full lens: HUD size",scale);
+        }
+        row(Row::Size, "  2D panel width / limit", size);
+        row(Row::Distance, "  2D panel distance", distance);
+        row(Row::Height, "  2D panel height", offset);
+        row(Row::Reset, "  Reset 2D panel", "Enter / A");
+        row(Row::Close, "  Close settings", "Insert / B");
+    }
+    list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
+    const char* help="Arrows / D-pad: move up/down, adjust left/right";
+    if(model.page==Page::Rendering) {
+        help=model.requested!=model.running ? "* Restart Detroit to apply marked changes." :
+            "Desktop, focus and TAA apply at next launch.";
+        if(model.row==Row::RouteInfo) help=model.route_info==1 ? "Two passes, one update. Choose at launch." :
+            model.route_info==2 ? "Two eye tiles, one frame. Choose at launch." :
+            "Adjacent game ticks. Choose at launch.";
+        if(native && model.row==Row::Spectator) help="Hold last packed image across short gaps.";
+    }
+    list->AddText({32,496}, white, help);
+    list->AddText({32,533}, secondary, model.page==Page::Rendering ?
+        "F7: close   F10: next page   B: close" : model.hud_controls ?
+        "First row: left / right or F10 to turn page" : "Enter / A: select     Backspace / B: close");
+    ImGui::End();
+}
+
+// This backend accepts only ImGui's plain, single-atlas glyphs and filled
+// rectangles. Reject other primitives instead of partially painting a menu.
+bool rasterize(const ImDrawData& data, const unsigned char* atlas, int aw, int ah,
+               std::vector<uint32_t>& pixels) {
+    for (auto* list : data.CmdLists) {
+        for (const auto& cmd : list->CmdBuffer) {
+            if (!cmd.ElemCount) continue;
+            if (cmd.UserCallback || cmd.GetTexID() != 1 || cmd.ElemCount % 6) return false;
+            const auto clip = cmd.ClipRect;
+            const int l = std::max(0, int(clip.x)), t = std::max(0, int(clip.y));
+            const int r = std::min(width, int(clip.z)), b = std::min(height, int(clip.w));
+            for (unsigned i = 0; i < cmd.ElemCount; i += 6) {
+                const auto* ix = list->IdxBuffer.Data + cmd.IdxOffset + i;
+                const auto* v = list->VtxBuffer.Data + cmd.VtxOffset;
+                const auto& a = v[ix[0]];
+                const auto& c = v[ix[2]];
+                if (ix[0] != ix[3] || ix[2] != ix[4] ||
+                    v[ix[1]].pos.x != c.pos.x || v[ix[1]].pos.y != a.pos.y ||
+                    v[ix[5]].pos.x != a.pos.x || v[ix[5]].pos.y != c.pos.y ||
+                    a.col != c.col || (a.col >> 24) != 255) return false;
+                const int x0 = std::max(l, int(std::ceil(a.pos.x-.5f)));
+                const int y0 = std::max(t, int(std::ceil(a.pos.y-.5f)));
+                const int x1 = std::min(r, int(std::ceil(c.pos.x-.5f)));
+                const int y1 = std::min(b, int(std::ceil(c.pos.y-.5f)));
+                if (x0 >= x1 || y0 >= y1) continue;
+                const float du = (c.uv.x-a.uv.x) / (c.pos.x-a.pos.x);
+                const float dv = (c.uv.y-a.uv.y) / (c.pos.y-a.pos.y);
+                for (int y = y0; y < y1; ++y) {
+                    auto* dst = pixels.data() + width*y;
+                    if (du == 0 && dv == 0) {
+                        std::fill(dst+x0, dst+x1, a.col);
+                        continue;
+                    }
+                    const int sy = std::clamp(int((a.uv.y+(y+.5f-a.pos.y)*dv)*ah), 0, ah-1);
+                    for (int x = x0; x < x1; ++x) {
+                        const int sx = std::clamp(int((a.uv.x+(x+.5f-a.pos.x)*du)*aw), 0, aw-1);
+                        const unsigned alpha = atlas[sy*aw+sx];
+                        const auto blend = [&](int shift) {
+                            const unsigned fg = (a.col >> shift) & 255, bg = (dst[x] >> shift) & 255;
+                            return ((fg*alpha + bg*(255-alpha) + 127)/255) << shift;
+                        };
+                        dst[x] = 0xff000000u | blend(0) | blend(8) | blend(16);
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+} // namespace
+
+struct StockSettingsMenu::Image {
+    std::vector<uint32_t> rgba, bgra;
+    bool compact{};
+};
+
+namespace {
+StockSettingsMenu::Snapshot render(const Model& model) {
+    // Private static ImGui core. No shared context, OS backend, ini or log.
+    // Serialize only these short worker jobs across possible XR sessions.
+    static std::mutex contexts;
+    std::scoped_lock lock{contexts};
+    const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context{
+        ImGui::CreateContext(), ImGui::DestroyContext};
+    auto& io = ImGui::GetIO();
+    io.IniFilename = io.LogFilename = nullptr;
+    io.DisplaySize = {width,height};
+    ImFontConfig font;
+    font.SizePixels = 27;
+    io.Fonts->AddFontDefaultVector(&font);
+    unsigned char* atlas{};
+    int aw{}, ah{};
+    io.Fonts->GetTexDataAsAlpha8(&atlas, &aw, &ah);
+    if (!atlas || aw <= 0 || ah <= 0) return {};
+    io.Fonts->SetTexID(1);
+    auto& style = ImGui::GetStyle();
+    style.FontSizeBase = font.SizePixels;
+    style.AntiAliasedLines = style.AntiAliasedFill = false;
+    style.WindowPadding = style.ItemSpacing = {0,0};
+    style.SelectableTextAlign = {0.f,.5f};
+    style.SelectableRounding = style.FrameBorderSize = 0;
+    style.Colors[ImGuiCol_Header] = ImGui::ColorConvertU32ToFloat4(cyan);
+    ImGui::NewFrame();
+    draw_panel(model);
+    ImGui::Render();
+    auto result = std::make_shared<StockSettingsMenu::Image>();
+    result->compact=model.compact;
+    result->rgba.assign(width*height,base);
+    if (!rasterize(*ImGui::GetDrawData(), atlas, aw, ah, result->rgba)) return {};
+    result->bgra.resize(width*height);
+    std::transform(result->rgba.begin(), result->rgba.end(), result->bgra.begin(), [](uint32_t v) {
+        return (v & 0xff00ff00u) | ((v & 255) << 16) | ((v >> 16) & 255);
+    });
+    return result;
+}
+} // namespace
+
+struct StockSettingsMenu::State {
+    std::mutex mutex;
+    std::optional<Model> requested;
+    std::atomic<Snapshot> ready;
+    bool running{};
+    struct Job { std::shared_ptr<State> state; HMODULE module; };
+
+    static void CALLBACK build(PTP_CALLBACK_INSTANCE callback, void* argument) noexcept {
+        std::unique_ptr<Job> job{static_cast<Job*>(argument)};
+        FreeLibraryWhenCallbackReturns(callback, job->module);
+        auto& state = *job->state;
+        std::unique_lock guard{state.mutex};
+        while (state.requested) {
+            const Model model = *state.requested;
+            guard.unlock();
+            Snapshot result;
+            try { result = render(model); } catch (...) { /* Leave game pixels untouched. */ }
+            guard.lock();
+            if (state.requested != model) continue; // Input changed while drawing.
+            state.ready.store(std::move(result));
+            break;
+        }
+        state.running = false;
+    }
+};
+
+StockSettingsMenu::StockSettingsMenu() : m_state(std::make_shared<State>()) {}
+
+void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming framing,StockPerformance metrics) noexcept {
+    const bool active=input.menu_open || input.performance;
+    if (!active && !m_active.load()) return;
+    auto& state = *m_state;
+    std::lock_guard guard{state.mutex};
+    if (!active) {
+        m_active.store(false);
+        state.requested.reset();
+        state.ready.store({});
+        return;
+    }
+    const Model next{input.row, input.layout, framing, input.hud_controls, input.hud,
+        !input.menu_open, input.menu_open && input.page!=Page::Rendering ? StockPerformance{} : metrics,
+        input.page,input.read_boost,input.performance,input.menu_open && input.page==Page::Reading && input.inspect,
+        input.camera,input.shortcuts,input.selected,input.occupied,
+        input.running,input.requested,input.depth_option,input.route_info};
+    if (state.requested == next) return;
+    state.requested = next;
+    m_active.store(true);
+    if (state.running) return;
+    static int anchor;
+    auto job = std::unique_ptr<State::Job>(new(std::nothrow) State::Job{m_state,{}});
+    if (!job || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&anchor), &job->module)) return;
+    state.running = true;
+    if (TrySubmitThreadpoolCallback(State::build, job.get(), nullptr)) {
+        job.release();
+    } else {
+        state.running = false;
+        FreeLibrary(job->module);
+    }
+}
+
+StockSettingsMenu::Snapshot StockSettingsMenu::snapshot() const noexcept {
+    return m_active.load() ? m_state->ready.load() : Snapshot{};
+}
+
+bool StockSettingsMenu::compact(const Snapshot& image) noexcept { return image && image->compact; }
+
+VkRect2D StockSettingsMenu::bounds(VkRect2D scene,bool compact) noexcept {
+    const auto w=scene.extent.width,h=scene.extent.height;
+    const unsigned scale=w>=width*4 && h>=height*3 ? 4 : w>=width && h>=height ? 2 : 1;
+    const unsigned pw=width*scale/2,ph=(compact ? 96 : height)*scale/2;
+    if(w<pw || h<ph || scene.offset.x<0 || scene.offset.y<0 ||
+        w>uint32_t(INT32_MAX-scene.offset.x) || h>uint32_t(INT32_MAX-scene.offset.y)) return {};
+    return {{scene.offset.x+int32_t((w-pw)/2),scene.offset.y+int32_t((h-ph)/(compact ? 6 : 2))},{pw,ph}};
+}
+
+bool StockSettingsMenu::paint(const Snapshot& menu, std::span<std::byte> staging, unsigned layers,
+                              VkFormat format, VkExtent2D extent, VkRect2D scene) noexcept {
+    if (!menu || !layers || layers > 2 || !extent.width || !extent.height ||
+        staging.size()/layers/4/extent.width != extent.height ||
+        staging.size() != size_t(extent.width)*extent.height*4*layers ||
+        scene.offset.x < 0 || scene.offset.y < 0 || scene.extent.width > extent.width ||
+        scene.extent.height > extent.height || uint32_t(scene.offset.x) > extent.width-scene.extent.width ||
+        uint32_t(scene.offset.y) > extent.height-scene.extent.height) return false;
+    const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
+    if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return false;
+    const auto* pixels = (bgra ? menu->bgra : menu->rgba).data();
+    const auto rect=bounds(scene,menu->compact);
+    const auto pw=rect.extent.width,ph=rect.extent.height;
+    if(!pw) return false;
+    const auto scale=2*pw/width;
+    const unsigned x=rect.offset.x,y=rect.offset.y;
+    // Only write opaque rows. In particular, never read from a mapped
+    // write-combined upload, or read/modify the game's source readback.
+    std::array<uint32_t, width*2> scaled;
+    for (unsigned row = 0; row < ph; ++row) {
+        const auto* source = pixels + row*2/scale*width;
+        if (scale != 2) {
+            for (unsigned i = 0; i < pw; ++i) scaled[i] = source[i*2/scale];
+            source = scaled.data();
+        }
+        const size_t index = (size_t(y+row)*extent.width+x)*4;
+        for (unsigned layer = 0; layer < layers; ++layer)
+            std::memcpy(staging.data() + layer*(staging.size()/layers) + index, source, pw*4);
+    }
+    return true;
+}
+
+} // namespace detroitvr

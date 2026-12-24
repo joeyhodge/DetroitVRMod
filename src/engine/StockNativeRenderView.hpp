@@ -1,0 +1,120 @@
+#pragma once
+
+#include "common/StereoCameraMath.hpp"
+#include "runtime/CameraRenderIdentity.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
+
+namespace detroitvr {
+
+// Apply the tracked view once. The stock packet bank retains authored jitter.
+struct StockNativeRenderView {
+    stereo::Matrix4 authored{}, applied{};
+    uint32_t eye{};
+    float units_per_meter{}; // Zero is reserved for the bounded yaw probe.
+    // The authored value is still the exact native value used for rollback.
+    // An adjacent right tick can use the left tick's rig for BOTH render and cull.
+    std::optional<stereo::Matrix4> pair_origin;
+    // Only for a corroborated fast pan. Never used as the rendering origin.
+    std::optional<stereo::Matrix4> motion_reference;
+    bool operator==(const StockNativeRenderView&) const = default;
+
+    enum class Step { Continuous, Invalid, Rotation, Translation, Travel };
+    static Step step(const stereo::Matrix4& a,const stereo::Matrix4& b,float scale,
+        const std::optional<stereo::Matrix4>& previous={}) noexcept {
+        if(!(scale>0 && scale<=10000) || !stereo::rigid_view_matrix(a) || !stereo::rigid_view_matrix(b))
+            return Step::Invalid;
+        const auto delta=glm::make_mat4(a.data())*glm::inverse(glm::make_mat4(b.data()));
+        const float cosine=(delta[0][0]+delta[1][1]+delta[2][2]-1.f)*0.5f;
+        // Bound motion over one simulation tick. A Ctrl reversal or a hard
+        // cut can reuse the very same native camera object and lifetime.
+        if(!(cosine>=0.9063078f)) return Step::Rotation;
+        const auto move=glm::vec3(delta[3])/scale;
+        const float distance=glm::length(move);
+        if(distance<=0.35f) return Step::Continuous;
+        if(!previous || !(distance<=1.4f) || !stereo::rigid_view_matrix(*previous)) return Step::Translation;
+
+        // Compare the two displacements in their respective local camera
+        // bases. A fixed-radius orbit has a near-constant local step, even
+        // though the centre of the camera sweeps a large arc in world space.
+        const auto before=glm::make_mat4(previous->data())*glm::inverse(glm::make_mat4(a.data()));
+        const auto last=glm::vec3(before[3])/scale;
+        const float length=glm::length(last);
+        const float prior_cosine=(before[0][0]+before[1][1]+before[2][2]-1.f)*0.5f;
+        if(!(prior_cosine>=0.9063078f && length<=1.4f && length>=distance*.5f && length<=distance*2.f))
+            return Step::Translation;
+        const float alignment=glm::dot(last,move)/(length*distance);
+        // Straight travel requires two nearly parallel, similar-sized steps.
+        if(cosine>=.99939f && prior_cosine>=.99939f && alignment>=.985f &&
+            distance<=.70f && length<=.70f && length>=distance*.67f && length<=distance*1.5f)
+            return Step::Travel;
+
+        // An orbit about a point r metres in front of the camera satisfies
+        // t = r * (R*z - z). Reject a reversed pan or a change of pivot.
+        const auto x=glm::vec3(before[2])-glm::vec3(0,0,1);
+        const auto y=glm::vec3(delta[2])-glm::vec3(0,0,1);
+        const float u=glm::length(x),v=glm::length(y);
+        if(!(alignment>=.90f && u>=.035f && v>=.035f && glm::dot(x,y)>=.90f*u*v &&
+            glm::dot(x,last)>=.88f*u*length && glm::dot(y,move)>=.88f*v*distance))
+            return Step::Translation;
+        const float r0=length/u,r1=distance/v;
+        return r0>=.6f && r0<=6.f && r1>=.6f && r1<=6.f && r1>=r0*.75f && r1<=r0*1.33f ?
+            Step::Travel : Step::Translation;
+    }
+    static bool continuous(const stereo::Matrix4& a,const stereo::Matrix4& b,float scale) noexcept {
+        return step(a,b,scale)==Step::Continuous;
+    }
+
+    static std::optional<StockNativeRenderView> tracked(const stereo::Matrix4& view,
+        const CameraRenderPose& pose, uint32_t eye, float units_per_meter,
+        const std::optional<stereo::Matrix4>& origin={},
+        const std::optional<stereo::Matrix4>& reference={}) noexcept {
+        if(eye>1 || !valid_camera_render_pose(pose) || !pose.schedule ||
+            !stereo::rigid_view_matrix(view) || !std::isfinite(units_per_meter) ||
+            units_per_meter<=0 || units_per_meter>10000) return {};
+        const auto& p=pose.relative_poses[eye];
+        if(glm::length(glm::vec3{p.position.x,p.position.y,p.position.z})>3.f) return {};
+        if(reference && !origin) return {};
+        if(origin && (eye!=1 || step(*origin,view,units_per_meter,reference)!=
+                (reference ? Step::Travel : Step::Continuous))) return {};
+        const auto v=glm::make_mat4((origin ? *origin : view).data());
+        if(std::abs(glm::determinant(v)-1.f)>0.0002f) return {};
+        auto local=glm::mat4_cast(glm::quat{p.orientation.w,p.orientation.x,p.orientation.y,p.orientation.z});
+        local[3]=glm::vec4{p.position.x*units_per_meter,p.position.y*units_per_meter,p.position.z*units_per_meter,1.f};
+        const auto result=glm::inverse(local)*v;
+        StockNativeRenderView out{view,{},eye,units_per_meter,origin,reference};
+        std::memcpy(out.applied.data(),glm::value_ptr(result),sizeof(out.applied));
+        return stereo::rigid_view_matrix(out.applied) ? std::optional(out) : std::nullopt;
+    }
+
+    bool matches(const CameraRenderPose& pose) const noexcept {
+        const auto expected=units_per_meter==0 ? yaw(authored,pose) :
+            tracked(authored,pose,eye,units_per_meter,pair_origin,motion_reference);
+        return expected && *expected==*this;
+    }
+
+    static std::optional<StockNativeRenderView> yaw(const stereo::Matrix4& view, const CameraRenderPose& pose) noexcept {
+        if(!valid_camera_render_pose(pose) || !pose.schedule || !stereo::rigid_view_matrix(view)) return {};
+        const auto& a=pose.relative_poses[0];
+        const auto& b=pose.relative_poses[1];
+        const auto pure=[&](const XrPosef& p) {
+            return p.position.x==0 && p.position.y==0 && p.position.z==0 &&
+                p.orientation.x==0 && p.orientation.z==0 &&
+                p.orientation.y==a.orientation.y && p.orientation.w==a.orientation.w;
+        };
+        if(!pure(a) || !pure(b) || a.orientation.w<0.99619f || std::abs(a.orientation.y)>0.08716f) return {};
+        const auto v=glm::make_mat4(view.data());
+        if(std::abs(glm::determinant(v)-1.0f)>0.0002f) return {};
+        if(a.orientation.y==0 && a.orientation.w==1) return StockNativeRenderView{view,view};
+        const auto local=glm::mat4_cast(glm::quat{a.orientation.w,0,a.orientation.y,0});
+        const auto result=glm::inverse(local)*v;
+        StockNativeRenderView out{view,{}};
+        std::memcpy(out.applied.data(),glm::value_ptr(result),sizeof(out.applied));
+        return stereo::rigid_view_matrix(out.applied) ? std::optional(out) : std::nullopt;
+    }
+};
+
+} // namespace detroitvr

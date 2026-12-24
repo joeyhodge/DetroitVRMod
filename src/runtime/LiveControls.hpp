@@ -1,0 +1,361 @@
+#pragma once
+
+#include "StockPreferences.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace detroitvr {
+
+// Input-only state. No XR, Vulkan, file IO or synthesized game input here.
+class LiveControls {
+public:
+    enum Key : uint32_t {
+        Recenter = 1U << 0, Smaller = 1U << 1, Larger = 1U << 2,
+        Farther = 1U << 3, Nearer = 1U << 4,
+        Higher = 1U << 5, Lower = 1U << 6, ResetLayout = 1U << 7, Dialogue = 1U << 8,
+        Menu = 1U << 9, Up = 1U << 10, Down = 1U << 11, Left = 1U << 12,
+        Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
+        NextPage = 1U << 17, RenderingMenu = 1U << 18
+    };
+    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Count };
+    enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
+        ReadingPage, Hints, Relief, Boost, Stats, ResetHud, ReadingClose,
+        CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
+        ProfilesPage, Slot, Save, Load, Tap, Hold, Duration, KeysReset, ProfilesClose,
+        RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose };
+    static constexpr Row first_row(Page p) noexcept {
+        return p==Page::Quick ? Row::Center : p==Page::Reading ? Row::ReadingPage :
+               p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
+    }
+    static constexpr Row last_row(Page p) noexcept {
+        return p==Page::Quick ? Row::Close : p==Page::Reading ? Row::ReadingClose :
+               p==Page::Camera ? Row::CameraClose : p==Page::Rendering ? Row::RenderClose : Row::ProfilesClose;
+    }
+    struct Input { bool foreground{}, control{}, alt{}; uint32_t keys{}; bool inspect{}; };
+    struct Update {
+        bool recenter{}, layout_changed{};
+        LiveUiLayout layout;
+        bool toggle_dialogue{}, menu_open{}, menu_action{};
+        Row row{};
+        bool reverse_framing{};
+        bool hud_controls{}, hud_changed{};
+        StockHudTuning hud{};
+        bool performance{};
+        Page page{};
+        uint8_t read_boost{};
+        bool inspect{};
+        StockCameraTuning camera{};
+        StockShortcuts shortcuts{};
+        uint8_t selected{}, occupied{};
+        bool restore_framing{}, save_requested{}, pad_recenter{};
+        StockFraming framing{};
+        StockRendering running{}, requested{};
+        bool depth_option{};
+        uint8_t route_info{};
+    };
+
+    void configure(LiveUiLayout layout, bool hud_controls=false) noexcept {
+        const auto finite = [](float x, float fallback) { return std::isfinite(x) ? x : fallback; };
+        m_default = {std::clamp(finite(layout.safe_fraction,.82f),.5f,.95f),
+            std::clamp(finite(layout.distance,2.f),.25f,10.f),
+            std::clamp(finite(layout.width,2.f),.25f,10.f),
+            std::clamp(finite(layout.vertical_offset,0.f),-5.f,5.f)};
+        m_layout = m_default; m_previous = 0; m_armed = false;
+        m_hud_controls=hud_controls;
+        m_hud={};
+        m_menu = false;
+        m_performance = false;
+        m_page=Page::Quick;
+        m_boost=0;
+        m_preferences={};
+        m_preferences.current.layout=m_default;
+        m_restore=false;
+        m_render_page=m_depth_option=false;
+        m_running={};
+        m_route_info=0;
+    }
+
+    // Call after restore, once, before the first device/shader is created.
+    void enable_render_page(bool depth_option) noexcept {
+        m_render_page=true;
+        m_depth_option=depth_option;
+        m_running=m_preferences.rendering;
+    }
+    void restore(const StockPreferences& value) noexcept {
+        if(!value.valid()) return;
+        m_preferences=value;
+        m_performance=value.performance;
+        restore_slot(value.current);
+    }
+    const StockPreferences& preferences() const noexcept {return m_preferences;}
+    uint64_t hold_ms() const noexcept {return 100u*m_preferences.shortcuts.tenths;}
+
+    // Pad actions are already edges, not held keys. A stick tap is the old
+    // dialogue shortcut only when the caller hasn't opted into the menu.
+    Update poll(Input input, bool enable_menu = false, uint32_t pad_edges = 0) noexcept {
+        Update out{false,false,m_layout};
+        out.hud_controls=m_hud_controls;
+        out.hud=m_hud;
+        out.inspect=input.foreground && input.inspect;
+        out.read_boost=m_boost;
+        out.camera=m_preferences.current.camera;
+        out.shortcuts=m_preferences.shortcuts;
+        out.framing=m_preferences.current.framing;
+        out.performance=m_performance && enable_menu && input.foreground;
+        out.selected=m_preferences.selected;
+        out.occupied=m_preferences.occupied;
+        out.requested=m_preferences.rendering;
+        out.running=m_running;
+        out.depth_option=m_depth_option;
+        if(enable_menu && m_restore) {
+            out.restore_framing=out.layout_changed=out.hud_changed=true;
+            m_restore=false;
+        }
+        if (!enable_menu || !input.foreground) m_menu = false;
+        if (!input.foreground) { m_armed = false; m_previous = input.keys; return out; }
+        // Initial focus and focus return require all shortcuts/modifiers up.
+        if (!m_armed) {
+            if (!input.keys && !input.control && !input.alt) m_armed = true;
+            m_previous = input.keys; return out;
+        }
+        auto pressed = input.keys & ~m_previous;
+        m_previous = input.keys;
+        const auto plain = !input.control && !input.alt ? pressed : 0u;
+        if(enable_menu && (plain & Performance)) m_performance=!m_performance;
+        out.performance=enable_menu && m_performance;
+        out.toggle_dialogue = (plain & Dialogue) != 0;
+        if (!input.control || !input.alt) pressed = 0; // Ctrl alone is Detroit's camera switch.
+        const auto prior=m_preferences;
+        if (enable_menu) {
+            const bool tap=pad_edges & Dialogue;
+            const bool hold=pad_edges & Recenter;
+            const auto action=tap==hold ? StickAction::Disabled :
+                tap ? out.shortcuts.tap : out.shortcuts.hold;
+            out.pad_recenter=action==StickAction::Recenter;
+            if(action==StickAction::Framing) out.toggle_dialogue=true;
+            if(action==StickAction::Stats) m_performance=!m_performance;
+            const auto nav = plain | pad_edges;
+            if (out.pad_recenter || (pressed & Recenter)) {
+                m_menu = false;
+            } else if (m_render_page && m_hud_controls && (plain & RenderingMenu)) {
+                m_menu = !m_menu || m_page!=Page::Rendering;
+                m_page=Page::Rendering;
+                m_row=Row::RenderPage;
+                m_route_info=0;
+            } else if ((plain & Menu) || action==StickAction::Menu) {
+                m_menu = !m_menu;
+                m_row = Row::Center;
+                m_page=Page::Quick;
+                m_route_info=0;
+            } else if (m_menu && (nav & Back)) {
+                m_menu = false;
+            } else if (m_menu) {
+                const auto first=first_row(m_page);
+                const auto last=last_row(m_page);
+                const int count=int(last)-int(first)+1;
+                const int move = int(bool(nav & Down)) - int(bool(nav & Up));
+                const int step = int(bool(nav & Right)) - int(bool(nav & Left));
+                const bool activate = (nav & Select) != 0;
+                if (m_hud_controls && ((nav & NextPage) || (m_row==first && (step || (activate && m_page!=Page::Quick))))) {
+                    const int pages=m_render_page ? int(Page::Count) : int(Page::Rendering);
+                    m_page=Page((int(m_page)+pages+(step<0 ? -1 : 1))%pages);
+                    m_row=first_row(m_page);
+                } else if (move) {
+                    m_row = Row(int(first)+(int(m_row)-int(first)+count+move)%count);
+                    if(!m_hud_controls && (m_row==Row::SubtitleLift || m_row==Row::HudScale))
+                        m_row=move>0 ? Row::Size : Row::Framing;
+                } else if (step || activate) {
+                    out.menu_action = true;
+                    auto& camera=m_preferences.current.camera;
+                    auto& keys=m_preferences.shortcuts;
+                    const auto cycle=[&](int v,int n) {return (v+n+(step<0 ? -1 : 1))%n;};
+                    const auto change=[&](int8_t& v,int min,int max) {
+                        v=int8_t(activate ? 0 : std::clamp(v+step,min,max));
+                    };
+                    switch (m_row) {
+                    case Row::Center:
+                        if (activate) { pressed |= Recenter; m_menu = false; }
+                        break;
+                    case Row::Framing:
+                        out.toggle_dialogue = true;
+                        out.reverse_framing = step < 0;
+                        break;
+                    case Row::SubtitleLift:
+                        m_hud.subtitle_lift=activate ? 0 : static_cast<int8_t>(std::clamp(
+                            m_hud.subtitle_lift+step,-StockHudTuning::lift_limit,StockHudTuning::lift_limit));
+                        break;
+                    case Row::HudScale:
+                        m_hud.hud_scale=activate ? 0 : static_cast<int8_t>(std::clamp(
+                            m_hud.hud_scale+step,-StockHudTuning::scale_limit,StockHudTuning::scale_limit));
+                        break;
+                    case Row::Size: if (step) pressed |= step > 0 ? Larger : Smaller; break;
+                    case Row::Distance: if (step) pressed |= step > 0 ? Farther : Nearer; break;
+                    case Row::Height: if (step) pressed |= step > 0 ? Higher : Lower; break;
+                    case Row::Reset: if (activate) pressed |= ResetLayout; break;
+                    case Row::Hints:
+                        m_hud.hint_lift=int8_t(activate ? 0 : std::clamp(m_hud.hint_lift+step,0,StockHudTuning::lift_limit));
+                        break;
+                    case Row::Relief:
+                        m_hud.marker_relief=int8_t(activate ? 0 : std::clamp(m_hud.marker_relief+step,0,StockHudTuning::relief_limit));
+                        break;
+                    case Row::Boost:
+                        m_boost=uint8_t(activate ? 0 : std::clamp(m_boost+step,0,StockHudTuning::scale_limit));
+                        break;
+                    case Row::Stats: m_performance=!m_performance; break;
+                    case Row::RouteInfo: m_route_info=uint8_t(cycle(m_route_info,3)); break;
+                    case Row::Spectator: m_preferences.rendering.unmirrored=!m_preferences.rendering.unmirrored; break;
+                    case Row::Focus: m_preferences.rendering.original_dof=!m_preferences.rendering.original_dof; break;
+                    case Row::Temporal:
+                        if(m_depth_option) m_preferences.rendering.original_depth=!m_preferences.rendering.original_depth;
+                        break;
+                    case Row::PairStats: m_performance=!m_performance; break;
+                    case Row::RenderReset: if(activate) m_preferences.rendering={}; break;
+                    case Row::ResetHud: if(activate) {m_hud={};m_boost=0;} break;
+                    case Row::World: change(camera.world,-4,5); break;
+                    case Row::Travel: change(camera.travel,-5,2); break;
+                    case Row::Vertical: change(camera.height,-10,10); break;
+                    case Row::Forward: change(camera.forward,-10,10); break;
+                    case Row::CameraReset: if(activate) camera={}; break;
+                    case Row::Slot: m_preferences.selected=uint8_t(cycle(out.selected,3)); break;
+                    case Row::Save:
+                        if(activate) {
+                            m_preferences.saved[out.selected]=m_preferences.current;
+                            m_preferences.occupied|=uint8_t(1u<<out.selected);
+                        }
+                        break;
+                    case Row::Load:
+                        if(activate && (out.occupied & (1u<<out.selected))) {
+                            restore_slot(m_preferences.saved[out.selected]);
+                            out.restore_framing=true;
+                            out.toggle_dialogue=false;
+                            m_restore=false;
+                        }
+                        break;
+                    case Row::Tap: keys.tap=StickAction(cycle(int(keys.tap),int(StickAction::Count))); break;
+                    case Row::Hold: keys.hold=StickAction(cycle(int(keys.hold),int(StickAction::Count))); break;
+                    case Row::Duration: keys.tenths=uint8_t(activate ? 8 : std::clamp(keys.tenths+step,5,15)); break;
+                    case Row::KeysReset: if(activate) keys={}; break;
+                    case Row::RenderClose:
+                    case Row::ProfilesClose:
+                    case Row::CameraClose:
+                    case Row::ReadingClose:
+                    case Row::Close: if (activate) m_menu = false; break;
+                    default: break;
+                    }
+                }
+            }
+            out.menu_open = m_menu;
+            out.row = m_row;
+            out.page=m_page;
+            out.performance=m_performance;
+        }
+        out.recenter = (pressed & Recenter) != 0;
+        if (pressed & ResetLayout) m_layout = m_default;
+        else {
+            if (const auto step = int(bool(pressed & Larger)) - int(bool(pressed & Smaller)); step) {
+                const float factor = step > 0 ? 1.05f : 1.f/1.05f;
+                // Adjust the angular cap too: width alone may already be FOV-limited.
+                m_layout.width = std::clamp(m_layout.width * factor,.25f,10.f);
+                m_layout.safe_fraction = std::clamp(m_layout.safe_fraction * factor,.5f,.95f);
+            }
+            m_layout.distance = std::clamp(m_layout.distance + .1f *
+                (int(bool(pressed & Farther)) - int(bool(pressed & Nearer))),.25f,10.f);
+            m_layout.vertical_offset = std::clamp(m_layout.vertical_offset + .05f *
+                (int(bool(pressed & Higher)) - int(bool(pressed & Lower))),-5.f,5.f);
+        }
+        out.layout_changed |= m_layout != out.layout;
+        out.layout = m_layout;
+        out.hud_changed|=m_hud!=out.hud || m_boost!=out.read_boost;
+        out.read_boost=m_boost;
+        out.hud=m_hud;
+        auto& preset=m_preferences.current;
+        preset.layout=m_layout;
+        preset.hud=m_hud;
+        preset.boost=m_boost;
+        if(out.toggle_dialogue) preset.framing=next_stock_framing(preset.framing,out.reverse_framing);
+        m_preferences.performance=m_performance;
+        out.framing=preset.framing;
+        out.camera=preset.camera;
+        out.shortcuts=m_preferences.shortcuts;
+        out.selected=m_preferences.selected;
+        out.occupied=m_preferences.occupied;
+        out.save_requested=enable_menu && prior!=m_preferences;
+        out.requested=m_preferences.rendering;
+        out.route_info=m_route_info;
+        return out;
+    }
+private:
+    LiveUiLayout m_default{}, m_layout{};
+    StockHudTuning m_hud{};
+    bool m_hud_controls{};
+    uint32_t m_previous{};
+    bool m_armed{};
+    bool m_menu{};
+    bool m_performance{};
+    Row m_row{};
+    Page m_page{};
+    uint8_t m_boost{};
+    StockPreferences m_preferences{};
+    bool m_restore{};
+    bool m_render_page{},m_depth_option{};
+    StockRendering m_running{};
+    uint8_t m_route_info{};
+    void restore_slot(const StockPreset& s) noexcept {
+        m_preferences.current=s;
+        m_layout=s.layout;
+        m_hud=s.hud;
+        m_boost=s.boost;
+        m_restore=true;
+    }
+};
+
+// One instance per controller. Both sticks must be clicked together; never
+// turn a missed sample, a reconnect or the end of a hold into a tap.
+class GamepadShortcut {
+public:
+    uint32_t navigation(uint32_t keys, bool other) noexcept {
+        // One action per release, including after connecting with a held button.
+        const bool edge = m_neutral && !other && keys && !(keys & (keys - 1));
+        m_neutral = !keys && !other;
+        return edge ? keys : 0;
+    }
+    uint32_t poll(uint64_t now_ms, bool left, bool right, bool other, uint64_t hold_ms=800) noexcept {
+        if (now_ms - m_sample > 250) m_neutral = false;
+        if (other || now_ms - m_sample > 250) m_state = State::Blocked;
+        m_sample = now_ms;
+        if (other) return 0;
+        if (!left || !right) {
+            const bool tap = m_state == State::Both && now_ms - m_start < hold_ms;
+            if (!left && !right) m_state = State::Ready;
+            else if (m_state == State::Ready) {
+                m_start = now_ms;
+                m_state = left ? State::Left : State::Right;
+            } else if (m_state != (left ? State::Left : State::Right)) {
+                m_state = State::Blocked;
+            }
+            return tap ? LiveControls::Dialogue : 0u;
+        }
+        if (m_state == State::Blocked) return 0;
+        if (m_state != State::Both) {
+            if (m_state != State::Ready && now_ms - m_start > 150) {
+                m_state = State::Blocked;
+                return 0;
+            }
+            m_state = State::Both;
+            m_start = now_ms;
+        } else if (now_ms - m_start >= hold_ms) {
+            m_state = State::Blocked;
+            return LiveControls::Recenter;
+        }
+        return 0;
+    }
+private:
+    enum class State { Blocked, Ready, Left, Right, Both };
+    State m_state{State::Blocked};
+    uint64_t m_start{}, m_sample{};
+    bool m_neutral{};
+};
+
+} // namespace detroitvr

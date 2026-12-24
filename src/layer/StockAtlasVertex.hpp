@@ -1,0 +1,287 @@
+#pragma once
+
+#include <spirv_reflect.h>
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace detroitvr::atlas {
+
+enum class LightProgram { None, Billboard, Flare, Reflection, Marker };
+
+inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
+    uint64_t hash=14695981039346656037ull;
+    for(auto b:std::as_bytes(code)) hash=(hash^uint8_t(b))*1099511628211ull;
+    return hash;
+}
+
+// Only admit the paired programs from the capture, not a draw size or blend mode.
+inline LightProgram light_program(std::span<const uint32_t> code,bool fragment) noexcept {
+    const auto n=code.size_bytes();
+    if(fragment ? (n!=2520 && n!=1500 && n!=15416) : (n!=3272 && n!=3676 && n!=1412)) return {};
+    const auto hash=program_hash(code);
+    if(hash==(fragment ? 0x86903e8235622c9cull : 0xe137c904d059ded0ull)) return LightProgram::Billboard;
+    if(hash==(fragment ? 0x91347004693fd282ull : 0x1b5237e6ea1b99e2ull)) return LightProgram::Flare;
+    if(hash==(fragment ? 0x6c1d2468de52981cull : 0xb8b9c9e6f065dc82ull)) return LightProgram::Reflection;
+    return {};
+}
+
+// Preserve the original material interface and the depth/alpha implementation.
+// Only transform the final position store. Slots 14/15 are vertex *inputs*;
+// tangent and bitangent outputs at the same locations are independent.
+struct Variant {
+    std::vector<uint32_t> code;
+    bool matrices{}, positions{};
+    LightProgram light{};
+};
+
+// Some captured LPV shaders share an if-merge with an enclosing loop's
+// continue target. Preserve the original merge, including all phi values.
+// A new, empty continue block takes only the original edge to the header.
+inline bool separate_continue(std::vector<uint32_t>& code) {
+    using U=uint32_t;
+    struct Loop { U header,merge,cont; };
+    std::vector<Loop> loops;
+    std::vector<U> selections;
+    U label{};
+    for(U i=5;i<code.size();i+=code[i]>>16) {
+        const auto op=code[i]&65535,n=code[i]>>16;
+        if(op==SpvOpLabel && n==2) label=code[i+1];
+        if(op==SpvOpLoopMerge && n>=4) loops.push_back({label,i,code[i+2]});
+        if(op==SpvOpSelectionMerge && n==3) selections.push_back(code[i+1]);
+    }
+    std::vector<std::pair<U,U>> edges;
+    for(const auto& [header,where,cont]:loops) {
+        if(std::find(selections.begin(),selections.end(),cont)==selections.end()) continue;
+        if(!header || !cont || header==cont || edges.size()>=16) return false;
+        label=0;
+        U branch{},replacement=code[3]++;
+        for(U i=5;i<code.size();i+=code[i]>>16) {
+            const auto op=code[i]&65535,n=code[i]>>16;
+            if(op==SpvOpLabel && n==2) label=code[i+1];
+            if(label==header && op==SpvOpPhi)
+                for(U j=4;j<n;j+=2) if(code[i+j]==cont) code[i+j]=replacement;
+            if(label==cont && op==SpvOpBranch && n==2 && code[i+1]==header) branch=i;
+        }
+        if(!branch) return false;
+        code[where+2]=replacement;
+        edges.emplace_back(branch,replacement);
+    }
+    std::sort(edges.rbegin(),edges.rend());
+    for(auto [branch,replacement]:edges)
+        code.insert(code.begin()+branch,{(2u<<16)|SpvOpBranch,replacement,(2u<<16)|SpvOpLabel,replacement});
+    return true;
+}
+
+inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
+    using U=uint32_t;
+    if(src.size()<16 || src[0]!=SpvMagicNumber || src[1]>0x00010600 ||
+       src.size()>262144 || !src[3] || src[3]>262144 || src[4]) return {};
+    U entry{},firstType{},function{},main{},block{},positionMember{},positionVar{},positionPtr{};
+    U scalar{},vec{},vecPtr{},one{},store{};
+    U cpos{},markerOutput{},markerLoad{};
+    struct Id {
+        U kind{},parent{},literal{},location=~0u,binding=~0u,set=~0u;
+    };
+    std::vector<Id> ids;
+    bool inside{},mainTable{},pass{};
+    Variant out;
+    const auto valid=[&](U id){return id && id<src[3];};
+    // Geometry writes one vec4. Scaleform writes four scalar components,
+    // then reads the finished position once to export it for depth testing.
+    for(U at=5;at<src.size();) {
+        const auto* p=src.data()+at;
+        U n=*p>>16,op=*p&65535;
+        if(!n || n>src.size()-at) return {};
+        if(op==SpvOpEntryPoint) {
+            if(entry || n<4 || p[1]!=SpvExecutionModelVertex || !valid(p[2])) return {};
+            entry=at;main=p[2];ids.resize(src[3]);
+        }
+        if(!entry) {at+=n;continue;}
+        if(!firstType && op>=SpvOpTypeVoid && op<=SpvOpTypeForwardPointer) firstType=at;
+        switch(op) {
+        case SpvOpName:
+            if(n==4 && p[2]==0x736f7063u && !p[3] && valid(p[1])) cpos=p[1]; // "cpos"
+            break;
+        case SpvOpExecutionMode:
+            if(n>=3 && p[2]==SpvExecutionModeXfb) return {};
+            break;
+        case SpvOpDecorate:
+            if(n==4 && valid(p[1])) {
+                auto& v=ids[p[1]];
+                if(p[2]==SpvDecorationDescriptorSet) v.set=p[3];
+                if(p[2]==SpvDecorationBinding) v.binding=p[3];
+                if(p[2]==SpvDecorationLocation) v.location=p[3];
+            }
+            break;
+        case SpvOpMemberDecorate:
+            if(n==5 && p[3]==SpvDecorationBuiltIn && p[4]==SpvBuiltInPosition) {
+                if(block || !valid(p[1])) return {};
+                block=p[1];positionMember=p[2];
+            }
+            break;
+        case SpvOpTypeFloat:
+            if(n==3 && p[2]==32) scalar=p[1];
+            break;
+        case SpvOpTypeVector:
+            if(n==4 && p[2]==scalar && p[3]==4) vec=p[1];
+            break;
+        case SpvOpTypeStruct:
+            if(n>1 && p[1]==block &&
+               (positionMember>=n-2 || !vec || p[positionMember+2]!=vec)) return {};
+            break;
+        case SpvOpTypePointer:
+            if(n==4 && valid(p[1])) {
+                auto& v=ids[p[1]];v.kind=p[2];v.parent=p[3];
+                if(v.kind==SpvStorageClassInput && v.parent==vec) vecPtr=p[1];
+            }
+            break;
+        case SpvOpConstant:
+            if(n==4 && valid(p[2])) {
+                ids[p[2]].kind=SpvOpConstant;
+                ids[p[2]].literal=p[3];
+                if(p[1]==scalar && p[3]==0x3f800000) one=p[2];
+            }
+            break;
+        case SpvOpVariable:
+            if(n>=4 && valid(p[1]) && valid(p[2])) {
+                const auto& v=ids[p[2]];
+                const auto& type=ids[p[1]];
+                if(p[3]==SpvStorageClassOutput && block && type.parent==block) {
+                    if(positionVar) return {};
+                    positionVar=p[2];
+                }
+                if(p[2]==cpos && p[3]==SpvStorageClassOutput && type.parent==vec &&
+                   v.location<=1) markerOutput=cpos;
+                if(p[3]==SpvStorageClassInput && v.location!=~0u && v.location>=14) return {};
+                mainTable|=v.set==0 && v.binding==52;
+                pass|=v.set==2 && v.binding==53;
+                out.matrices|=v.set==1 && v.binding==24;
+                out.positions|=v.set==1 && v.binding==39;
+            }
+            break;
+        case SpvOpFunction:
+            if(n!=5) return {};
+            if(!function) function=at;
+            inside=p[2]==main;
+            break;
+        case SpvOpFunctionEnd: inside=false;break;
+        case SpvOpAccessChain:
+        case SpvOpInBoundsAccessChain:
+            if(n==5 && inside && positionVar && p[3]==positionVar &&
+               valid(p[4]) && ids[p[4]].kind==SpvOpConstant && ids[p[4]].literal==positionMember) {
+                if(positionPtr || !valid(p[1]) || ids[p[1]].parent!=vec || !valid(p[2])) return {};
+                positionPtr=p[2];
+            }
+            break;
+        case SpvOpLoad:
+            if(n==4 && inside && positionPtr && markerOutput && p[3]==positionPtr &&
+               p[1]==vec && valid(p[2])) markerLoad=p[2];
+            break;
+        case SpvOpStore:
+            if(n==3 && markerOutput && p[1]==markerOutput) {
+                if(!inside || store || !markerLoad || p[2]!=markerLoad) return {};
+                store=at;
+            }
+            if(n>=3 && positionPtr && p[1]==positionPtr) {
+                if(!inside || store || n!=3 || !valid(p[2])) return {};
+                store=at;
+            }
+            break;
+        default:break;
+        }
+        at+=n;
+    }
+    out.light=light_program(src,false);
+    const bool marker=markerOutput && markerLoad && store && src[store+1]==markerOutput;
+    if(marker) out.light=LightProgram::Marker;
+    const bool particle=out.light==LightProgram::Billboard, flare=out.light==LightProgram::Flare;
+    if(!store || !entry || !function || !firstType || !(entry<firstType && firstType<function &&
+       function<store) || (!marker && !particle && !flare && (!mainTable || !pass || !(out.matrices || out.positions))) ||
+       !valid(vec) || !valid(scalar)) return {};
+    auto& dst=out.code;
+    dst.reserve(src.size()+120);
+    auto emit=[&](SpvOp op,std::initializer_list<U> args) {
+        dst.push_back((U(args.size()+1)<<16)|U(op));
+        dst.insert(dst.end(),args);
+    };
+    U next=src[3],xrow=next++,yrow=next++;
+    U x=next++,y=next++,z=next++,w=next++,coord=next++,a=next++,b=next++;
+    U rightX=next++,rightY=next++,result=next++;
+    U cursor{};
+    const auto copy=[&](U end){dst.insert(dst.end(),src.begin()+cursor,src.begin()+end);cursor=end;};
+    copy(entry+(src[entry]>>16));
+    dst[entry]+=2u<<16;
+    dst.push_back(xrow);dst.push_back(yrow);
+    copy(firstType);
+    emit(SpvOpDecorate,{xrow,SpvDecorationLocation,14});
+    emit(SpvOpDecorate,{yrow,SpvDecorationLocation,15});
+    copy(function);
+    if(!vecPtr) {vecPtr=next++;emit(SpvOpTypePointer,{vecPtr,SpvStorageClassInput,vec});}
+    if(!one) {one=next++;emit(SpvOpConstant,{scalar,one,0x3f800000});}
+    U half{},zero{};
+    if(particle || marker) {
+        half=next++;zero=next++;
+        emit(SpvOpConstant,{scalar,half,0x3f000000});
+        emit(SpvOpConstant,{scalar,zero,0});
+    }
+    emit(SpvOpVariable,{vecPtr,xrow,SpvStorageClassInput});
+    emit(SpvOpVariable,{vecPtr,yrow,SpvStorageClassInput});
+    copy(store);
+    const U position=src[store+2];
+    emit(SpvOpCompositeExtract,{scalar,x,position,0});
+    emit(SpvOpCompositeExtract,{scalar,y,position,1});
+    emit(SpvOpCompositeExtract,{scalar,z,position,2});
+    emit(SpvOpCompositeExtract,{scalar,w,position,3});
+    // The last term is an eye translation in view space, NOT a constant
+    // NDC offset. It becomes depth-dependent after perspective divide.
+    // The lens flare vertex writes W=1 separately, after this store.
+    if(marker) emit(SpvOpCompositeConstruct,{vec,coord,x,zero,z,w});
+    else emit(SpvOpCompositeConstruct,{vec,coord,x,particle ? zero : y,flare ? one : w,one});
+    emit(SpvOpLoad,{vec,a,xrow});
+    emit(SpvOpLoad,{vec,b,yrow});
+    emit(SpvOpDot,{scalar,rightX,a,coord});
+    emit(SpvOpDot,{scalar,rightY,b,marker ? position : coord});
+    emit(SpvOpCompositeConstruct,{vec,result,rightX,rightY,z,w});
+    emit(SpvOpStore,{positionPtr,result});
+    if(marker) {
+        // Raster X stays local to the eye's viewport. Only cpos.x, consumed
+        // by the fragment shader's depth lookup, spans the packed texture.
+        const U side=next++,bias=next++,sum=next++,packedX=next++,packed=next++;
+        emit(SpvOpCompositeExtract,{scalar,side,a,1});
+        emit(SpvOpFMul,{scalar,bias,side,w});
+        emit(SpvOpFAdd,{scalar,sum,rightX,bias});
+        emit(SpvOpFMul,{scalar,packedX,sum,half});
+        emit(SpvOpCompositeConstruct,{vec,packed,packedX,rightY,z,w});
+        emit(SpvOpStore,{markerOutput,packed});
+    }
+    cursor+=3;
+    if(particle || flare) {
+        // uid 366: location 9 addresses the *packed* depth texture for the
+        // soft-particle fade. uid 1484: only the base draw may advance the
+        // visibility history SSBO (binding 45). The duplicate only reads it.
+        const U ptr=particle ? 120 : 123, value=particle ? 122 : 117;
+        U target{};
+        for(U i=cursor;i<src.size();i+=src[i]>>16)
+            if(src[i]==((3u<<16)|SpvOpStore) && src[i+1]==ptr && src[i+2]==value) target=i;
+        if(!target) return {};
+        copy(target);
+        if(particle) {
+            U side=next++,shift=next++,sum=next++,uvX=next++,uv=next++;
+            emit(SpvOpCompositeExtract,{scalar,side,a,1});
+            emit(SpvOpFMul,{scalar,shift,side,w});
+            emit(SpvOpFAdd,{scalar,sum,rightX,shift});
+            emit(SpvOpFMul,{scalar,uvX,sum,half});
+            emit(SpvOpCompositeConstruct,{vec,uv,uvX,rightY,z,w});
+            emit(SpvOpStore,{ptr,uv});
+        }
+        cursor+=3;
+    }
+    copy(U(src.size()));
+    dst[3]=next;
+    if(!separate_continue(dst)) return {};
+    return out;
+}
+} // namespace detroitvr::atlas

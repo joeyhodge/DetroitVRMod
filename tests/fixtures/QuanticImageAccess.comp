@@ -1,0 +1,9 @@
+#version 450
+// Synthetic resource-access fixture, never injected into Detroit.
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 7) uniform sampler2D sampled[2];
+layout(set = 0, binding = 11, rgba8) writeonly uniform image2D outputImage;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(outputImage, p, texelFetch(sampled[0], p, 0) + texelFetch(sampled[1], p, 0));
+}

@@ -1,0 +1,130 @@
+#version 450
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) buffer ViewportBuffer {
+    uint words[];
+} viewport_buffer;
+
+layout(set = 0, binding = 1, std430) buffer ControlBuffer {
+    uint words[];
+} control_buffer;
+
+layout(push_constant) uniform PatchSlot {
+    uint constants_slot;
+} patch_slot;
+
+// Detroit rotates through three 14,800-byte viewport partitions. Command
+// buffers retain their partition slot, while the CPU refreshes only that
+// slot's pose constants immediately before queue submission.
+const uint constants_word_count = 24;
+const uint constants_slot_count = 3;
+const uint constants_magic = 0x44565243;
+
+uint constant_word(uint offset) {
+    return control_buffer.words[
+        patch_slot.constants_slot * constants_word_count + offset];
+}
+
+float constant_float(uint offset) {
+    return uintBitsToFloat(constant_word(offset));
+}
+
+mat4 local_pose() {
+    mat4 result;
+    for (uint column = 0; column < 4; ++column) {
+        for (uint row = 0; row < 4; ++row) {
+            result[column][row] =
+                constant_float(4 + column * 4 + row);
+        }
+    }
+    return result;
+}
+
+void store_matrix(uint word_offset, mat4 value) {
+    for (uint column = 0; column < 4; ++column) {
+        for (uint row = 0; row < 4; ++row) {
+            viewport_buffer.words[word_offset + column * 4 + row] =
+                floatBitsToUint(value[column][row]);
+        }
+    }
+}
+
+void store_word(uint word_offset, uint value) {
+    viewport_buffer.words[word_offset] = value;
+}
+
+bool finite_matrix(mat4 value) {
+    for (uint column = 0; column < 4; ++column) {
+        for (uint row = 0; row < 4; ++row) {
+            if (isnan(value[column][row]) || isinf(value[column][row]) ||
+                abs(value[column][row]) > 100000.0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool rigid_view(mat4 view) {
+    if (!finite_matrix(view) ||
+        abs(view[0][3]) > 0.001 ||
+        abs(view[1][3]) > 0.001 ||
+        abs(view[2][3]) > 0.001 ||
+        abs(view[3][3] - 1.0) > 0.001) {
+        return false;
+    }
+
+    vec3 right = view[0].xyz;
+    vec3 up = view[1].xyz;
+    vec3 forward = view[2].xyz;
+    return abs(length(right) - 1.0) < 0.03 &&
+        abs(length(up) - 1.0) < 0.03 &&
+        abs(length(forward) - 1.0) < 0.03 &&
+        abs(dot(right, up)) < 0.03 &&
+        abs(dot(right, forward)) < 0.03 &&
+        abs(dot(up, forward)) < 0.03;
+}
+
+void main() {
+    if (patch_slot.constants_slot >= constants_slot_count) {
+        return;
+    }
+    const uint partition_word_count = 3700;
+    const uint partition_word_offset =
+        patch_slot.constants_slot * partition_word_count;
+
+    // Clear the private marker first. Invalid or stale host constants must
+    // make the replacement matrix shader execute Detroit's original path.
+    const uint camera_shifted_offset = partition_word_offset + 96;
+    store_word(camera_shifted_offset + 1, 0);
+    if (constant_word(0) != constants_magic ||
+        constant_word(1) != partition_word_offset ||
+        constant_word(3) >= 2) {
+        return;
+    }
+
+    const mat4 pose = local_pose();
+    if (!rigid_view(pose)) {
+        return;
+    }
+    const mat4 inverse_pose = inverse(pose);
+    if (!rigid_view(inverse_pose)) {
+        return;
+    }
+
+    // These eye-one fields and camera_shifted.yzw are unused by Detroit's
+    // normal matrix producer. They are private control storage only; eye-zero
+    // viewport matrices and camera_shifted.x retain the game's exact values.
+    store_matrix(partition_word_offset + 16, pose);
+    store_matrix(partition_word_offset + 80, inverse_pose);
+    for (uint index = 0; index < 4; ++index) {
+        store_word(
+            partition_word_offset + 48 + index,
+            constant_word(20 + index));
+    }
+    store_word(camera_shifted_offset + 2, constant_word(2));
+    store_word(camera_shifted_offset + 3, constant_word(3));
+    memoryBarrierBuffer();
+    store_word(camera_shifted_offset + 1, constants_magic);
+}

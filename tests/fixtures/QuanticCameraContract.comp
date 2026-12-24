@@ -1,0 +1,31 @@
+#version 450
+#ifdef DETROITVR_RUNTIME_ARRAY_FIXTURE
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
+// Synthetic ABI fixture only, never a replacement Detroit shader.
+layout(local_size_x = 1) in;
+struct Camera { mat4 vp; mat4 unjittered; mat4 v; mat4 inverseV; mat4 p; };
+struct Eye {
+    Camera current[2]; Camera previous[2];
+    mat4 jittered[2]; mat4 unjittered[2]; mat4 inverseVP[2];
+    vec4 direction[2]; vec4 position[2];
+};
+struct Pass { Eye eye; };
+struct Viewport { mat4 vp[2]; mat4 previousVP[2]; mat4 v[2]; uvec4 shifted; };
+struct Generated { mat4 vp; mat4 previousVP; mat4 v; mat4 inverseV; };
+layout(set = 0, binding = 53, std140) uniform PassBlock { Pass passData; };
+layout(set = 0, binding = 28, std430) readonly buffer ViewportBlock { Viewport viewport[]; };
+layout(set = 0, binding = 44, std430) buffer GeneratedBlock { Generated result[]; };
+#ifdef DETROITVR_RUNTIME_ARRAY_FIXTURE
+layout(set = 0, binding = 39, std430) readonly buffer AttributeBlock { vec4 attributes[]; } attributeBlocks[];
+#endif
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    result[i].vp = passData.eye.current[0].vp * viewport[i].vp[0];
+    result[i].previousVP = passData.eye.previous[0].vp * viewport[i].previousVP[0];
+    result[i].v = passData.eye.current[0].v * viewport[i].v[0];
+    result[i].inverseV = inverse(result[i].v);
+#ifdef DETROITVR_RUNTIME_ARRAY_FIXTURE
+    result[i].inverseV[0] += attributeBlocks[nonuniformEXT(i & 1u)].attributes[0];
+#endif
+}

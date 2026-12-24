@@ -1,0 +1,19 @@
+LIBRARY DetroitVRLayer
+EXPORTS
+    vkCreateInstance
+    vkDestroyInstance
+    vkCreateDevice
+    vkDestroyDevice
+    vkGetDeviceQueue
+    vkCreateSwapchainKHR
+    vkDestroySwapchainKHR
+    vkGetSwapchainImagesKHR
+    vkAcquireNextImageKHR
+    vkAcquireNextImage2KHR
+    vkQueuePresentKHR
+    vkGetDeviceProcAddr
+    vkGetInstanceProcAddr
+    vkEnumerateInstanceLayerProperties
+    vkEnumerateDeviceLayerProperties
+    vkNegotiateLoaderLayerInterfaceVersion
+    vkGetDeviceQueue2

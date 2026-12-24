@@ -1,0 +1,161 @@
+#version 450
+
+// Current-only reset, derived from shader-495.glsl (original SHA 2bf3e726...).
+// Not a native TAA replacement for history reuse. See the CPU reference for
+// the exact derivation and admission bounds. No previous-image descriptors.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct TAA_SPACE_CONV_MATRICES {
+    mat4 mCurrHSpaceToPrevHSpace_CroppedUV;
+    mat4 mCurrHSpaceToPrevPrevHSpace_CroppedUV;
+};
+struct TEMPORAL_AA_CONSTANT_BUFFER {
+    TAA_SPACE_CONV_MATRICES _mSpaceConvMatrices[2];
+    vec4 _vfProjSetup;
+    vec4 _vfRenderTargetSize_InvSize;
+    vec4 _vfSrcTextureSize_InvSize;
+    ivec4 _viViewportOrigin_Size;
+    ivec4 _viViewportTopLeftMinusOne;
+    vec4 _vfViewportOrigin_TopLeftUpsampled;
+    float _fHistoryBlendFactor;
+    float _fResponsiveBlendFactor;
+    float _fRainSlopeDampingFactor;
+    float _fDisocclusionDepthThreshold;
+    vec4 _vfDejitterWeights0;
+    vec4 _vfDejitterWeights1;
+    vec4 _vfPixelToClipSpace;
+    float _fContourDepthThreshold;
+    float _fMinExposure;
+    float _fPreviousFrameExposureCompensation;
+    int _iPadding0;
+    float _fJitterCoordX;
+    float _fJitterCoordY;
+    float _fUpsamplingFactor;
+    float _fInvUpsamplingFactor;
+    vec4 _vfResampledUVToRenderedUVScale;
+    uint _uDebugFrameIndex;
+    uint _uEnableContourAA;
+    float _fPrevUpsamplingFactor;
+    uint _iPadding1;
+    uint _uDebugVisualizeOptions;
+    uint _uDebugFeaturesSet;
+    uint _uPixelHistoryDebugCoordX;
+    uint _uPixelHistoryDebugCoordY;
+};
+layout(set = 0, binding = 52, std140) uniform dyn_CONSTANT_BUFFER_BLOCK_0 {
+    TEMPORAL_AA_CONSTANT_BUFFER _TAA;
+} constants;
+
+layout(set = 0, binding = 1) uniform sampler2D CurrColorTex;
+layout(set = 0, binding = 3) uniform sampler2D CurrZBuffer;
+layout(set = 0, binding = 4) uniform sampler2D MotionVectorTex;
+layout(set = 0, binding = 5) uniform sampler2D AvgLumMap;
+layout(set = 0, binding = 6) uniform usampler2D TAAFlagsTexture;
+layout(set = 0, binding = 16, r32ui) uniform writeonly uimage2D OutColorPass;
+layout(set = 0, binding = 17, r16f) uniform writeonly image2D OutAADepth;
+layout(set = 0, binding = 18, r16ui) uniform writeonly uimage2D OutPrevSpeedAndFlagsTex;
+layout(set = 0, binding = 19, r8ui) uniform writeonly uimage2D HalfResContours;
+
+shared uint contours[64];
+
+const ivec2 neighbors[8] = ivec2[](
+    ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+    ivec2(1, 1), ivec2(1, -1), ivec2(-1, -1), ivec2(-1, 1));
+const ivec2 colorOffsets[9] = ivec2[](
+    ivec2(0), ivec2(-1, 1), ivec2(0, 1), ivec2(1, 1),
+    ivec2(1, 0), ivec2(1, -1), ivec2(0, -1), ivec2(-1, -1), ivec2(-1, 0));
+
+ivec2 clampViewport(ivec2 p) {
+    return clamp(p, constants._TAA._viViewportOrigin_Size.xy,
+        constants._TAA._viViewportTopLeftMinusOne.xy);
+}
+float maxRGB(vec3 c) { return max(max(c.r, c.g), c.b); }
+
+// Original integer RGB9E5 packing, not float-bit reinterpretation or UNORM.
+uint packNativeRGB9E5(vec3 rgb) {
+    vec3 c = max(vec3(0.0), rgb);
+    uint exponent = max(0x37800000u, floatBitsToUint(maxRGB(c)) & 0x7f800000u);
+    float bias = uintBitsToFloat(exponent + 0x07800000u);
+    uvec3 mantissa = floatBitsToUint(uintBitsToFloat(floatBitsToUint(c) & uvec3(0xffff8000u)) + vec3(bias));
+    return (((mantissa.r | (mantissa.g << 9u)) & 0x0003ffffu) | (mantissa.b << 18u))
+        | ((exponent - 0x37800000u) << 4u);
+}
+
+void main() {
+    ivec2 localPixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = constants._TAA._viViewportOrigin_Size.zw;
+    bool writes = gl_GlobalInvocationID.z == 0u && all(greaterThanEqual(localPixel, ivec2(0))) &&
+        all(lessThan(localPixel, size));
+    // Padded invocations use edge-clamped current inputs, publish shared state,
+    // and reach the workgroup barrier before any invocation can exit.
+    ivec2 safeLocal = clamp(localPixel, ivec2(0), size - ivec2(1));
+    ivec2 pixel = safeLocal + constants._TAA._viViewportOrigin_Size.xy;
+    uint currentFlags = texelFetch(TAAFlagsTexture, safeLocal, 0).x;
+    // b6 is sampled as in native; its responsive/rain values are dead in the
+    // finite zero-history color branch. Do not copy b6 into the contour bit.
+    vec2 uv = (vec2(pixel) + vec2(0.5)) * constants._TAA._vfSrcTextureSize_InvSize.zw;
+    vec4 here = textureGather(CurrZBuffer, uv);
+    vec4 upperLeft = textureGather(CurrZBuffer, uv - constants._TAA._vfSrcTextureSize_InvSize.zw);
+    float currentDepth = here.w;
+    float depths[8] = float[](here.z, upperLeft.x, here.x, upperLeft.z,
+        here.y, texelFetch(CurrZBuffer, clampViewport(pixel + ivec2(1, -1)), 0).x,
+        upperLeft.w, texelFetch(CurrZBuffer, clampViewport(pixel + ivec2(-1, 1)), 0).x);
+
+    float cardinal = max(abs((depths[0] - currentDepth) - (currentDepth - depths[1])),
+        abs((depths[2] - currentDepth) - (currentDepth - depths[3])));
+    // Preserve native pairs (4,5) and (6,7), NOT opposite diagonal pairs.
+    float diagonal = max(abs((depths[4] - currentDepth) - (currentDepth - depths[5])),
+        abs((depths[6] - currentDepth) - (currentDepth - depths[7])));
+    bool planar = cardinal <= 0.00002 && diagonal <= 0.00002 * length(vec2(neighbors[4]));
+    uint contour = 0u;
+    float nearestDepth = currentDepth;
+    ivec2 motionPixel = pixel;
+    if (!planar) {
+        for (int n = 0; n < 8; ++n) {
+            int threshold = int(constants._TAA._fContourDepthThreshold * length(vec2(neighbors[n])));
+            if (abs(floatBitsToInt(depths[n]) - floatBitsToInt(currentDepth)) > threshold) {
+                contour = 32768u;
+                if (depths[n] > nearestDepth) {
+                    nearestDepth = depths[n];
+                    motionPixel = clampViewport(pixel + neighbors[n]);
+                }
+            }
+        }
+    }
+    vec2 motion = texelFetch(MotionVectorTex, motionPixel, 0).xy;
+    float speed = length(constants._TAA._vfRenderTargetSize_InvSize.xy * motion);
+    uint speedAndFlags = packHalf2x16(vec2(speed, 0.0)) | contour;
+    uint localIndex = gl_LocalInvocationIndex;
+    contours[localIndex] = contour;
+    memoryBarrierShared();
+    barrier();
+    // Clear local X/Y low bits in the fixed 8x8 workgroup, not subgroup IDs.
+    uint quadBase = localIndex & ~9u;
+    uint halfContour = contours[quadBase] | contours[quadBase | 1u] |
+        contours[quadBase | 8u] | contours[quadBase | 9u];
+
+    // All 64 shared writes and the workgroup barrier precede every exit.
+    if (!writes) return;
+    if (any(lessThan(pixel, ivec2(0))) ||
+        any(greaterThanEqual(pixel, imageSize(OutColorPass))) ||
+        any(greaterThanEqual(pixel, imageSize(OutAADepth))) ||
+        any(greaterThanEqual(pixel, imageSize(OutPrevSpeedAndFlagsTex)))) return;
+    float exposure = max(0.001, max(constants._TAA._fMinExposure,
+        texelFetch(AvgLumMap, ivec2(0), 0).y));
+    precise vec3 sum = vec3(0.0);
+    for (int n = 0; n < 9; ++n) {
+        // Native sample zero is not clamped; the remaining eight are.
+        ivec2 p = n == 0 ? pixel : clampViewport(pixel + colorOffsets[n]);
+        vec3 hdr = texelFetch(CurrColorTex, p, 0).xyz;
+        sum += hdr * (exposure * (1.0 / (1.0 + maxRGB(hdr) * exposure)));
+    }
+    precise vec3 average = sum * 0.111111111938953399658203125;
+    precise vec3 rgb = average * (1.0 / (exposure * (1.0 - maxRGB(average))));
+    imageStore(OutColorPass, pixel, uvec4(packNativeRGB9E5(rgb), 0u, 0u, 0u));
+    // Intentional reset difference: no prior-depth clamp/mix at all.
+    imageStore(OutAADepth, pixel, vec4(currentDepth, 0.0, 0.0, 0.0));
+    imageStore(OutPrevSpeedAndFlagsTex, pixel, uvec4(speedAndFlags, 0u, 0u, 0u));
+    if (((pixel.x | pixel.y) & 1) == 0 &&
+        all(lessThan(pixel >> ivec2(1), imageSize(HalfResContours))))
+        imageStore(HalfResContours, pixel >> ivec2(1), uvec4(halfContour != 0u ? 255u : 0u, 0u, 0u, 0u));
+}

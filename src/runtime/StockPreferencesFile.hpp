@@ -1,0 +1,104 @@
+#pragma once
+
+#include "StockPreferences.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <optional>
+#include <sstream>
+
+namespace detroitvr::preferences {
+
+// A single bounded versioned record. Reject, rather than clamp or partially
+// apply, truncated profiles or values from incompatible versions.
+inline std::optional<StockPreferences> decode(const std::string& text) {
+    if(text.empty() || text.size()>4096) return {};
+    std::istringstream in(text);
+    in.imbue(std::locale::classic());
+    std::string version;
+    StockPreferences p;
+    int tap,hold,tenths,selected,occupied,stats;
+    if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats) ||
+        (version!="DetroitVR-1" && version!="DetroitVR-2") ||
+        tap<0 || tap>=int(StickAction::Count) || hold<0 || hold>=int(StickAction::Count) ||
+        tenths<5 || tenths>15 || selected<0 || selected>2 || occupied<0 || occupied>=8 ||
+        (stats!=0 && stats!=1)) return {};
+    p.shortcuts={StickAction(tap),StickAction(hold),uint8_t(tenths)};
+    p.selected=uint8_t(selected);
+    p.occupied=uint8_t(occupied);
+    p.performance=stats!=0;
+    if(version=="DetroitVR-2") {
+        std::string tag;
+        int mask{};
+        if(!(in>>tag>>mask) || tag!="render" || mask<0 || mask>7) return {};
+        p.rendering={bool(mask&1),bool(mask&2),bool(mask&4)};
+    }
+    auto read=[&](StockPreset& s) {
+        auto& l=s.layout;
+        int f,b;
+        if(!(in>>l.safe_fraction>>l.distance>>l.width>>l.vertical_offset>>f>>b) ||
+            f<0 || f>2 || b<0 || b>2) return false;
+        s.framing=StockFraming(f);
+        s.boost=uint8_t(b);
+        for(auto* value:{&s.hud.subtitle_lift,&s.hud.hud_scale,&s.hud.hint_lift,&s.hud.marker_relief,
+                         &s.camera.world,&s.camera.travel,&s.camera.height,&s.camera.forward}) {
+            int field;
+            if(!(in>>field) || field<-127 || field>127) return false;
+            *value=int8_t(field);
+        }
+        return s.valid();
+    };
+    if(!read(p.current)) return {};
+    for(auto& s:p.saved) if(!read(s)) return {};
+    in>>std::ws;
+    if(!in.eof() || !p.valid()) return {};
+    return p;
+}
+
+inline std::string encode(const StockPreferences& p) {
+    if(!p.valid()) return {};
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    const auto r=p.rendering;
+    const int mask=int(r.original_dof)+2*int(r.unmirrored)+4*int(r.original_depth);
+    out<<std::setprecision(std::numeric_limits<float>::max_digits10)
+       <<(mask ? "DetroitVR-2 " : "DetroitVR-1 ")<<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
+       <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
+    if(mask) out<<"render "<<mask<<'\n';
+    auto write=[&](const StockPreset& s) {
+        const auto& l=s.layout;
+        out<<l.safe_fraction<<' '<<l.distance<<' '<<l.width<<' '<<l.vertical_offset<<' '<<int(s.framing)
+           <<' '<<int(s.boost)<<' '<<int(s.hud.subtitle_lift)<<' '<<int(s.hud.hud_scale)
+           <<' '<<int(s.hud.hint_lift)<<' '<<int(s.hud.marker_relief)
+           <<' '<<int(s.camera.world)<<' '<<int(s.camera.travel)<<' '<<int(s.camera.height)
+           <<' '<<int(s.camera.forward)<<'\n';
+    };
+    write(p.current);
+    for(const auto& s:p.saved) write(s);
+    return out.str();
+}
+
+inline std::optional<StockPreferences> load(const std::filesystem::path& file) noexcept try {
+    std::ifstream input(file,std::ios::binary);
+    char data[4097];
+    input.read(data,sizeof data);
+    if(input.bad() || !input.eof()) return {};
+    return decode({data,size_t(input.gcount())});
+} catch(...) {return {};}
+
+inline bool save(const std::filesystem::path& file,const StockPreferences& p) noexcept try {
+    auto text=encode(p);
+    if(file.empty() || text.empty()) return false;
+    auto temp=file;
+    temp+=".tmp";
+    std::ofstream output(temp,std::ios::binary|std::ios::trunc);
+    output<<text;
+    output.close();
+    if(!output) return false;
+    std::filesystem::rename(temp,file);
+    return true;
+} catch(...) {return false;}
+
+} // namespace detroitvr::preferences

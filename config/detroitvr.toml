@@ -1,0 +1,28 @@
+# Steam/OpenXR profile. Menu presentation does not authorize a world projection.
+enabled = true
+runtime = "openxr"
+verbose_logging = true
+render_mode = "stock_afr"
+monoscopic_preview = false
+external_scene_copy = false
+openxr_scene_copy = true
+stereo_validation = true
+stereo_require_compute_coherence = true
+head_tracking_mouse_bridge = false
+openxr_ui_quad = true
+openxr_ui_mode = "world_stable"
+openxr_ui_quad_head_locked = false
+openxr_ui_safe_fraction = 0.82
+openxr_ui_quad_distance = 2.0
+openxr_ui_quad_width = 2.0
+openxr_ui_quad_vertical_offset = 0.0
+world_scale = 1.0
+ipd_multiplier = 1.0
+head_translation_scale = 1.0
+comfort_camera_cuts = true
+
+stock_spectator_left = true
+stock_disable_dof = true
+stock_taa_current_color = true
+
+stock_hud_safe_area = true

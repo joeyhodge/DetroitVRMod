@@ -1,0 +1,157 @@
+#include "engine/StockNativeEyeProbe.hpp"
+#include "fixtures/NativeCullingInputFixture.hpp"
+
+#include <cstdlib>
+#include <iostream>
+
+using namespace detroitvr;
+using namespace detroitvr::testfixtures;
+#define CHECK(x) do {if(!(x)){std::cerr<<"FAILED "<<__LINE__<<": " #x "\n";std::exit(1);}}while(0)
+
+int main() {
+    using Mode=StockNativeEyeProbe::Mode;
+    CHECK(StockNativeEyeProbe::parse("off")==Mode::Off);
+    CHECK(StockNativeEyeProbe::parse("yaw")==Mode::Yaw);
+    CHECK(StockNativeEyeProbe::parse("control")==Mode::Control);
+    auto input=native_culling_fixture().input;
+    auto frame=input.source;frame.camera=0;frame.camera_lifetime=0;
+    StockNativeEyeProbe baseline;
+    CameraRenderPose center;
+    CHECK(!baseline.begin(Mode::Off,frame,center));
+    CHECK(baseline.begin(Mode::Control,frame,center));
+    input.pose=std::make_shared<const CameraRenderPose>(center);
+    auto control_view=StockNativeRenderView::yaw(input.renderer_sources[4],center);
+    CHECK(control_view && control_view->authored==control_view->applied);
+    CHECK(!baseline.claim(input).lease);
+    CHECK(baseline.reserve_renderer(input.source,center,*control_view));
+    CHECK(!baseline.reserve_renderer(input.source,center,*control_view));
+    input.stock_render_view=control_view;
+    const auto control=baseline.claim(input);
+    CHECK(control.matches(input));
+    CHECK(control.lease && !control.lease->matches(PrivateNativeEyeRequest::frame_key(frame),center,
+        CameraRenderCadence::AlternateSimulation,0));
+    CHECK(!baseline.claim(input).lease);
+    auto stale=std::make_shared<const NativeCameraPreparation>();
+    CHECK(baseline.uploaded({},&stale)==StockNativeEyeProbe::Upload::None && !baseline.take_upload_frame() && !stale);
+
+    StockNativeEyeProbe probe;
+    CameraRenderPose pose;
+    CHECK(probe.begin(Mode::Yaw,frame,pose));
+    CHECK(!probe.claim(input).lease); // A different pose, despite the same frame key.
+    auto turned=StockNativeRenderView::yaw(input.renderer_sources[4],pose);
+    CHECK(turned && turned->authored!=turned->applied);
+    const auto center_before=glm::inverse(glm::make_mat4(turned->authored.data()))[3];
+    const auto center_after=glm::inverse(glm::make_mat4(turned->applied.data()))[3];
+    CHECK(glm::length(center_before-center_after)<0.0001f);
+    auto translation=pose;
+    translation.relative_poses[0].position.x=0.01f;
+    CHECK(!StockNativeRenderView::yaw(input.renderer_sources[4],translation));
+    auto tracked=pose;
+    tracked.relative_poses[0].position={-.032f,.04f,.12f};
+    tracked.relative_poses[1].position={.032f,.04f,.12f};
+    const auto left=StockNativeRenderView::tracked(input.renderer_sources[4],tracked,0,1.f);
+    const auto right=StockNativeRenderView::tracked(input.renderer_sources[4],tracked,1,1.f);
+    CHECK(left && right && left->matches(tracked) && right->matches(tracked) && left->applied!=right->applied);
+    const auto world=[](const auto& view) {return glm::inverse(glm::make_mat4(view.data()));};
+    CHECK(std::abs(glm::length(glm::vec3(world(right->applied)[3]-world(left->applied)[3]))-.064f)<1e-5f);
+    CHECK(glm::length(glm::vec3(world(left->applied)[3]-world(left->authored)[3]))>.1f);
+    CHECK(!left->matches(pose) && !StockNativeRenderView::tracked(input.renderer_sources[4],tracked,2,1.f));
+    auto right_input=input;
+    right_input.pose=std::make_shared<const CameraRenderPose>(tracked);
+    right_input.stock_render_view=right;
+    NativeCameraCullingPlan stock_plan;
+    const PrivateCameraMapping stock_mapping{{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},1.f,
+        stereo::CameraProjectionPolicy::PreserveAuthored};
+    CHECK(stock_plan.prepare(right_input,stock_mapping));
+    auto bumped=input.renderer_sources[4];
+    bumped[12]+=.08f;
+    const auto locked=StockNativeRenderView::tracked(bumped,tracked,1,1.f,left->authored);
+    CHECK(locked && locked->matches(tracked) && locked->authored==bumped && locked->applied==right->applied);
+    CHECK(!StockNativeRenderView::tracked(bumped,tracked,0,1.f,left->authored));
+    right_input.stock_render_view=locked;
+    CHECK(!stock_plan.prepare(right_input,stock_mapping)); // Wrong native source for rollback.
+    right_input.renderer_sources[4]=bumped;
+    CHECK(stock_plan.prepare(right_input,stock_mapping));
+    CHECK(stock_plan.family()->authored.view==left->authored);
+    // A three-metre orbit can move over half a metre per game tick.
+    // The renderer must still use exactly one centre for both eyes.
+    const auto orbit=[](float degrees,float radius=3.f) {
+        return matrix(glm::translate(glm::mat4(1.f),glm::vec3{0,0,-radius})*
+            glm::rotate(glm::mat4(1.f),glm::radians(degrees),glm::vec3{0,1,0}));
+    };
+    const auto prior=orbit(0),start=orbit(10),end=orbit(21);
+    using View=StockNativeRenderView;
+    CHECK(!View::tracked(end,tracked,1,1.f,start));
+    const auto arc=View::tracked(end,tracked,1,1.f,start,prior);
+    const auto fixed=View::tracked(start,tracked,1,1.f);
+    CHECK(arc && fixed && arc->matches(tracked) && arc->authored==end && arc->applied==fixed->applied);
+    auto altered=*arc;
+    altered.motion_reference=end;
+    CHECK(!altered.matches(tracked));
+    CHECK(!View::tracked(end,tracked,0,1.f,start,prior));
+    CHECK(!View::tracked(end,tracked,1,1.f,{},prior));
+    CHECK(!View::tracked(orbit(0),tracked,1,1.f,start,prior)); // reversal
+    CHECK(!View::tracked(orbit(36),tracked,1,1.f,start,prior)); // rotation limit
+    CHECK(!View::tracked(orbit(20,4),tracked,1,1.f,start,prior)); // pivot jump
+    CHECK(!View::tracked(orbit(20,10),tracked,1,1.f,orbit(10,10),orbit(0,10)));
+    CHECK(!View::tracked(end,tracked,1,1.f,start,orbit(-140)));
+    CHECK(View::tracked(orbit(21,300),tracked,1,100.f,orbit(10,300),orbit(0,300)));
+    // Exercise a sustained sweep (38 over-threshold steps), not just
+    // the first two frames. The older sample must never move either eye.
+    auto first=orbit(-5),second=orbit(0);
+    float degrees=0;
+    for(int i=0;i<38;++i) {
+        degrees+=i%2 ? 11.f : 8.f;
+        const auto current=orbit(degrees);
+        CHECK(View::step(second,current,1.f)==View::Step::Translation);
+        CHECK(View::step(second,current,1.f,first)==View::Step::Travel);
+        if(i%2) {
+            const auto l=View::tracked(second,tracked,0,1.f);
+            const auto r=View::tracked(current,tracked,1,1.f,second,first);
+            CHECK(l && r && l->matches(tracked) && r->matches(tracked));
+            CHECK(std::abs(glm::length(glm::vec3(world(r->applied)[3]-world(l->applied)[3]))-.064f)<1e-5f);
+        }
+        first=second;second=current;
+    }
+    CHECK(View::step(second,first,1.f,first)==View::Step::Translation);
+    auto straight=prior;
+    straight[12]=.5f;
+    auto farther=straight;
+    farther[12]=1.f;
+    CHECK(View::tracked(farther,tracked,1,1.f,straight,prior));
+    CHECK(!View::tracked(farther,tracked,1,1.f,straight,farther));
+    farther[12]=1.3f;
+    CHECK(!View::tracked(farther,tracked,1,1.f,straight,prior));
+    bumped[12]+=2.f;
+    CHECK(!StockNativeRenderView::tracked(bumped,tracked,1,1.f,left->authored));
+    const auto reverse=glm::rotate(glm::mat4(1.f),3.14159f,glm::vec3(0,1,0))*glm::make_mat4(left->authored.data());
+    std::memcpy(bumped.data(),glm::value_ptr(reverse),sizeof(bumped));
+    CHECK(!StockNativeRenderView::tracked(bumped,tracked,1,1.f,left->authored));
+    CHECK(glm::length(glm::vec4(glm::make_mat4(stock_plan.family()->eyes[1].view.data())[3]-
+        glm::make_mat4(right->applied.data())[3]))<0.0001f);
+    CHECK(!probe.reserve_renderer(input.source,pose,*control_view));
+    CHECK(probe.reserve_renderer(input.source,pose,*turned));
+    CHECK(!probe.claim(input).lease);
+    input.pose=std::make_shared<const CameraRenderPose>(pose);
+    CHECK(!probe.claim(input).lease); // Same pose, but no matching render publication.
+    input.stock_render_view=turned;
+    ++input.source.frame_scope;
+    CHECK(!probe.claim(input).lease);
+    --input.source.frame_scope;
+    input.history_reset_before=1;
+    CHECK(!probe.claim(input).lease);
+    input.history_reset_before=0;
+    const auto requested=probe.claim(input);
+    CHECK(requested.matches(input));
+    CHECK(requested.plan->family()->eyes[0].view==turned->applied);
+    CHECK(requested.plan->family()->eyes[0].view!=control.plan->family()->eyes[0].view);
+    CHECK(requested.plan->family()->eyes[0].projection==control.plan->family()->eyes[0].projection);
+    CHECK(!probe.finish(frame,center));
+    CHECK(requested.lease->current());
+    CHECK(probe.finish(frame,pose));
+    CHECK(!requested.lease->current() && !requested.matches(input));
+    ++frame.frame_scope;
+    CHECK(!probe.begin(Mode::Yaw,frame,pose)); // One actual native-write attempt per process.
+    CHECK(!probe.take_upload_frame());
+    CHECK(baseline.finish(input.source,center));
+}

@@ -1,0 +1,129 @@
+# DetroitVRMod
+
+Windows x64, Steam edition of Detroit: Become Human, Vulkan and PC OpenXR.
+This is a source backup. It contains the renderer, UI, launchers, default
+profile and standalone tests, **not** the game, its assets, captures, personal
+profiles or prebuilt binaries. No old build, Steam folder layout or previous
+developer workspace is required to compile it.
+
+## Restore on a new PC
+
+1. Install current Git for Windows (this repository uses SHA-256 Git objects),
+   Visual Studio 2022 with **Desktop development with C++**, recent MSVC v143
+   with C++23 support, Windows SDK and **C++ CMake tools for Windows** (CMake
+   3.24 or newer). Install the [Windows Vulkan SDK](https://vulkan.lunarg.com/sdk/home)
+   with `glslangValidator` and `spirv-val`. Reopen the terminal after installation.
+2. Authenticate Git with the account that can read this private repository.
+   In PowerShell, in a short, writable local folder:
+
+   ```powershell
+   git clone --branch main https://github.com/joeyhodge/DetroitVRMod.git
+   cd DetroitVRMod
+   .\Build.cmd
+   ```
+
+   The first configure needs internet for pinned source dependencies. For a
+   custom SDK path use `.\Build.cmd "D:\VulkanSDK\1.4.350.0\Bin"` instead.
+   This builds **one** Release package in `build\bin`, including the Khronos
+   loader. Keep that directory together. Do not launch the source templates
+   inside `launcher`. No separate OpenXR SDK install is needed.
+3. Install Detroit through Steam (App ID 1222140). Run it flat once to compile
+   the game's shaders, then close it. Keep Steam open as your normal user.
+   Select your PC runtime as described below. Clear old capture or simulator
+   overrides in Steam's launch options if you set any.
+4. From the project root run `.\build\bin\Start-OpenXR.cmd --check` to check
+   game identity, package files and active runtime manifest **without starting
+   Detroit or a headset session**. Then run `.\build\bin\Start-OpenXR.cmd`.
+   Windows PowerShell 5.1 must be allowed to run local scripts. No administrator
+   rights, system-wide mod install or game directory changes are required.
+
+The launcher finds Steam libraries from Steam's registry entries, library
+list and app manifest. For a library it misses, set
+`$env:DETROITVR_GAME_DIR = 'D:\SteamLibrary\steamapps\common\Detroit Become Human'`
+in the same PowerShell session. It still requires the tested Steam executable
+SHA-256 `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
+The camera and renderer depend on this build. **Do not change the hash to
+force a different build.** An update or Epic edition needs a separate
+verified engine profile and testing.
+
+## Launch modes
+
+Start the headset and PC VR software first. Double-click a launcher in
+`build\bin`. All choices use the same DLL and base configuration. Quit
+Detroit before changing modes.
+
+| Launcher | What it does |
+| --- | --- |
+| `Start-OpenXR.cmd` | Active PC OpenXR runtime; pick 1 Native, 2 Synced, 3 AFR or Q to cancel. |
+| `Start-Native.cmd` | Experimental side-by-side render in one frame, half horizontal samples per eye. Not Vulkan multiview. |
+| `Start-Synced.cmd` | Sequential eye renders of the same update. Recommended starting point for an unfamiliar HMD. |
+| `Start-AFR.cmd` | Left and right on consecutive updates; moving objects can differ between the eyes. |
+| `Start-WMR.cmd` | Same picker restricted to the original Windows Mixed Reality runtime. |
+| `Start-Simulator.cmd` | Optional, isolated simulator only. See Testing. |
+
+The three direct shortcuts use **the active PC runtime**, including WMR.
+Insert or tap both sticks for settings; F7 for Rendering; F8 to change
+framing; Ctrl+Alt+R or hold both sticks to recenter. See
+[controls, profiles and performance](docs/DetroitVRStockProfiles.md).
+Settings are local: back up your `Preferences-*.ini` separately if desired.
+Do not edit `detroitvr.toml` in the package to change renderers.
+
+## Which headset?
+
+The headset is the display for the **Windows PC** game. This is not an
+Android, SteamOS or standalone headset port. Keep using Detroit's gamepad
+or keyboard/mouse controls; OpenXR head tracking does not map motion controllers.
+
+- **Original WMR / Reverb G2:** keep the working Mixed Reality Portal and
+  [OpenXR-Vk-D3D12 interop layer](https://github.com/mbucchia/OpenXR-Vk-D3D12)
+  on a Windows installation that supports them. Choose `Start-WMR.cmd` to
+  keep WMR-only preferences. Do not install this layer just for SteamVR.
+- **Quest:** one PC route to try is [Steam Link](https://help.steampowered.com/en/faqs/view/0E2C-406B-9135-38A4)
+  connected to SteamVR. Select SteamVR as the current OpenXR runtime in its
+  OpenXR settings. A Link/Air Link PC runtime can also be tried if it exposes
+  the required Vulkan binding. Use `Start-Synced.cmd` first.
+- **[Steam Frame](https://store.steampowered.com/hardware/steamframe):**
+  use PC streaming with SteamVR as the active OpenXR runtime, then start the
+  launcher on the Windows host. Do not copy the Windows mod to the headset.
+- **Other PC headsets:** select the connected HMD's 64-bit runtime in the
+  vendor application. The launcher follows that choice and does not write
+  the Windows OpenXR registry or change your default runtime.
+
+Quest and Frame are **compatibility targets, not hardware-tested claims**.
+OpenXR alone does not guarantee Vulkan support. The bridge uses the runtime's
+GPU, stereo view sizes, poses and FOVs and requires a two-view primary
+stereo HMD, LOCAL and VIEW spaces, and single-sample RGBA8 or BGRA8
+UNORM/sRGB color swapchains with transfer-destination support. It prefers
+[XR_KHR_vulkan_enable2](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/khr/khr_vulkan_enable2.adoc)
+and supports [XR_KHR_vulkan_enable](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/khr/khr_vulkan_enable.adoc).
+If the active runtime lacks both, use a Vulkan-capable PC runtime. If Native
+rejects the headset's eye geometry, try Synced or AFR.
+
+## Diagnostics and testing
+
+- Run any launcher with `--check` to inspect files and paths. This cannot
+  confirm tracking, runtime extension support, or visual stability.
+- Per-run logs are in `build\bin\runs\...\detroitvr.log`. Check for
+  `OpenXR runtime selected:`, `OpenXR HMD binding:` and the first accepted
+  stereo pair in a 3D shot. A menu panel is not stereo evidence. Keep
+  the headset off if the launcher warns of delivery failures.
+- For standalone tests, run these in a VS 2022 Developer PowerShell with
+  CMake on PATH. The test build does not need Detroit, WMR or a headset:
+
+  ```powershell
+  cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+  cmake --build build --config Release --parallel 4
+  ctest --test-dir build -C Release --output-on-failure
+  ```
+
+- Optional: set `DETROITVR_SIMULATOR_MANIFEST` to the absolute path of the
+  portable [OpenXR Simulator](https://github.com/elliotttate/OpenXR-Simulator)
+  `openxr_simulator.json` before running `Start-Simulator.cmd`. Only that
+  child process is redirected; it is not a headset launch. For a synthetic
+  test without the game, build target `DetroitVROpenXRTransportSmoke` with
+  tests enabled, then run `.\build\Release\DetroitVROpenXRTransportSmoke.exe $env:DETROITVR_SIMULATOR_MANIFEST`.
+  Add `--legacy-rgba` to test a simulator offering only the older Vulkan
+  binding and RGBA swapchains. These checks are not full gameplay tests.
+
+See [credits](CREDITS.md), [third-party notices](THIRD_PARTY_NOTICES.md) and
+the [license](LICENSE).

@@ -1,0 +1,110 @@
+# DetroitVR: settings and test controls
+
+The same Windows x64 Steam build targets your active PC OpenXR headset,
+a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
+Leave the headset off if the launcher reports delivery problems.
+
+## Choose a renderer
+
+Start Steam normally, then double-click **Start-OpenXR.cmd** for your active
+PC runtime, **Start-WMR.cmd** to require Windows Mixed Reality, or
+**Start-Simulator.cmd** for the optional isolated simulator. Pick a number
+and press Enter, or enter Q to cancel. Do not run two copies.
+
+1. **Native** (experimental): both eyes rendered side by side in one engine
+   frame. This uses one game update, but each eye gets half the horizontal
+   samples. Seeing both eye tiles on the desktop is expected.
+2. **Synced Sequential**: two passes on the same update. Try this when
+   comparing small text and fine detail with Native.
+3. **AFR**: renders the eyes on consecutive updates. Motion between updates
+   can produce differences between the eyes.
+
+One DLL and one verified base configuration serve all three choices. Do
+not edit `render_mode` in the TOML or change Steam launch options. The base
+profile name `stock_afr` selects the shared camera path, not the final mode.
+The renderer is selected at launch, not in a scene. Exit Detroit and run the
+same launcher again to switch. F7 shows the current mode in the page header.
+To skip the prompt use `Start-Native.cmd`, `Start-Synced.cmd` or
+`Start-AFR.cmd` (active PC OpenXR runtime). From PowerShell you can also
+run `.\Launch.ps1 -Mode WMR -Stereo Native` (or use `Synced` or `AFR`).
+
+OpenXR, WMR-only and simulator launchers keep separate settings. Within each
+launcher family, the three modes share presets. Native's Desktop hold keeps a
+previous packed frame on the monitor during short gaps. It does not submit
+that frame as a new eye pair. Per-run logs include the runtime and mode.
+
+## Shortcuts
+
+Focus the Detroit window. Hold keyboard shortcuts briefly, then release.
+The XR settings are not painted over the spectator. Controller buttons still reach
+the game, so adjust settings somewhere safe, such as the pause screen.
+
+| Action | Default |
+| --- | --- |
+| Open or close settings | Insert / tap both sticks together |
+| Open Rendering directly, or close it | F7 |
+| Recenter at next safe pair boundary | Ctrl+Alt+R / hold both sticks for 0.8 seconds |
+| Cycle Full lens, Fitted and Wide | F8 |
+| Toggle delivery strip | F9 |
+| Next page | F10, or right on the first row; left goes back |
+| Navigate / adjust | Up and down / left and right, or D-pad |
+| Activate, or reset the selected numeric camera/reading control | Enter / A |
+| Close | Backspace / B |
+
+Both stick **buttons** should start released. Press within 150 ms of one
+another without a trigger or another button. Release both before the next action.
+A long hold never also counts as a tap. Insert and Ctrl+Alt+R remain available
+even if you disable both stick shortcuts.
+
+## Pages
+
+- **Quick settings:** Recenter, 3D framing, subtitle lift, HUD size, 2D
+  panel size, height and distance. Full lens is the original headset FOV.
+  The two reading-window modes deliberately show more of the desktop frame
+  within a smaller angular area. Reset 2D panel affects only panel geometry.
+- **Reading:** With Full lens, raise the hints independently of subtitles.
+  Try marker depth relief at 1 for doubled close objectives. It adjusts the
+  horizontal separation of recognized depth-tested markers, *not* the target,
+  click coordinates or game camera. Leave at Original if distant labels drift.
+  LB or right mouse boost adds 10% or 20% to recognized screen HUD size only
+  while held (120% total cap). It does not activate investigation for you or
+  enlarge arbitrary scene geometry. Reset reading / text also resets the two
+  Quick text settings. Relief and boost default off.
+- **Camera:** World scale 80-125%, head translation 50-120%, height and
+  forward offset -10 to +10 cm relative to the game camera. Translation
+  changes travel of the eye midpoint, not eye spacing. World scale affects
+  both. These are virtual camera adjustments, not a runtime IPD setting.
+  Start at 100%, 100%, 0, 0 and change one value at a time. Reset camera
+  does not move the physical tracking origin.
+- **Profiles:** Choose 1, 2 or 3. Save stores the current panel, HUD, camera
+  and framing. Replace overwrites the selected preset on Enter/A. Load is
+  explicit; changing slots alone does not apply one. Tap and hold can each
+  select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
+  Shortcuts and stats are shared between the three slots, not between runtimes.
+- **Rendering:** Hold F7 briefly with Detroit
+  focused. Or from the first row of Quick settings press Left, or press F10
+  four times. The Route status row lets you inspect AFR, synchronized
+  sequential and native status. It does **not** change rendering method.
+  Desktop (in AFR: left eye or alternating engine
+  frames), depth of field (sharp or original), and the simulator's depth
+  option for current-color TAA take effect after exiting and relaunching.
+  An asterisk marks a pending change. Reset rendering restores launch defaults.
+  These options are shared by
+  all three slots for this launcher. Pair stats changes immediately.
+  This page requires the stock AFR profile with safe defaults and a writable
+  preference path. A preference cannot enable an unavailable shader option.
+
+## Persistence and diagnostics
+
+The launchers opt in through DETROITVR_PREFERENCES. Changes to current values
+are automatically saved even without saving a preset. Look beside Launch.ps1
+for Preferences-OpenXR.ini, Preferences-WMR.ini or Preferences-Simulator.ini.
+These are separate, versioned files, not overrides of detroitvr.toml or game
+settings. A malformed file is ignored and not overwritten. To reset everything
+for one mode, exit Detroit and rename just that mode's preferences file.
+
+F9 reports fresh stereo pairs/s, pose-to-queue p95, misses, longest gap and
+XR upload GPU time over the last report interval. Upload timing is not total
+game GPU time. The strip is off by default. At one game render per eye the
+ideal fresh pair rate cannot exceed half the PC game frame rate; neither
+compositor refreshes nor repeats count as new pairs.

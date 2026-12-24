@@ -1,0 +1,8 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 24) readonly buffer Grid { uint value; } grid;
+layout(std430, set = 0, binding = 29) readonly buffer Offset { uint value; } offset_data;
+layout(std430, set = 0, binding = 44) writeonly buffer Cluster { uint value; } cluster;
+void main() {
+    cluster.value = grid.value + offset_data.value;
+}
