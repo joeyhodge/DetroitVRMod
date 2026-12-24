@@ -1,0 +1,47 @@
+#version 450
+
+// Byte-order independent: the input and output carry the game's original
+// BGRA or RGBA bytes. Color-space/channel conversion remains with the blit.
+layout(local_size_x=16, local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Source { uint source[]; };
+layout(set=0,binding=1,std430) buffer Result { uint color[]; };
+layout(push_constant) uniform Shape {
+    uint pitch, stride, left0, right0;
+    uint width, height, dstWidth, reuse;
+} s;
+
+vec4 fetch(uint base, int x) {
+    return unpackUnorm4x8(source[base+uint(clamp(x,0,int(s.width)-1))]);
+}
+
+void main() {
+    uvec3 t=gl_GlobalInvocationID;
+    if(t.x>=s.dstWidth || t.y>=s.height || t.z>=2) return;
+    uint row=(t.z==0 ? s.left0:s.right0)+t.y*s.pitch;
+    uint dst=t.z*s.stride+t.y*s.dstWidth+t.x;
+    vec4 now;
+    if(s.width==s.dstWidth) {
+        now=fetch(row,int(t.x));
+    } else {
+        // Reconstruct only the dimension compressed by the packed viewport.
+        // Clamp every tap to this eye and limit cubic overshoot on small text.
+        float pos=(float(t.x)+0.5)*float(s.width)/float(s.dstWidth)-0.5;
+        int x=int(floor(pos));
+        float f=fract(pos);
+        vec4 a=fetch(row,x-1), b=fetch(row,x), c=fetch(row,x+1), d=fetch(row,x+2);
+        vec4 slope=mix(b-a,c-d,f);
+        vec4 cubic=mix(b,c,f*f*(3.0-2.0*f)) + 0.5*f*(1.0-f)*(slope + (c-b)*(1.0-2.0*f));
+        now=clamp(cubic,min(b,c),max(b,c));
+    }
+    if(s.reuse!=0) {
+        // Each invocation is the only reader/writer of this history pixel.
+        // No depth or motion correspondence is assumed. Reject disocclusions,
+        // moving HUD edges and flashes rather than trailing a previous shot.
+        vec3 prev=unpackUnorm4x8(color[dst]).rgb;
+        vec3 difference=abs(prev-now.rgb);
+        float delta=max(difference.r,max(difference.g,difference.b));
+        float confidence=1.0-smoothstep(0.018,0.063,delta);
+        now.rgb+=clamp(prev-now.rgb,vec3(-0.028),vec3(0.028))*(0.36*confidence);
+    }
+    color[dst]=packUnorm4x8(now);
+}

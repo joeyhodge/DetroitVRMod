@@ -23,6 +23,7 @@ struct OpenXRRuntimeTestHarness {
         VkDeviceSize offset{};
         VkImage target{};
         uint32_t pitch{};
+        VkBuffer source{};
     };
     static inline PFN_vkCmdCopyBufferToImage copy_image;
     static inline PFN_vkCmdBlitImage blit_image;
@@ -32,7 +33,7 @@ struct OpenXRRuntimeTestHarness {
     static VKAPI_ATTR void VKAPI_CALL copy(VkCommandBuffer cmd,VkBuffer src,VkImage dst,VkImageLayout layout,
                                          uint32_t count,const VkBufferImageCopy* region) {
         if(count==1 && copied<2)
-            copies[copied]={region->bufferOffset,dst,region->bufferRowLength};
+            copies[copied]={region->bufferOffset,dst,region->bufferRowLength,src};
         copied+=count;
         copy_image(cmd,src,dst,layout,count,region);
     }
@@ -70,11 +71,21 @@ struct OpenXRRuntimeTestHarness {
         }
         if(!r.create_vulkan_device() || !r.create_session() || !r.create_swapchains() ||
            r.m_headset.scale!=scale || r.m_swapchains[0].handle==r.m_swapchains[1].handle) return false;
-        const bool packed=single_display(launch);
+        return stock_upload(r,mode,scale,false);
+    }
+    // Same uploader as the live stock path; synthetic colors do not issue a
+    // camera receipt. Only the isolated simulator exercises the resolve here.
+    static bool stock_upload(OpenXRRuntime& r,std::wstring_view mode,unsigned scale,bool resolve) {
+        if(!r.m_pair_pacing || !r.m_swapchains[0].handle || !r.m_swapchains[1].handle ||
+           r.m_swapchains[0].handle==r.m_swapchains[1].handle) return false;
+        const bool packed=single_display(stock_display_launch.load());
         constexpr uint32_t width=640,height=360;
         const VkExtent2D extent{packed ? width*2 : width,height};
         if(!r.create_scene_upload(extent,VK_FORMAT_B8G8R8A8_UNORM)) return false;
         auto& upload=r.m_scene_upload;
+        if(resolve && (!r.m_resolve.pipeline || !r.m_resolve.temporal || r.m_resolve.expand!=packed)) return false;
+        const auto expanded=resolve && packed ? std::min({2*width,r.m_swapchains[0].width,r.m_swapchains[1].width}) : width;
+        if(resolve && packed && expanded<=width) return false;
         auto* pixels=static_cast<uint32_t*>(upload.mapped);
         for(unsigned i=0;i<2;++i) {
             auto& eye=upload.stock[i];
@@ -144,19 +155,26 @@ struct OpenXRRuntimeTestHarness {
             for(unsigned i=0;i<2;++i) {
                 const auto& sc=r.m_swapchains[i];
                 if(XR_FAILED(r.m_acquire_swapchain_image(sc.handle,&acquire,&indices[i])) ||
-                   indices[i]>=sc.images.size() || !r.wait_for_swapchain_image(sc.handle,"steamvr smoke")) return false;
+                   indices[i]>=sc.images.size() || !r.wait_for_swapchain_image(sc.handle,"stock smoke")) return false;
             }
             std::array<XrExtent2Di,2> written{};
             copied=blitted=0;
+            const uint64_t sequence=accepted+1;
+            const uint64_t tick=packed ? sequence : 2*sequence-1;
+            if(resolve) for(unsigned eye=0;eye<2;++eye) {
+                const auto source=tick+(packed ? 0 : eye);
+                upload.stock[eye].shot={1,1,1,1,1,1,sequence,source,source,frame.predictedDisplayTime};
+            }
             if(!r.upload_sequential_scene_to_swapchains(indices,true,written)) return false;
             bool matched=copied==2 && (blitted==0 || blitted==2) && (scale==100 || blitted==2);
             std::array<XrCompositionLayerProjectionView,2> projections{};
             for(unsigned i=0;i<2;++i) {
                 const auto& sc=r.m_swapchains[i];
                 const auto& op=copies[i];
-                matched &= op.offset==i*4ull*width*(packed ? 1 : height) &&
-                    op.target==sc.images[indices[i]].image && (blitted || op.pitch==extent.width) &&
-                    written[i].width==int32_t(blitted ? sc.width : width) &&
+                const auto offset=resolve ? i*upload.byte_size : i*4ull*width*(packed ? 1 : height);
+                matched &= op.offset==offset && op.source==(resolve ? r.m_resolve.result : upload.buffer) &&
+                    op.target==sc.images[indices[i]].image && (blitted || op.pitch==(resolve ? 0u : extent.width)) &&
+                    written[i].width==int32_t(blitted ? sc.width : expanded) &&
                     written[i].height==int32_t(blitted ? sc.height : height);
                 XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 if(XR_FAILED(r.m_release_swapchain_image(sc.handle,&release))) return false;
@@ -179,12 +197,19 @@ struct OpenXRRuntimeTestHarness {
                 std::cerr<<"Transfer match="<<matched<<" xrEndFrame="<<result<<"\n";
                 return false;
             }
+            if(resolve) r.m_resolve.history.delivered(sequence,tick,true);
             ++accepted;
         }
         const bool snapshot=bool(r.m_stock_menu.snapshot());
         const auto timers=r.m_stock_outcomes.gpu_upload_samples;
         input(LiveControls::Back);
-        std::cerr<<"SteamVR null: "<<(packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted
+        if(resolve) {
+            const auto& o=r.m_stock_outcomes;
+            std::cerr<<"Simulator stock: resolved="<<o.resolved<<" temporal="<<o.blended<<" reconstructed="<<o.wide_tiles<<"\n";
+            if(o.resolved!=accepted || !o.blended || o.wide_tiles!=(packed ? accepted : 0)) return false;
+        }
+        std::cerr<<(resolve ? "Simulator stock: " : "SteamVR null: ")
+                 <<(packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted
                  <<" scale="<<scale<<"% "<<(blitted ? "blit" : "direct")<<" cadence_x10="<<r.m_predicted_hz.load()
                  <<" display_x10="<<r.m_refresh_hz.load()<<" headsetPage="<<snapshot<<" gpuTimings="<<timers<<"\n";
         return accepted==60 && r.m_predicted_hz.load()!=0 && snapshot && !r.m_stock_menu.snapshot() &&
@@ -309,9 +334,10 @@ int wmain(int argc,wchar_t** argv) try {
     const bool legacy=argc>2 && std::wstring_view(argv[2])==L"--legacy-rgba";
     const int option=legacy ? 3 : 2;
     const bool pair=argc>option && std::wstring_view(argv[option])==L"--pair";
-    if(argc<2 || (pair && argc!=option+2)) {
+    const bool resolve=argc>option && std::wstring_view(argv[option])==L"--stock-resolve";
+    if(argc<2 || ((pair || resolve) && argc!=option+2)) {
         std::cerr<<"usage: DetroitVROpenXRTransportSmoke <portable openxr_simulator.json> "
-                   "[--legacy-rgba] [--pair matrix.pair | [--test-stop] [width-height-bgra.bin ...]]\n";
+                   "[--legacy-rgba] [--stock-resolve Native|Synced|AFR | --pair matrix.pair | [--test-stop] [width-height-bgra.bin ...]]\n";
         return 2;
     }
     const auto manifest=std::filesystem::canonical(argv[1]);
@@ -319,11 +345,30 @@ int wmain(int argc,wchar_t** argv) try {
         !SetEnvironmentVariableW(L"XR_RUNTIME_JSON",manifest.c_str())) return 2;
     detroitvr::OpenXRRuntime r;
     if(legacy) detroitvr::OpenXRRuntimeTestHarness::require_legacy_rgba(r);
+    if(resolve) {
+        const std::wstring_view mode=argv[option+1];
+        if((mode!=L"Native" && mode!=L"Synced" && mode!=L"AFR") ||
+           !GetEnvironmentVariableW(L"SIMXR_DATA_DIR",nullptr,0) ||
+           !SetEnvironmentVariableW(L"SIMXR_AUTOMATION_ONLY",L"1") ||
+           !SetEnvironmentVariableW(L"DETROITVR_SIMULATE_WMR_PACING",L"1") ||
+           !SetEnvironmentVariableW(L"DETROITVR_GPU_COPY",L"1") ||
+           !SetEnvironmentVariableW(L"DETROITVR_STABLE_COLOR",L"1")) return 2;
+        if(mode==L"Native" && !SetEnvironmentVariableW(L"DETROITVR_EXPAND_TILES",L"1")) return 2;
+        using Route=detroitvr::StockDisplayLaunch;
+        detroitvr::stock_display_launch.store(mode==L"Native" ? Route::NativeFrame :
+            mode==L"Synced" ? Route::Simulator : Route::Off);
+        detroitvr::stock_synced_sequential.store(mode==L"Synced");
+    }
     if(!r.initialize()) return 1;
     if(!detroitvr::OpenXRRuntimeTestHarness::simulator_selected(r)) {
         r.shutdown();
         std::cerr<<"The selected runtime did not identify itself as a simulator. No frames submitted.\n";
         return 2;
+    }
+    if(resolve) {
+        const bool ok=detroitvr::OpenXRRuntimeTestHarness::stock_upload(r,argv[option+1],100,true);
+        r.shutdown();
+        return ok ? 0 : 1;
     }
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(12);
     bool submitted{};

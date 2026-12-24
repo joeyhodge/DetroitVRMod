@@ -14,6 +14,7 @@ namespace detroitvr::xr_vk {
 struct Adapter {
     VkInstance instance{};
     VkPhysicalDevice physical{};
+    uint32_t api_version{};
     PFN_vkDestroyInstance destroy{};
     std::string error;
 
@@ -48,6 +49,7 @@ struct Adapter {
         auto version=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vk_proc(nullptr,"vkEnumerateInstanceVersion"));
         if(version && version(&loader)!=VK_SUCCESS) return fail("vkEnumerateInstanceVersion failed");
         app.apiVersion=instance_version(range.minApiVersionSupported,range.maxApiVersionSupported,loader);
+        api_version=app.apiVersion;
         if(!app.apiVersion) return fail("OpenXR runtime and Vulkan loader have no compatible API version");
         VkInstanceCreateInfo vk_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         vk_info.pApplicationInfo=&app;

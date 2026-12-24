@@ -693,6 +693,8 @@ struct OpenXRRuntimeTestHarness {
         first.uploaded=true;
         require(!first.defer(start,start+15ms),"no startup hold after the first projection upload");
         require(assist.available(start,start,1,23ms),"initial right fence may assist");
+        require(!assist.available(start+2ms,start,1,65ms,2500us,true) &&
+            assist.available(start+3ms,start,1,65ms,2500us,true),"GPU tail can wake on a Native pair with ample slack");
         require(!assist.available(start+4ms,start,1,31ms) && !assist.available(start+6ms,start,1,46ms) &&
             assist.available(start+5ms,start,1,31ms),"target the actual fence tail on slow renders only");
         assist.record(start+5ms,1ms,1);
@@ -936,11 +938,19 @@ struct OpenXRRuntimeTestHarness {
         require(!r.defer_stock_deadline_locked(),"recenter cannot borrow the old coordinate system");
         r.m_recenter_requested=false;
         second.stock_queued_eyes=1;
+        require(!r.renew_idle_stock_tick(now),"returning tick cannot renew any queued eye");
         require(!r.defer_stock_deadline_locked(),"never keep a queued eye during an idle gap");
         second.stock_queued_eyes=0;
         second.stock_cancelled=true;
+        require(!r.renew_idle_stock_tick(now),"returning tick cannot revive abandoned work");
         require(!r.defer_stock_deadline_locked(),"a cancelled reservation cannot be revived");
         second.stock_cancelled=false;
+        const auto before=second.pose.schedule;
+        require(r.renew_idle_stock_tick(now) && second.pose.schedule>before && !second.pose.sequence &&
+            !r.renew_idle_stock_tick(now) && !f.waits && !f.begins && !f.locates,
+            "a returning tick may replace one expired pose-free reservation without an XR wait");
+        second.stock_sampled=now-milliseconds(83);
+        second.stock_expiry=now-milliseconds(8);
         CameraRenderPose stale{};
         require(r.defer_stock_deadline_locked() && r.m_private_schedule->pose.schedule>id &&
             r.m_private_schedule->stock_expiry==now+milliseconds(117) &&

@@ -3,6 +3,8 @@
 param(
     [ValidateSet('OpenXR','SteamVR','WMR','Simulator')][string]$Mode='OpenXR',
     [ValidateSet('Ask','Native','Synced','AFR')][string]$Stereo='Ask',
+    [ValidateSet('Auto','Host')][string]$Transfer='Auto',
+    [ValidateSet('Balanced','Spatial','Temporal','Off')][string]$Resolve='Balanced',
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
     [switch]$CheckOnly,
@@ -154,6 +156,9 @@ function New-DetroitLaunch {
     $vars['SteamAppId']='1222140'
     $vars['SteamGameId']='1222140'
     $vars['DETROITVR_CONFIG']=$profilePath
+    if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
+    if ($Resolve -in 'Balanced','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
+    if ($Resolve -in 'Balanced','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
     $vars['DETROITVR_LOG_PATH']=Join-Path $run 'detroitvr.log'
     $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$Mode.ini"
     $vars['VK_LAYER_PATH']=$bin

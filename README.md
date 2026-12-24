@@ -87,6 +87,40 @@ framing; Ctrl+Alt+R or hold both sticks to recenter. See
 Settings are local: back up your `Preferences-*.ini` separately if desired.
 Do not edit `detroitvr.toml` in the package to change renderers.
 
+## Transfer and image options
+
+The renderer picker still selects Native, Synced or AFR. Launch.ps1 also
+accepts two independent, process-local switches, for example:
+
+```powershell
+.\Launch.ps1 -Mode SteamVR -Stereo Native -Transfer Auto -Resolve Balanced
+.\Launch.ps1 -Mode WMR -Stereo Synced -Transfer Host -Resolve Off
+```
+
+- `-Transfer Auto` tries Windows shared GPU buffers on matching Vulkan 1.1+
+  devices and drivers. This is a device-local copy, not zero-copy. The game
+  keeps the desktop image; crop borders and sample rows still go to the CPU.
+  Panels, incompatible adapters and unavailable lanes use the host path.
+  `-Transfer Host` disables the shared-memory and semaphore extensions.
+- `-Resolve Balanced` enables same-eye color stabilization and Native tile
+  reconstruction. `Spatial` enables only the Native width pass, `Temporal`
+  only color stabilization, and `Off` disables both. The filter rejects
+  large color changes and resets on camera cuts, head motion over 5 mm
+  or 0.5 degrees per pair, missed deadlines and continuity changes. This is
+  not engine motion-vector TAA, a reflection fix, or a replacement for
+  separate engine simulation histories. The original current-color
+  comparison and in-game graphics settings are unchanged.
+- Native reconstructs up to twice the tile width, bounded by the smaller
+  eye swapchain. There are still two half-width geometry renders; use Synced
+  if preserving the original horizontal detail matters more than cadence.
+  The resolve requires a compute-capable XR graphics queue and two small
+  device allocations (about 29 MiB total at 1904x1008); otherwise it is skipped.
+- In a world interval, `gpuSources` and `hostSources` count transferred
+  images, not eyes: one packed Native image or two ordinary images per pair.
+  `probeBytes` counts diagnostic GPU readback payload, not total bandwidth.
+  `resolvePairs`, `expandedTiles` and `temporalPairs` count processed pairs.
+  Only `newAfrPairs` counts fresh accepted pairs for all three modes.
+
 ## Which headset?
 
 The headset is the display for the **Windows PC** game. This is not an
@@ -142,6 +176,11 @@ rejects the headset's eye geometry, try Synced or AFR.
   ctest --test-dir build -C Release --output-on-failure
   ```
 
+- With the SDK's Vulkan import library, CTest includes
+  `DetroitVRStockGpuTransfer`. It checks two logical devices on one GPU,
+  alternating raw and resolved eye transfers, and checks history rejection
+  and Native seam isolation. A skipped test means the transfer was not
+  verified on that machine.
 - Optional: set `DETROITVR_SIMULATOR_MANIFEST` to the absolute path of the
   portable [OpenXR Simulator](https://github.com/elliotttate/OpenXR-Simulator)
   `openxr_simulator.json` before running `Start-Simulator.cmd`. Only that
@@ -149,7 +188,24 @@ rejects the headset's eye geometry, try Synced or AFR.
   test without the game, build target `DetroitVROpenXRTransportSmoke` with
   tests enabled, then run `.\build\Release\DetroitVROpenXRTransportSmoke.exe $env:DETROITVR_SIMULATOR_MANIFEST`.
   Add `--legacy-rgba` to test a simulator offering only the older Vulkan
-  binding and RGBA swapchains. These checks are not full gameplay tests.
+  binding and RGBA swapchains. To exercise the stock uploader and shader
+  on both Vulkan bindings, run the following from the same shell. It uses
+  synthetic surfaces and checks separate eye targets, offsets, direct or
+  converted copies, history and the result of each OpenXR submission. It
+  does not test Detroit's live camera or the headset optics.
+
+  ```powershell
+  cmake --build build --config Release --target DetroitVROpenXRTransportSmoke
+  $env:SIMXR_DATA_DIR = Join-Path (Resolve-Path build) "test-simulator"
+  New-Item -ItemType Directory -Force $env:SIMXR_DATA_DIR | Out-Null
+  $smoke = ".\build\Release\DetroitVROpenXRTransportSmoke.exe"
+  foreach ($mode in 'Native','Synced','AFR') {
+      & $smoke $env:DETROITVR_SIMULATOR_MANIFEST --stock-resolve $mode
+      if ($LASTEXITCODE) { throw "$mode stock upload failed" }
+      & $smoke $env:DETROITVR_SIMULATOR_MANIFEST --legacy-rgba --stock-resolve $mode
+      if ($LASTEXITCODE) { throw "$mode converted upload failed" }
+  }
+  ```
 
 See [credits](CREDITS.md), [third-party notices](THIRD_PARTY_NOTICES.md) and
 the [license](LICENSE).

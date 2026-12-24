@@ -3,6 +3,16 @@ target_include_directories(DetroitVRStockAtlasTests PRIVATE src
     ${glm_headers_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include)
 target_link_libraries(DetroitVRStockAtlasTests PRIVATE DetroitVRSpirvReflect)
 add_test(NAME DetroitVRStockAtlas COMMAND DetroitVRStockAtlasTests)
+
+find_library(DVR_TEST_VULKAN NAMES vulkan-1 HINTS "${DETROITVR_SDK_BIN}/../Lib" "$ENV{VULKAN_SDK}/Lib")
+if(DVR_TEST_VULKAN)
+    add_executable(DetroitVRStockGpuTransferTests tests/StockGpuTransferTests.cpp src/runtime/StockEyeResolve.cpp)
+    target_include_directories(DetroitVRStockGpuTransferTests PRIVATE src ${vulkan_headers_SOURCE_DIR}/include)
+    target_compile_definitions(DetroitVRStockGpuTransferTests PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(DetroitVRStockGpuTransferTests PRIVATE "${DVR_TEST_VULKAN}")
+    add_test(NAME DetroitVRStockGpuTransfer COMMAND DetroitVRStockGpuTransferTests)
+    set_tests_properties(DetroitVRStockGpuTransfer PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
+endif()
 add_executable(DetroitVRStockLogTests tests/StockLogTests.cpp src/common/Log.cpp)
 target_include_directories(DetroitVRStockLogTests PRIVATE src)
 add_test(NAME DetroitVRStockLog COMMAND DetroitVRStockLogTests)
@@ -225,7 +235,7 @@ add_test(NAME DetroitVROpenXRCompatibility COMMAND DetroitVROpenXRCompatibilityT
 
 add_executable(DetroitVROpenXRPrivateFrameTests tests/OpenXRPrivateFrameTests.cpp
     src/engine/StockAfrCamera.cpp src/engine/NativeCameraOwnership.cpp src/engine/NativeCameraPreparation.cpp
-    src/runtime/OpenXRRuntime.cpp src/runtime/CameraRenderIdentity.cpp src/common/UiQuadLayout.cpp
+    src/runtime/OpenXRRuntime.cpp src/runtime/StockEyeResolve.cpp src/runtime/CameraRenderIdentity.cpp src/common/UiQuadLayout.cpp
     src/runtime/PrivateCameraPresentBridge.cpp src/runtime/StereoFrameCoordinator.cpp
     src/engine/PrivateNativeRecorder.cpp src/engine/PrivateCameraHistory.cpp src/common/QuanticTemporalCamera.cpp
     src/engine/NativeCameraCullingInput.cpp src/engine/NativeCameraCullingPlan.cpp src/engine/NativeCullingScratch.cpp
@@ -238,7 +248,7 @@ target_compile_definitions(DetroitVROpenXRPrivateFrameTests PRIVATE DETROITVR_TE
     VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
 add_test(NAME DetroitVROpenXRPrivateFrame COMMAND DetroitVROpenXRPrivateFrameTests)
 add_executable(DetroitVROpenXRTransportSmoke EXCLUDE_FROM_ALL tests/OpenXRRuntimeTransportSmoke.cpp
-    src/runtime/OpenXRRuntime.cpp src/runtime/CameraRenderIdentity.cpp src/common/UiQuadLayout.cpp)
+    src/runtime/OpenXRRuntime.cpp src/runtime/StockEyeResolve.cpp src/runtime/CameraRenderIdentity.cpp src/common/UiQuadLayout.cpp)
 target_link_libraries(DetroitVROpenXRTransportSmoke PRIVATE DetroitVRSettings)
 target_include_directories(DetroitVROpenXRTransportSmoke PRIVATE src ${vulkan_headers_SOURCE_DIR}/include
     ${openxr_headers_SOURCE_DIR}/include ${openvr_headers_SOURCE_DIR}/headers ${glm_headers_SOURCE_DIR})

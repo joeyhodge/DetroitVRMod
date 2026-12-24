@@ -89,6 +89,7 @@ add_library(DetroitVRLayer SHARED
     src/runtime/OpenVRRuntime.cpp
     src/runtime/OpenVRVulkanBridge.cpp
     src/runtime/OpenXRRuntime.cpp
+    src/runtime/StockEyeResolve.cpp
 )
 
 target_include_directories(DetroitVRLayer PRIVATE
