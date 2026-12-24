@@ -10,7 +10,7 @@
 #include <vulkan/vulkan.h>
 
 namespace detroitvr {
-class OpenXRRuntime;
+class StereoCameraRuntime;
 
 // At most two consecutive engine frames share one XR reservation. A stock
 // eye never authorizes shader replacement or an unverified present image.
@@ -36,9 +36,9 @@ public:
     };
     void update_target(const Target& target);
     void retire_target(VkSwapchainKHR swapchain);
-    bool begin(OpenXRRuntime& runtime,const NativeCameraOwnership::Identity& frame,CameraRenderPose& pose);
+    bool begin(StereoCameraRuntime& runtime,const NativeCameraOwnership::Identity& frame,CameraRenderPose& pose);
     bool cancel(const NativeCameraOwnership::Identity& frame,const CameraRenderPose& pose);
-    std::optional<StockNativeRenderView> select(OpenXRRuntime& runtime,const NativeCameraOwnership::Identity& camera,
+    std::optional<StockNativeRenderView> select(StereoCameraRuntime& runtime,const NativeCameraOwnership::Identity& camera,
         CameraRenderPose& pose,const stereo::Matrix4& view,float units_per_meter,uint8_t history_reset=0,
         std::optional<CameraRenderLease>* restart_lease=nullptr);
     PrivateNativeEyeRequest claim(const NativeCameraCullingInput& input);

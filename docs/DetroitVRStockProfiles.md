@@ -1,13 +1,14 @@
 # DetroitVR: settings and test controls
 
 The same Windows x64 Steam build targets your active PC OpenXR headset,
-a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
+SteamVR through OpenXR, a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
 Leave the headset off if the launcher reports delivery problems.
 
 ## Choose a renderer
 
 Start Steam normally, then double-click **Start-OpenXR.cmd** for your active
-PC runtime, **Start-WMR.cmd** to require Windows Mixed Reality, or
+PC runtime, **Start-SteamVR.cmd** to use SteamVR for this run without
+changing the Windows default, **Start-WMR.cmd** to require Windows Mixed Reality, or
 **Start-Simulator.cmd** for the optional isolated simulator. Pick a number
 and press Enter, or enter Q to cancel. Do not run two copies.
 
@@ -28,8 +29,11 @@ To skip the prompt use `Start-Native.cmd`, `Start-Synced.cmd` or
 `Start-AFR.cmd` (active PC OpenXR runtime). From PowerShell you can also
 run `.\Launch.ps1 -Mode WMR -Stereo Native` (or use `Synced` or `AFR`).
 
-OpenXR, WMR-only and simulator launchers keep separate settings. Within each
-launcher family, the three modes share presets. Native's Desktop hold keeps a
+For SteamVR, connect the headset and wait until SteamVR reports it ready.
+Try `Start-SteamVR.cmd --probe` in a terminal to check which runtime, GPU
+and headset respond without starting Detroit. Pick 2 (Synced) first.
+To skip the picker, run `.\Start-SteamVR.cmd Synced` or pass `Native` or `AFR`.
+All three renderers share presets within each headset profile. Native's Desktop hold keeps a
 previous packed frame on the monitor during short gaps. It does not submit
 that frame as a new eye pair. Per-run logs include the runtime and mode.
 
@@ -43,6 +47,7 @@ the game, so adjust settings somewhere safe, such as the pause screen.
 | --- | --- |
 | Open or close settings | Insert / tap both sticks together |
 | Open Rendering directly, or close it | F7 |
+| Open Headset from Rendering | F10 |
 | Recenter at next safe pair boundary | Ctrl+Alt+R / hold both sticks for 0.8 seconds |
 | Cycle Full lens, Fitted and Wide | F8 |
 | Toggle delivery strip | F9 |
@@ -82,26 +87,39 @@ even if you disable both stick shortcuts.
   select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
   Shortcuts and stats are shared between the three slots, not between runtimes.
 - **Rendering:** Hold F7 briefly with Detroit
-  focused. Or from the first row of Quick settings press Left, or press F10
+  focused. Or from the first row of Quick settings press Left twice, or press F10
   four times. The Route status row lets you inspect AFR, synchronized
   sequential and native status. It does **not** change rendering method.
   Desktop (in AFR: left eye or alternating engine
   frames), depth of field (sharp or original), and the simulator's depth
   option for current-color TAA take effect after exiting and relaunching.
   An asterisk marks a pending change. Reset rendering restores launch defaults.
-  These options are shared by
-  all three slots for this launcher. Pair stats changes immediately.
+  These options are shared by all three slots in the profile. Pair stats changes immediately.
   This page requires the stock AFR profile with safe defaults and a writable
   preference path. A preference cannot enable an unavailable shader option.
+- **Headset:** From Rendering press F10, or go left from the first Quick row.
+  Shows runtime, headset, Vulkan binding, channel order, allocated targets
+  and profile. Display Hz comes from the runtime if available; otherwise XR
+  cadence uses the predicted display period. Neither is the game's frame rate.
+  Pair, queue and GPU upload statistics need an interval of active 3D play.
+  The XR target scale ranges from 60% to 120% per dimension (Enter resets to
+  100%). Restart Detroit after changing it. This scales the XR targets, not
+  Detroit's render resolution or menus. A non-default setting uses an extra
+  blit, so smaller is not necessarily faster. The runtime's maximum sizes
+  still apply. Try 100% first.
 
 ## Persistence and diagnostics
 
-The launchers opt in through DETROITVR_PREFERENCES. Changes to current values
-are automatically saved even without saving a preset. Look beside Launch.ps1
-for Preferences-OpenXR.ini, Preferences-WMR.ini or Preferences-Simulator.ini.
-These are separate, versioned files, not overrides of detroitvr.toml or game
+The launchers opt in through `DETROITVR_PREFERENCES`. Changes to current values
+are automatically saved even without saving a preset. Look beside `Launch.ps1`
+for `Preferences-XR-<model ID>.ini`, `Preferences-WMR.ini` or `Preferences-Simulator.ini`.
+The model ID groups runtime name, vendor and model, not hardware serial numbers.
+OpenXR and SteamVR launchers share a profile if they reach the same runtime
+and model. A new profile can inherit the old `Preferences-OpenXR.ini` on first use.
+`Start-WMR` and `Start-Simulator` keep their existing files and skip preflight.
+These are separate, versioned files, not overrides of `detroitvr.toml` or game
 settings. A malformed file is ignored and not overwritten. To reset everything
-for one mode, exit Detroit and rename just that mode's preferences file.
+for one profile, exit Detroit and rename just its preferences file.
 
 F9 reports fresh stereo pairs/s, pose-to-queue p95, misses, longest gap and
 XR upload GPU time over the last report interval. Upload timing is not total

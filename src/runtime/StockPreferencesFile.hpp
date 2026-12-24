@@ -21,7 +21,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats) ||
-        (version!="DetroitVR-1" && version!="DetroitVR-2") ||
+        (version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3") ||
         tap<0 || tap>=int(StickAction::Count) || hold<0 || hold>=int(StickAction::Count) ||
         tenths<5 || tenths>15 || selected<0 || selected>2 || occupied<0 || occupied>=8 ||
         (stats!=0 && stats!=1)) return {};
@@ -29,11 +29,16 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     p.selected=uint8_t(selected);
     p.occupied=uint8_t(occupied);
     p.performance=stats!=0;
-    if(version=="DetroitVR-2") {
+    if(version!="DetroitVR-1") {
         std::string tag;
         int mask{};
         if(!(in>>tag>>mask) || tag!="render" || mask<0 || mask>7) return {};
         p.rendering={bool(mask&1),bool(mask&2),bool(mask&4)};
+        if(version=="DetroitVR-3") {
+            int percent{};
+            if(!(in>>tag>>percent) || tag!="eyeScale" || !valid_eye_scale(percent)) return {};
+            p.rendering.eye_scale=uint8_t(percent);
+        }
     }
     auto read=[&](StockPreset& s) {
         auto& l=s.layout;
@@ -63,10 +68,12 @@ inline std::string encode(const StockPreferences& p) {
     out.imbue(std::locale::classic());
     const auto r=p.rendering;
     const int mask=int(r.original_dof)+2*int(r.unmirrored)+4*int(r.original_depth);
+    const bool scaled=r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(mask ? "DetroitVR-2 " : "DetroitVR-1 ")<<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
+       <<(scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")<<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
-    if(mask) out<<"render "<<mask<<'\n';
+    if(mask || scaled) out<<"render "<<mask<<'\n';
+    if(scaled) out<<"eyeScale "<<int(r.eye_scale)<<'\n';
     auto write=[&](const StockPreset& s) {
         const auto& l=s.layout;
         out<<l.safe_fraction<<' '<<l.distance<<' '<<l.width<<' '<<l.vertical_offset<<' '<<int(s.framing)

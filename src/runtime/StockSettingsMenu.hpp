@@ -16,7 +16,8 @@ public:
     struct Image;
     using Snapshot = std::shared_ptr<const Image>;
     StockSettingsMenu();
-    void update(const LiveControls::Update& input, StockFraming framing, StockPerformance metrics={}) noexcept;
+    void update(const LiveControls::Update& input, StockFraming framing, StockPerformance metrics={},
+        const HeadsetInfo& headset={}) noexcept;
     static bool compact(const Snapshot&) noexcept;
     Snapshot snapshot() const noexcept;
     static VkRect2D bounds(VkRect2D scene, bool compact=false) noexcept;

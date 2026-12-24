@@ -1,15 +1,18 @@
 # Windows x64, Steam build 1222140. All overrides apply only to Detroit.
 [CmdletBinding()]
 param(
-    [ValidateSet('OpenXR','WMR','Simulator')][string]$Mode='OpenXR',
+    [ValidateSet('OpenXR','SteamVR','WMR','Simulator')][string]$Mode='OpenXR',
     [ValidateSet('Ask','Native','Synced','AFR')][string]$Stereo='Ask',
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$ProbeOnly
 )
 $ErrorActionPreference='Stop'
-$Mode=@{openxr='OpenXR';wmr='WMR';simulator='Simulator'}[$Mode]
+$Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+$portable=$Mode -in 'OpenXR','SteamVR'
+if ($ProbeOnly -and ($CheckOnly -or !$portable)) {throw 'Use -ProbeOnly by itself with OpenXR or SteamVR.'}
 if (![Environment]::Is64BitProcess) { throw 'Start from 64-bit Windows Explorer.' }
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run normally, not as administrator.' }
@@ -47,6 +50,27 @@ function Find-Detroit {
     throw 'Steam game not located. Set DETROITVR_GAME_DIR to the folder containing DetroitBecomeHuman.exe.'
 }
 
+function Find-SteamXR {
+    # Valve remembers the actual runtime install, including secondary Steam libraries.
+    $registration=Join-Path $env:LOCALAPPDATA 'openvr\openvrpaths.vrpath'
+    $roots=@()
+    if (Test-Path -LiteralPath $registration -PathType Leaf) {
+        $roots+=@((Get-Content -LiteralPath $registration -Raw -Encoding UTF8 | ConvertFrom-Json).runtime)
+    }
+    $root=(Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction SilentlyContinue).SteamPath
+    if ($root) {$roots+=Join-Path $root 'steamapps\common\SteamVR'}
+    foreach ($dir in $roots) {
+        if (!$dir -or ![IO.Path]::IsPathRooted($dir)) {continue}
+        $manifest=Join-Path $dir 'steamxr_win64.json'
+        if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {continue}
+        $provider=(Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).runtime
+        if ($provider.VALVE_runtime_is_steamvr -eq $true -and $provider.library_path -eq 'bin\vrclient_x64.dll') {
+            return (Get-Item -LiteralPath $manifest).FullName
+        }
+    }
+    throw 'SteamVR OpenXR manifest not found. Install and start SteamVR once. No Windows runtime change is needed.'
+}
+
 function Get-Sha256([string]$Path) {
     $stream=[IO.File]::OpenRead($Path)
     try {
@@ -64,7 +88,7 @@ if ((Get-Sha256 $exe) -ne $expected) {
 $bin=Join-Path $PSScriptRoot 'layers'
 $profilePath=Join-Path $PSScriptRoot 'detroitvr.toml'
 $layer=(Get-Content -Raw -Encoding UTF8 -LiteralPath "$bin\DetroitVRLayer.json" | ConvertFrom-Json).layer
-if ($layer.name -cne 'VK_LAYER_DETROIT_VR' -or $layer.library_path -cne './DetroitVRLayer.dll') {
+if ($layer.name -cne 'VK_LAYER_DETROIT_VR' -or $layer.library_path -cne '.\DetroitVRLayer.dll') {
     throw 'Invalid DetroitVR layer manifest. Rebuild from source.'
 }
 foreach ($file in @($profilePath,"$bin\DetroitVRLayer.dll","$bin\openxr_loader.dll")) {
@@ -73,10 +97,15 @@ foreach ($file in @($profilePath,"$bin\DetroitVRLayer.dll","$bin\openxr_loader.d
 if ((Get-Sha256 $profilePath) -ne '@DETROITVR_PROFILE_SHA256@') {
     throw 'Unexpected base profile. Reconfigure this build to restore it. Use the in-game settings for preferences.'
 }
+if ($portable -and !(Test-Path -LiteralPath "$bin\DetroitVRHeadset.exe" -PathType Leaf)) {
+    throw 'Missing DetroitVRHeadset.exe. Rebuild the complete package.'
+}
 if ($sim) {
     if (!$SimulatorManifest) {throw 'Set DETROITVR_SIMULATOR_MANIFEST to openxr_simulator.json first.'}
     $runtime=(Get-Item -LiteralPath $SimulatorManifest).FullName
     if ((Split-Path -Leaf $runtime) -cne 'openxr_simulator.json') {throw 'Expected the isolated simulator manifest.'}
+} elseif ($Mode -eq 'SteamVR') {
+    $runtime=Find-SteamXR
 } else {
     $runtime=Get-ItemPropertyValue 'HKLM:\SOFTWARE\Khronos\OpenXR\1' ActiveRuntime -ErrorAction SilentlyContinue
     if (!$runtime -or !(Test-Path -LiteralPath $runtime -PathType Leaf)) {
@@ -93,7 +122,7 @@ if (![IO.Path]::IsPathRooted($library)) {$library=Join-Path (Split-Path -Parent 
 if (!(Test-Path -LiteralPath $library -PathType Leaf)) {throw "Missing runtime: $library"}
 Write-Host "Steam: $exe"
 Write-Host "OpenXR: $runtime"
-if (!$CheckOnly -and $Stereo -eq 'Ask') {
+if (!$CheckOnly -and !$ProbeOnly -and $Stereo -eq 'Ask') {
     Write-Host '1  Native (experimental)   Two tiles in one frame'
     Write-Host '2  Synced Sequential       Two render passes on one game update'
     Write-Host '3  AFR                     Eyes on consecutive game updates'
@@ -109,7 +138,8 @@ if (!$CheckOnly -and $Stereo -eq 'Ask') {
     }
 }
 
-function New-DetroitLaunch([string]$render) {
+function New-DetroitLaunch {
+    param([string]$render)
     $run=Join-Path $PSScriptRoot ("runs\{0}-{1}-{2}-{3}" -f $Mode,$render,(Get-Date -Format 'yyyyMMdd-HHmmss-fff'),$PID)
     $start=[Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory=Split-Path -Parent $exe
@@ -145,8 +175,44 @@ function New-DetroitLaunch([string]$render) {
         if ($render -eq 'Synced') {$vars['DETROITVR_WMR_SYNC']='1'}
     } else {
         $vars['DETROITVR_OPENXR_MODE']=$render
+        if ($Mode -eq 'SteamVR') {
+            $vars['XR_RUNTIME_JSON']=$runtime
+            $vars['DETROITVR_STEAMVR']='1'
+        }
     }
     return $start
+}
+
+function Get-HeadsetProfile([Diagnostics.ProcessStartInfo]$launch) {
+    $info=[Diagnostics.ProcessStartInfo]::new("$bin\DetroitVRHeadset.exe")
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.WorkingDirectory=$bin
+    $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
+    if ($Mode -eq 'SteamVR') {$info.Arguments='--steamvr'}
+    $info.EnvironmentVariables.Clear()
+    foreach ($key in $launch.EnvironmentVariables.Keys) {
+        if ($key -like 'DETROITVR_*' -or $key -in 'VK_LAYER_PATH','VK_INSTANCE_LAYERS',
+            'VK_LOADER_LAYERS_ENABLE','VK_LOADER_LAYERS_DISABLE','SteamAppId','SteamGameId') {continue}
+        $info.EnvironmentVariables[$key]=$launch.EnvironmentVariables[$key]
+    }
+    $probe=[Diagnostics.Process]::Start($info)
+    try {
+        $out=$probe.StandardOutput.ReadToEndAsync()
+        $err=$probe.StandardError.ReadToEndAsync()
+        if (!$probe.WaitForExit(45000)) {
+            $probe.Kill()
+            throw 'Headset probe timed out. Start your PC VR software, check the headset and retry. Detroit was not launched.'
+        }
+        if (!$out.Wait(3000) -or !$err.Wait(3000)) {throw 'OpenXR preflight did not close its output. Detroit was not launched.'}
+        if ($probe.ExitCode -ne 0 -or $out.Result -cnotmatch '(?m)^DVR_PROFILE=([0-9A-F]{16})\r?$') {
+            throw ("OpenXR preflight failed. Detroit was not launched. "+$err.Result.Trim())
+        }
+        $profileId=$Matches[1]
+        Write-Host ($out.Result.Trim())
+        return $profileId
+    } finally { $probe.Dispose() }
 }
 
 # Canonical case matters to the layer even when PowerShell accepted lowercase.
@@ -158,19 +224,33 @@ foreach ($render in 'Native','Synced','AFR') {
 }
 if ($CheckOnly) { Write-Host 'Files and launch setup checked. No headset session or game started.'; return }
 $vars=$start.EnvironmentVariables
+if ($portable) {
+    try {$id=Get-HeadsetProfile $start} catch {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
+    }
+    $vars['DETROITVR_PROFILE_ID']=$id
+    $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-XR-$id.ini"
+    Write-Host "Headset preferences: $($vars['DETROITVR_PREFERENCES'])"
+}
+if ($ProbeOnly) {Write-Host 'Headset detected. No game or headset session started.'; return}
 $log=$vars['DETROITVR_LOG_PATH']
 $run=Split-Path -Parent $log
 $data=$vars['SIMXR_DATA_DIR']
 $native=$Stereo -eq 'Native'
 $accepted='OpenXR accepted '+$renderers[$Stereo]+' projection pair='
-Write-Host 'Insert: settings. F7: rendering. F8: framing. Ctrl+Alt+R: recenter. Exit Detroit to switch renderers.'
+Write-Host 'Insert: settings. F7 then F10: headset. F8: framing. Ctrl+Alt+R: recenter. Exit Detroit to switch renderers.'
 if (!$sim) {Write-Host 'Check the runtime preview before wearing the headset. Stop for flashing or persistent frame warnings.'}
 
 # Called for complete log lines in the launcher. Do not infer lens brightness
 # from a successful EndFrame or treat a user pause as a missing eye.
 # Check every line even after a one-shot frame warning. A dark transition
 # must not hide the subsequent loss of camera or recorder coverage.
-function Get-DetroitStockTerminalIssue([string]$Line) {
+function Get-DetroitStockTerminalIssue {
+    param([string]$Line)
+    if ($Line -match 'OpenXR (refused:|bridge initialization failed|startup worker failed|could not schedule its startup worker)') {
+        return 'OpenXR startup failed; close Detroit and check the runtime, headset and GPU before retrying'
+    }
     if ($Line -match 'Stock AFR recorder stopped:') {
         return 'Vulkan recorder stopped; the panel cannot return to stereo this session'
     }
@@ -179,7 +259,8 @@ function Get-DetroitStockTerminalIssue([string]$Line) {
     }
 }
 
-function Get-DetroitStockDeliveryIssue([string]$Line) {
+function Get-DetroitStockDeliveryIssue {
+    param([string]$Line)
     $terminal = Get-DetroitStockTerminalIssue $Line
     if ($terminal) { return $terminal }
     if ($Line -match 'Stock log overflow:') {
@@ -187,7 +268,7 @@ function Get-DetroitStockDeliveryIssue([string]$Line) {
     }
     if ($Line -notmatch 'Stock XR interval ms=') { return }
     $bad = @($Line -split ' ' | Where-Object {
-        $_ -match '^(empty|discarded|darkSample|lateAfterUpload|deliveryBadClock|deliveryPoseOld|deliveryPoseAhead|deliveryWallExpired)=[1-9]\d*$'
+        $_ -match '^(empty|discarded|lateAfterUpload|deliveryBadClock|deliveryPoseOld|deliveryPoseAhead|deliveryWallExpired)=[1-9]\d*$'
     })
     if ($bad.Count) { return ($bad -join ', ') }
     if ($Line -notmatch ' panels=0\b') { return }
@@ -203,6 +284,36 @@ function Get-DetroitStockDeliveryIssue([string]$Line) {
     }
     if ($Line -match ' recovery=0\b' -and $Line -match ' (deliveryGuard|expired)=[1-9]\d*\b') {
         return 'stereo stalled before delivery'
+    }
+}
+
+# Sample brightness is not an xrEndFrame result. A title fade can contain
+# several seconds of accepted, equally dark pairs in any of the three modes.
+# Never use it to arm, consume or clear the independent delivery warning.
+function Get-DetroitStockVisibility {
+    param([string]$Line, [hashtable]$State)
+    if ($Line -notmatch 'Stock XR interval ms=(\d+)\b.* newAfrPairs=([1-9]\d*)\b.* darkSample=(\d+)\b.* equalRgbSample=(\d+)\b') {return}
+    $ms=[long]$Matches[1]
+    $fresh=[long]$Matches[2]
+    $dark=[long]$Matches[3]
+    $equal=[long]$Matches[4]
+    if ($dark) {
+        $State.DarkMs=[long]$State.DarkMs + $ms
+        if ($State.DarkStop) {return}
+        if ($State.Lit -or !$equal -or $State.DarkMs -ge 7500) {
+            $State.DarkStop=$true
+            return 'Dark eye samples. Stop the test, leave the headset off, and check the preview and log.'
+        }
+        if ($State.DarkMs -eq $ms) {
+            return 'Dark opening samples. Keep the headset off and check the preview. A fade can trigger this; stop if unexpected or persistent.'
+        }
+    } elseif (!$equal) {
+        if (!$State.Lit -or $State.DarkMs) {
+            $State.Lit=$true
+            $State.DarkMs=0
+            $State.DarkStop=$false
+            return "Both eyes have visible, distinct samples ($fresh fresh pairs). Verify the image in the preview."
+        }
     }
 }
 
@@ -266,7 +377,7 @@ if ($sim) { Write-Host 'To finish: press S in THIS console. Wait for the stopped
 $game=[Diagnostics.Process]::Start($start)
 try {
     $seen=$false; $pair=$false; $taa=$false; $eyes=0; $paced=$false; $notice=$false; $checked=$false; $warnFrame=$false; $offset=0L; $partial=""; $stopping=$false; $stopped=$false; $warned=$false
-    $deliveryState=@{}; $terminalStereoLoss=$false; $litPair=$false; $framing=""; $watch=[Diagnostics.Stopwatch]::StartNew()
+    $deliveryState=@{}; $terminalStereoLoss=$false; $framing=""; $watch=[Diagnostics.Stopwatch]::StartNew()
     while (!$game.WaitForExit(750)) {
         if ($sim -and !$stopping -and ![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'S') {
             New-Item -ItemType File -Path "$data\stop-stock-xr.request" | Out-Null
@@ -301,12 +412,10 @@ try {
                 Write-Host $entry
             }
             if ($entry -match 'Stock XR interval ms=') {
-                if ($native -and !$litPair -and $entry -match ' sameUpdate=[1-9]\d* ' -and
-                    $entry -match ' darkSample=0 ' -and $entry -match ' equalRgbSample=0 ') {
-                    $litPair=$true
-                    Write-Host ($entry.Substring(11,8)+' Both tiles have visible, distinct samples. Check the image before wearing the headset.')
-                    # A black opening shot must not consume the next warning.
-                    if (!$terminalStereoLoss) { $warnFrame=$false }
+                $visibility=Get-DetroitStockVisibility $entry $deliveryState
+                if ($visibility -and !$terminalStereoLoss) {
+                    $message=$entry.Substring(11,8)+' '+$visibility
+                    if ($deliveryState.DarkMs) {Write-Warning $message} else {Write-Host $message}
                 }
                 foreach ($observation in (Get-DetroitStockObservations $entry $deliveryState)) {
                     Write-Host ($entry.Substring(11,8)+' '+$observation)
@@ -355,7 +464,9 @@ try {
         if (!$seen -and (($lines -join [Environment]::NewLine) -match 'OpenXR runtime selected: ([^\r\n]+)')) {
             $actual=$Matches[1];$seen=$true
             Write-Host "Runtime reported: $actual"
-            if (($sim -and $actual -notmatch 'Simulator') -or ($Mode -eq 'WMR' -and $actual.Trim() -ne 'Windows Mixed Reality Runtime') -or (!$sim -and $actual -match 'Simulator')) {Write-Warning 'Unexpected runtime. Quit Detroit.'}
+            if (($sim -and $actual -notmatch 'Simulator') -or ($Mode -eq 'WMR' -and $actual.Trim() -ne 'Windows Mixed Reality Runtime') -or
+                ($Mode -eq 'SteamVR' -and $actual.Trim() -notmatch '^SteamVR([/ ]|$)') -or
+                (!$sim -and $actual -match 'Simulator')) {Write-Warning 'Unexpected runtime. Quit Detroit.'}
         }
         if (!$pair -and ($lines -match $accepted)) {
             $pair=$true;Write-Host 'First stereo pair accepted. This does not confirm visual stability.'
@@ -371,9 +482,6 @@ try {
         }
         if ($pair -and !$checked) {
             $world=@($lines -match 'Stock XR interval .* newAfrPairs=[1-9]\d*\b')
-            if ($sim -and !$warnFrame -and ($world -match ' (empty|discarded|darkSample|lateAfterUpload)=[1-9]\d*\b')) {
-                $warnFrame=$true;Write-Warning 'World frame issue recorded. Stop the test and check the log before wearing the headset.'
-            }
             if ($world.Length) {
                 $checked=$true
                 if (!$paced -or !($world -match ' deliveryBegins=[1-9]\d*\b')) {

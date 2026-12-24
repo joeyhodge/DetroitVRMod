@@ -1,4 +1,7 @@
 #include "runtime/OpenXRRuntime.hpp"
+#include "runtime/StockAtlasViews.hpp"
+#include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockDisplayMode.hpp"
 #include "common/Log.hpp"
 
 #include <chrono>
@@ -6,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <utility>
 
 namespace detroitvr::log {
 void write(Level, std::string_view line) {std::clog<<line<<'\n';}
@@ -13,6 +17,179 @@ void write(Level, std::string_view line) {std::clog<<line<<'\n';}
 
 namespace detroitvr {
 struct OpenXRRuntimeTestHarness {
+    // Test-only observability: forward Vulkan commands to the real driver and
+    // verify which bytes feed each acquired image, without a GPU readback.
+    struct Copy {
+        VkDeviceSize offset{};
+        VkImage target{};
+        uint32_t pitch{};
+    };
+    static inline PFN_vkCmdCopyBufferToImage copy_image;
+    static inline PFN_vkCmdBlitImage blit_image;
+    static inline std::array<Copy,2> copies;
+    static inline unsigned copied,blitted;
+
+    static VKAPI_ATTR void VKAPI_CALL copy(VkCommandBuffer cmd,VkBuffer src,VkImage dst,VkImageLayout layout,
+                                         uint32_t count,const VkBufferImageCopy* region) {
+        if(count==1 && copied<2)
+            copies[copied]={region->bufferOffset,dst,region->bufferRowLength};
+        copied+=count;
+        copy_image(cmd,src,dst,layout,count,region);
+    }
+    static VKAPI_ATTR void VKAPI_CALL blit(VkCommandBuffer cmd,VkImage src,VkImageLayout sl,VkImage dst,VkImageLayout dl,
+                                          uint32_t count,const VkImageBlit* region,VkFilter filter) {
+        if(count==1 && blitted<2 && copies[blitted].target==src) {
+            auto& eye=copies[blitted];
+            eye.target=dst;
+            eye.offset+=4*region->srcOffsets[0].x;
+        }
+        blitted+=count;
+        blit_image(cmd,src,sl,dst,dl,count,region,filter);
+    }
+
+    // Only for SteamVR's isolated null driver. No game, camera receipts,
+    // monitor, or headset is required. This tests transport, not gameplay.
+    static bool valve(OpenXRRuntime& r,std::wstring_view mode,unsigned scale) {
+        wchar_t manifest[1024]{};
+        const auto n=GetEnvironmentVariableW(L"XR_RUNTIME_JSON",manifest,DWORD(std::size(manifest)));
+        if(!n || n>=std::size(manifest) || !std::filesystem::path(manifest).is_absolute() ||
+           !GetEnvironmentVariableW(L"VR_PATHREG_OVERRIDE",nullptr,0) ||
+           !GetEnvironmentVariableW(L"VR_CONFIG_PATH",nullptr,0) ||
+           !GetEnvironmentVariableW(L"VR_LOG_PATH",nullptr,0) || !valid_eye_scale(scale)) return false;
+        const auto launch=display_launch({},{},{},manifest,{},{},mode,L"1");
+        if(launch==StockDisplayLaunch::Invalid ||
+           !SetEnvironmentVariableW(L"DETROITVR_OPENXR_MODE",std::wstring(mode).c_str()) ||
+           !SetEnvironmentVariableW(L"DETROITVR_STEAMVR",L"1")) return false;
+        stock_display_launch.store(launch);
+        stock_synced_sequential.store(mode==L"Synced");
+        r.m_headset.scale=uint8_t(scale);
+        if(!r.load_openxr_loader() || !r.load_vulkan_loader() || !r.create_instance()) return false;
+        if(std::string_view(r.m_headset.model.data())!="SteamVR/OpenXR : null" || !r.m_pair_pacing) {
+            std::cerr<<"Not the expected isolated SteamVR null driver. No session created.\n";
+            return false;
+        }
+        if(!r.create_vulkan_device() || !r.create_session() || !r.create_swapchains() ||
+           r.m_headset.scale!=scale || r.m_swapchains[0].handle==r.m_swapchains[1].handle) return false;
+        const bool packed=single_display(launch);
+        constexpr uint32_t width=640,height=360;
+        const VkExtent2D extent{packed ? width*2 : width,height};
+        if(!r.create_scene_upload(extent,VK_FORMAT_B8G8R8A8_UNORM)) return false;
+        auto& upload=r.m_scene_upload;
+        auto* pixels=static_cast<uint32_t*>(upload.mapped);
+        for(unsigned i=0;i<2;++i) {
+            auto& eye=upload.stock[i];
+            eye.scene={{},extent};
+            eye.paired_atlas=packed;
+            eye.schedule=eye.pair=1;
+            for(unsigned y=0;y<height;++y)
+                std::fill_n(pixels+y*extent.width+i*width*(packed ? 1 : height),width,i ? 0xff0e3124u : 0xff24310eu);
+        }
+        copy_image=std::exchange(r.m_vk_cmd_copy_buffer_to_image,copy);
+        blit_image=std::exchange(r.m_vk_cmd_blit_image,blit);
+        // Exercise the real controls and menu snapshot on the active runtime,
+        // not OS keyboard events. Timing should only run on the Headset page.
+        LiveControls controls;
+        controls.configure({},true);
+        StockPreferences settings;
+        settings.rendering.eye_scale=uint8_t(scale);
+        controls.restore(settings);
+        controls.enable_render_page(false,true);
+        auto input=[&](uint32_t keys) {
+            auto update=controls.poll({true,false,false,keys},true);
+            r.update_stock_menu(update);
+            return update.page;
+        };
+        input(0);
+        if(input(LiveControls::RenderingMenu)!=LiveControls::Page::Rendering || r.m_performance_requested) return false;
+        input(0);
+        if(input(LiveControls::NextPage)!=LiveControls::Page::Headset || !r.m_performance_requested) return false;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        unsigned accepted{};
+        while(accepted<60 && r.ready() && std::chrono::steady_clock::now()<deadline) {
+            if(!r.poll_events()) return false;
+            if(!r.m_session_running) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            XrFrameState frame{XR_TYPE_FRAME_STATE};
+            XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
+            XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
+            if(XR_FAILED(r.m_wait_frame(r.m_session,&wait,&frame)) ||
+               XR_FAILED(r.m_begin_frame(r.m_session,&begin))) return false;
+            r.observe_display_clock(frame);
+            input(0);
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+            end.displayTime=frame.predictedDisplayTime;
+            end.environmentBlendMode=r.m_environment_blend_mode;
+            std::array<XrView,2> views{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
+            XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+            locate.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+            locate.displayTime=end.displayTime;
+            locate.space=r.m_local_space;
+            XrViewState state{XR_TYPE_VIEW_STATE};
+            uint32_t count{};
+            constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT|XR_VIEW_STATE_POSITION_VALID_BIT;
+            if(!frame.shouldRender || XR_FAILED(r.m_locate_views(r.m_session,&locate,&state,2,&count,views.data())) ||
+               count!=2 || (state.viewStateFlags&valid)!=valid) {
+                if(XR_FAILED(r.m_end_frame(r.m_session,&end))) return false;
+                continue;
+            }
+            if(packed && !atlas::parallel_render_views(views)) {
+                r.m_end_frame(r.m_session,&end);
+                std::cerr<<"Incompatible native eye basis.\n";
+                return false;
+            }
+            XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            std::array<uint32_t,2> indices{};
+            for(unsigned i=0;i<2;++i) {
+                const auto& sc=r.m_swapchains[i];
+                if(XR_FAILED(r.m_acquire_swapchain_image(sc.handle,&acquire,&indices[i])) ||
+                   indices[i]>=sc.images.size() || !r.wait_for_swapchain_image(sc.handle,"steamvr smoke")) return false;
+            }
+            std::array<XrExtent2Di,2> written{};
+            copied=blitted=0;
+            if(!r.upload_sequential_scene_to_swapchains(indices,true,written)) return false;
+            bool matched=copied==2 && (blitted==0 || blitted==2) && (scale==100 || blitted==2);
+            std::array<XrCompositionLayerProjectionView,2> projections{};
+            for(unsigned i=0;i<2;++i) {
+                const auto& sc=r.m_swapchains[i];
+                const auto& op=copies[i];
+                matched &= op.offset==i*4ull*width*(packed ? 1 : height) &&
+                    op.target==sc.images[indices[i]].image && (blitted || op.pitch==extent.width) &&
+                    written[i].width==int32_t(blitted ? sc.width : width) &&
+                    written[i].height==int32_t(blitted ? sc.height : height);
+                XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                if(XR_FAILED(r.m_release_swapchain_image(sc.handle,&release))) return false;
+                auto& view=projections[i];
+                view.type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+                view.pose=views[i].pose;
+                view.fov=views[i].fov;
+                view.subImage.swapchain=sc.handle;
+                view.subImage.imageRect.extent=written[i];
+            }
+            XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            layer.space=r.m_local_space;
+            layer.viewCount=2;
+            layer.views=projections.data();
+            const auto* base=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+            end.layerCount=matched ? 1 : 0;
+            end.layers=&base;
+            const auto result=r.m_end_frame(r.m_session,&end);
+            if(result!=XR_SUCCESS || !matched) {
+                std::cerr<<"Transfer match="<<matched<<" xrEndFrame="<<result<<"\n";
+                return false;
+            }
+            ++accepted;
+        }
+        const bool snapshot=bool(r.m_stock_menu.snapshot());
+        const auto timers=r.m_stock_outcomes.gpu_upload_samples;
+        input(LiveControls::Back);
+        std::cerr<<"SteamVR null: "<<(packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted
+                 <<" scale="<<scale<<"% "<<(blitted ? "blit" : "direct")<<" cadence_x10="<<r.m_predicted_hz.load()
+                 <<" display_x10="<<r.m_refresh_hz.load()<<" headsetPage="<<snapshot<<" gpuTimings="<<timers<<"\n";
+        return accepted==60 && r.m_predicted_hz.load()!=0 && snapshot && !r.m_stock_menu.snapshot() &&
+            !r.m_performance_requested && (!r.m_upload_timing.pool || timers>0);
+    }
     static void require_legacy_rgba(OpenXRRuntime& r) { r.m_test_legacy_rgba=true; }
     static bool simulator_selected(const OpenXRRuntime& r) {
         PFN_xrVoidFunction get{};
@@ -121,8 +298,14 @@ struct OpenXRRuntimeTestHarness {
 };
 }
 
-// Explicit simulator-only test, never invoked by the default CTest suite.
+// Explicit virtual-headset tests, never invoked by the default CTest suite.
 int wmain(int argc,wchar_t** argv) try {
+    if(argc==4 && std::wstring_view(argv[1])==L"--steamvr-test") {
+        detroitvr::OpenXRRuntime r;
+        const auto ok=detroitvr::OpenXRRuntimeTestHarness::valve(r,argv[2],std::stoul(argv[3]));
+        r.shutdown();
+        return ok ? 0 : 1;
+    }
     const bool legacy=argc>2 && std::wstring_view(argv[2])==L"--legacy-rgba";
     const int option=legacy ? 3 : 2;
     const bool pair=argc>option && std::wstring_view(argv[option])==L"--pair";

@@ -695,7 +695,7 @@ void note_stock_hud(const detroitvr::StockHudDraw& hud) noexcept try {
     static std::atomic_uint samples[3][2]{};
     const bool marker=hud.kind==detroitvr::StockHudKind::Marker;
     const bool strip=hud.kind==detroitvr::StockHudKind::Strip;
-    if(strip) if(auto* xr=LayerState::instance().openxr_if_started()) xr->note_stock_subtitle(hud.pair,hud.eye);
+    if(strip) if(auto* xr=LayerState::instance().stereo_if_started()) xr->note_stock_subtitle(hud.pair,hud.eye);
     const auto n=++samples[marker ? 2 : int(strip)][hud.eye];
     if(n>2 && n%600) return;
     const auto& v=hud.adjusted;
@@ -1941,7 +1941,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR
         return;
     }
     if(LayerState::instance().config().uses_stock_stereo() && LayerState::instance().is_primary_device(device))
-        if(auto* xr=LayerState::instance().openxr_if_started()) xr->release_stock_swapchain(device,swapchain);
+        if(auto* xr=LayerState::instance().stereo_if_started()) xr->release_stock_swapchain(device,swapchain);
     auto* private_resources = private_resource_observer(device);
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
     if (LayerState::instance().is_primary_device(device) &&
@@ -4961,7 +4961,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
     const VkPresentInfoKHR* effective_present_info = present_info;
     VkPresentInfoKHR copied_present_info{};
     VkSemaphore copied_ready_semaphore{};
-    detroitvr::OpenXRRuntime::StockCopySubmission stock_copy;
+    detroitvr::StereoRuntime::StockCopySubmission stock_copy;
     std::optional<detroitvr::StockAfrCamera::Target> stock_panel_target;
     bool request_openxr_startup{};
     bool scene_copy_submitted{};
@@ -5124,8 +5124,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                         if (!private_path && !stock_path) openxr.discard_private_camera_frames();
                         const bool mirror_left=stock_path && runtime_config.stock_spectator_left && stock_target &&
                             (tracked->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                        detroitvr::StereoRuntime& display_runtime=openxr;
                         if(stock_path && stock_frame && stock_frame->receipt.stock_scene())
-                            stock_copy=openxr.queue_stock_eye_copy(game_context,source_image,
+                            stock_copy=display_runtime.queue_stock_eye_copy(game_context,source_image,
                                 static_cast<uint32_t>(private_present_waits.size()),private_present_waits.data(),
                                 stock_frame->receipt,mirror_left);
                         if(stock_path && stock_target &&
@@ -5133,16 +5134,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                             auto& camera=LayerState::instance().stock_afr_camera();
                             if(stock_frame) {
                                 camera.missed_eye(*stock_frame);
-                                openxr.abandon_private_camera_frame(stock_frame->receipt.pose,stock_frame->receipt.engine_frame,
+                                display_runtime.abandon_private_camera_frame(stock_frame->receipt.pose,stock_frame->receipt.engine_frame,
                                     true,stock_frame->right_image_conflict);
                             }
-                            const detroitvr::OpenXRRuntime::StockDisplayImage display{
+                            const detroitvr::StereoRuntime::StockDisplayImage display{
                                 stock_target->swapchain,stock_target->generation,stock_target->acquisition,
                                 present_index,source_image,tracked->extent,tracked->format};
                             const auto recovery=camera.panel_for(*stock_target);
                             // A clean WSI image can clear the native drain without
                             // replacing a world projection with a flat panel.
-                            const bool hold_world=recovery.value_or(false) && openxr.hold_stock_world();
+                            const bool hold_world=recovery.value_or(false) && display_runtime.hold_stock_world();
                             if(hold_world) stock_panel_target=stock_target;
                             // Do not switch the monitor from the XR left lens to
                             // Detroit's authored camera on normal AFR gaps. Real
@@ -5166,13 +5167,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                                     cut==stock_frame->outgoing_hold+1)
                                     cut=stock_frame->outgoing_hold;
                                 if(draining && recovery && !hold_world) recovery_cut=cut;
-                                else if(cut) stock_copy=openxr.queue_stock_spectator(game_context,display,
+                                else if(cut) stock_copy=display_runtime.queue_stock_spectator(game_context,display,
                                     static_cast<uint32_t>(private_present_waits.size()),private_present_waits.data(),cut,right,
                                     atlas_gap || dropped_left || (!stock_frame && !draining && !recovery),dropped_left);
                             }
                             if(recovery && !hold_world &&
                                 stock_copy.result==detroitvr::PrivateSceneCaptureResult::RejectedBeforeSubmit) {
-                                stock_copy=openxr.queue_stock_panel_copy(game_context,display,
+                                stock_copy=display_runtime.queue_stock_panel_copy(game_context,display,
                                     static_cast<uint32_t>(private_present_waits.size()),private_present_waits.data(),*recovery,recovery_cut);
                                 if(stock_copy.present_status) stock_panel_target=stock_target;
                             }

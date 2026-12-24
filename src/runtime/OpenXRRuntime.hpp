@@ -1,6 +1,6 @@
 #pragma once
 
-#include "runtime/CameraRenderIdentity.hpp"
+#include "runtime/StereoRuntime.hpp"
 #include "runtime/StockEyeContinuity.hpp"
 #include "runtime/StockFraming.hpp"
 #include "runtime/StockSettingsMenu.hpp"
@@ -33,8 +33,6 @@
 
 namespace detroitvr {
 
-struct GameVulkanCopyContext;
-
 struct OpenXRStereoView {
     XrPosef pose{};
     XrVector3f head_position{};
@@ -44,19 +42,11 @@ struct OpenXRStereoView {
     uint64_t sequence{};
 };
 
-enum class PrivateSceneCaptureResult {
-    RejectedBeforeSubmit,
-    Captured,
-    // A queue submission was attempted. Do NOT retry the application's binary
-    // semaphore waits or fall back to presenting them as if untouched.
-    SubmissionUncertain,
-};
-
 // Owns an OpenXR session independent of Detroit's renderer. On WMR, the
 // OpenXR-Vk-D3D12 API layer supplies the Vulkan-to-D3D12 graphics bridge.
-class OpenXRRuntime {
+class OpenXRRuntime final : public StereoRuntime {
 public:
-    bool initialize();
+    bool initialize(uint8_t eye_scale=100);
     void shutdown();
     bool submit_smoke();
     // This deliberately slow staging path proves that Detroit's real scene
@@ -91,17 +81,16 @@ public:
     bool begin_private_camera_frame(const CameraFrameKey& key, CameraRenderPose& output,
         CameraRenderCadence cadence = CameraRenderCadence::AlternateSimulation);
     bool begin_stock_camera_frame(const CameraFrameKey& key,CameraRenderPose& output,StockFraming* framing=nullptr,
-        bool defer_left=false);
-    void stock_missed_tick(const CameraFrameKey& key,bool eligible) noexcept;
-    enum class StockCut { None, Identity, History, Scale, Rotation, Translation, Count };
-    void note_stock_cut(StockCut reason) noexcept {
+        bool defer_left=false) override;
+    void stock_missed_tick(const CameraFrameKey& key,bool eligible) noexcept override;
+    void note_stock_cut(StockCut reason) noexcept override {
         if(reason>StockCut::None && reason<StockCut::Count)
             m_stock_cuts[static_cast<size_t>(reason)].fetch_add(1,std::memory_order_relaxed);
     }
-    void note_stock_travel(uint32_t eye) noexcept {
+    void note_stock_travel(uint32_t eye) noexcept override {
         if(eye<2) m_stock_travel[eye].fetch_add(1,std::memory_order_relaxed);
     }
-    void note_stock_translation_cut(bool adjacent,bool reference) noexcept {
+    void note_stock_translation_cut(bool adjacent,bool reference) noexcept override {
         // Missing adjacent samples and a failed motion fit need different
         // fixes. Never infer camera travel from the distance alone.
         auto& counter=!adjacent ? m_stock_cut_gap : !reference ? m_stock_cut_seed : m_stock_cut_motion;
@@ -109,26 +98,26 @@ public:
     }
     // Diagnostics only: join the recorded draws to timely submitted pairs,
     // not to every attempted eye (which would include expired leases).
-    void note_stock_grade(uint64_t pair,uint32_t eye,bool immediate) noexcept {
+    void note_stock_grade(uint64_t pair,uint32_t eye,bool immediate) noexcept override {
         if(!pair || eye>1) return;
         auto& mark=m_stock_hud_marks[pair%m_stock_hud_marks.size()][eye];
         mark.grade.store(pair,std::memory_order_relaxed);
         if(immediate) mark.immediate.store(pair,std::memory_order_relaxed);
     }
-    void note_stock_subtitle(uint64_t pair,uint32_t eye) noexcept {
+    void note_stock_subtitle(uint64_t pair,uint32_t eye) noexcept override {
         if(!pair || eye>1) return;
         auto& mark=m_stock_hud_marks[pair%m_stock_hud_marks.size()][eye];
         mark.subtitle.store(pair,std::memory_order_relaxed);
     }
     // The held input never selects a camera or a layer.
-    void stock_inspection_input(bool held) noexcept {
+    void stock_inspection_input(bool held) noexcept override {
         m_stock_rmb.store(held,std::memory_order_relaxed);
     }
-    StockFraming cycle_stock_framing(bool backwards=false) noexcept;
-    StockHudTuning stock_hud_tuning() const noexcept {
+    StockFraming cycle_stock_framing(bool backwards=false) noexcept override;
+    StockHudTuning stock_hud_tuning() const noexcept override {
         return m_stock_hud_tuning.load(std::memory_order_relaxed);
     }
-    void update_stock_menu(const LiveControls::Update& input) noexcept {
+    void update_stock_menu(const LiveControls::Update& input) noexcept override {
         // One camera sample per pair, even if a profile switches both lens and scale.
         auto old=m_stock_camera.load();
         CameraRequest requested;
@@ -140,7 +129,9 @@ public:
         if(input.hud_controls)
             m_stock_hud_tuning.store(input.hud.reading(input.inspect,input.read_boost),std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
-        const bool changed=m_performance_requested.exchange(input.performance,std::memory_order_relaxed)!=input.performance;
+        const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
+        const auto measure=input.performance || diagnostics;
+        const bool changed=m_performance_requested.exchange(measure,std::memory_order_relaxed)!=measure;
         const bool opened=!m_stock_menu_requested.exchange(visible,std::memory_order_relaxed) && visible;
         const bool switched=m_last_settings_visible.exchange(input.menu_open)!=input.menu_open;
         if(visible && (opened || changed || switched)) {
@@ -148,93 +139,51 @@ public:
             m_settings_open_serial.fetch_add(1,std::memory_order_relaxed);
         }
         StockPerformance values{};
-        if(input.performance || (input.menu_open && input.page==LiveControls::Page::Rendering)) {
+        HeadsetInfo device{};
+        if(measure || (input.menu_open && input.page==LiveControls::Page::Rendering)) {
             std::unique_lock lock{m_stats_mutex,std::try_to_lock};
             if(!lock) return;
             values=m_stats;
+            if(diagnostics) {
+                device=m_headset;
+                device.predicted_hz_x10=m_predicted_hz.load(std::memory_order_relaxed);
+                device.refresh_hz_x10=m_refresh_hz.load(std::memory_order_relaxed);
+            }
         }
-        m_stock_menu.update(input,requested.framing,values);
+        m_stock_menu.update(input,requested.framing,values,device);
     }
     // Cancel only this reservation. A delayed/uncorrelated Present cannot end
     // a newer native frame merely because it has no accepted scene receipt.
     bool abandon_private_camera_frame(const CameraRenderPose& pose, uint64_t engine_frame,bool nonblocking=false,
-        bool right_image_conflict=false);
+        bool right_image_conflict=false) override;
     std::optional<CameraRenderLease> claim_private_camera_eye(const CameraFrameKey& key,const CameraRenderPose& pose,
         CameraRenderCadence cadence,uint32_t eye) noexcept;
-    struct AlternateEye {
-        CameraRenderLease lease;
-        uint64_t pair{};
-        uint32_t eye{};
-        uint64_t expected_acquire{};
-    };
     // Advance to the right eye only if the previous left image was actually
     // copied by this runtime, in the same camera/cut and a verified frame interval.
     std::optional<AlternateEye> claim_private_alternate_eye(const CameraFrameKey& key,const CameraRenderPose& pose,
         uint64_t owner,uint64_t generation,uint64_t cut,VkQueue queue,VkSwapchainKHR swapchain,
         uint64_t swapchain_generation,uint32_t width,uint32_t height,uint32_t format,
         CameraLeaseDomain domain = CameraLeaseDomain::OpenXR, uint64_t previous_acquire = 0,
-        CameraRenderPose* cut_restart = nullptr) noexcept;
+        CameraRenderPose* cut_restart = nullptr) noexcept override;
     // CPU preparation must not wait behind frame submission/GPU completion.
     // Copies an existing atomic LocateViews result; never starts/advances XR.
     bool try_snapshot_private_camera_pose(CameraRenderPose& output);
     // Input threads only queue. The next unreserved XR frame retires old poses/
     // eye images and establishes a baseline from fresh, valid tracking.
-    void request_recenter() noexcept;
+    void request_recenter() noexcept override;
     PrivateSceneCaptureResult capture_scene_from_game_for_render(VkImage source_image,
         uint32_t wait_count, const VkSemaphore* wait_semaphores,
         const CameraRenderReceipt& receipt);
-    // One worker rescans all slots. Preserve a Present, cancellation or
-    // camera tick arriving between the scan and the worker going to sleep.
-    class StockCopyWake {
-    public:
-        void notify_one() noexcept {
-            {
-                std::lock_guard lock{mutex};
-                if(posted) return;
-                posted=true;
-            }
-            ready.notify_one();
-        }
-        bool wait_until(std::chrono::steady_clock::time_point deadline) {
-            std::unique_lock lock{mutex};
-            if(!ready.wait_until(lock,deadline,[this]{return posted;})) return false;
-            posted=false;
-            return true;
-        }
-    private:
-        std::mutex mutex;
-        std::condition_variable ready;
-        bool posted{};
-    };
-    struct StockCopySubmission {
-        PrivateSceneCaptureResult result{PrivateSceneCaptureResult::RejectedBeforeSubmit};
-        VkSemaphore present_ready{};
-        std::atomic<int>* present_status{};
-        StockCopyWake* wake{};
-        void presented(VkResult result) const noexcept {
-            if(present_status) present_status->store(result==VK_SUCCESS || result==VK_SUBOPTIMAL_KHR ? 1 : -1,
-                std::memory_order_release);
-            if(wake) wake->notify_one();
-        }
-    };
     StockCopySubmission queue_stock_eye_copy(const GameVulkanCopyContext& game,VkImage source_image,
-        uint32_t wait_count,const VkSemaphore* waits,const CameraRenderReceipt& receipt,bool spectator_left=false);
+        uint32_t wait_count,const VkSemaphore* waits,const CameraRenderReceipt& receipt,bool spectator_left=false) override;
     enum class StockFrameKind { Panel, Recovery, World, SpectatorOnly };
-    struct StockDisplayImage {
-        VkSwapchainKHR swapchain{};
-        uint64_t generation{}, acquisition{};
-        uint32_t index{};
-        VkImage image{};
-        VkExtent2D extent{};
-        VkFormat format{};
-    };
     StockCopySubmission queue_stock_panel_copy(const GameVulkanCopyContext&,const StockDisplayImage&,
-        uint32_t wait_count,const VkSemaphore* waits,bool recovery,uint64_t spectator_cut=0);
+        uint32_t wait_count,const VkSemaphore* waits,bool recovery,uint64_t spectator_cut=0) override;
     StockCopySubmission queue_stock_spectator(const GameVulkanCopyContext&,const StockDisplayImage&,
         uint32_t wait_count,const VkSemaphore* waits,uint64_t cut,uint64_t right_pair=0,bool world_gap=false,
-        uint64_t dropped_left=0);
-    void release_stock_swapchain(VkDevice device,VkSwapchainKHR swapchain);
-    bool hold_stock_world() noexcept {
+        uint64_t dropped_left=0) override;
+    void release_stock_swapchain(VkDevice device,VkSwapchainKHR swapchain) override;
+    bool hold_stock_world() noexcept override {
         if(!m_stock_world_visible.load(std::memory_order_acquire)) return false;
         ++m_suppressed_stock_panels;
         return true;
@@ -249,7 +198,7 @@ public:
         float safe_fraction,
         float distance,
         float width,
-        float vertical_offset,bool nonblocking=false);
+        float vertical_offset,bool nonblocking=false) override;
     void update_ui_overlay(
         uint32_t width,
         uint32_t height,
@@ -339,6 +288,7 @@ private:
     bool create_vulkan_device();
     bool create_session();
     bool create_swapchains();
+    bool create_eye_images(const std::array<XrViewConfigurationView,2>& views, unsigned scale, bool& retry);
     bool poll_events();
     bool wait_for_swapchain_image(
         XrSwapchain swapchain,
@@ -413,13 +363,8 @@ private:
     PFN_xrAcquireSwapchainImage m_acquire_swapchain_image{};
     PFN_xrWaitSwapchainImage m_wait_swapchain_image{};
     PFN_xrReleaseSwapchainImage m_release_swapchain_image{};
-    PFN_xrCreateVulkanInstanceKHR m_create_vulkan_instance{};
     PFN_xrCreateVulkanDeviceKHR m_create_vulkan_device{};
-    PFN_xrGetVulkanGraphicsDevice2KHR m_get_vulkan_graphics_device{};
-    PFN_xrGetVulkanGraphicsRequirements2KHR m_get_vulkan_graphics_requirements{};
-    PFN_xrGetVulkanInstanceExtensionsKHR m_instance_extensions{};
     PFN_xrGetVulkanDeviceExtensionsKHR m_device_extensions{};
-    PFN_xrGetVulkanGraphicsDeviceKHR m_legacy_graphics_device{};
 
     PFN_vkGetInstanceProcAddr m_vk_get_instance_proc_addr{};
     PFN_vkDestroyInstance m_vk_destroy_instance{};
@@ -675,6 +620,10 @@ private:
     std::atomic_bool m_performance_requested{},m_last_settings_visible{};
     std::mutex m_stats_mutex;
     StockPerformance m_stats{};
+    HeadsetInfo m_headset{};
+    uint32_t m_limit_width{},m_limit_height{};
+    std::atomic_uint32_t m_predicted_hz{},m_refresh_hz{};
+    bool m_refresh_extension{};
     StockDeliveryMonitor m_delivery_monitor;
     StockBurst m_stock_burst;
     StockFirstProjection m_stock_first_projection;

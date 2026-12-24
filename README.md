@@ -25,7 +25,7 @@ developer workspace is required to compile it.
    The first configure needs internet for pinned source dependencies. For a
    custom SDK path use `.\Build.cmd "D:\VulkanSDK\1.4.350.0\Bin"` instead.
    This builds **one** Release package in `build\bin`, including the Khronos
-   loader. Keep that directory together. Do not launch the source templates
+   loader and headset probe. Keep that directory together. Do not launch the source templates
    inside `launcher`. No separate OpenXR SDK install is needed.
 3. Install Detroit through Steam (App ID 1222140). Run it flat once to compile
    the game's shaders, then close it. Keep Steam open as your normal user.
@@ -54,6 +54,7 @@ Detroit before changing modes.
 
 | Launcher | What it does |
 | --- | --- |
+| `Start-SteamVR.cmd` | SteamVR via OpenXR for this run only; the same picker. No Windows default change. |
 | `Start-OpenXR.cmd` | Active PC OpenXR runtime; pick 1 Native, 2 Synced, 3 AFR or Q to cancel. |
 | `Start-Native.cmd` | Experimental side-by-side render in one frame, half horizontal samples per eye. Not Vulkan multiview. |
 | `Start-Synced.cmd` | Sequential eye renders of the same update. Recommended starting point for an unfamiliar HMD. |
@@ -62,7 +63,25 @@ Detroit before changing modes.
 | `Start-Simulator.cmd` | Optional, isolated simulator only. See Testing. |
 
 The three direct shortcuts use **the active PC runtime**, including WMR.
-Insert or tap both sticks for settings; F7 for Rendering; F8 to change
+To pin SteamVR instead, start SteamVR, connect the headset, and wait for the
+compositor to be ready. From the package directory:
+
+```powershell
+.\Start-SteamVR.cmd --check    # package and Steam install only
+.\Start-SteamVR.cmd --probe    # headset and GPU, no game or XR session
+.\Start-SteamVR.cmd            # choose 2 (Synced) first
+```
+
+To skip the picker, use `.\Start-SteamVR.cmd Synced` (or `AFR` or `Native`).
+This is the OpenXR stereo renderer, not the old
+OpenVR mono preview. The launcher locates Valve's x64 runtime and sets
+`XR_RUNTIME_JSON` in its child processes only. The layer also checks the
+runtime and model after startup. If the GPU query fails, make sure SteamVR
+is running and reports the headset ready, then retry the probe. Do not
+force an adapter, change WMR settings, or launch a second copy of Detroit.
+
+Insert or tap both sticks for settings; F7 for Rendering, then F10 for
+Headset (model, timing, per-eye targets and next-launch scale); F8 to change
 framing; Ctrl+Alt+R or hold both sticks to recenter. See
 [controls, profiles and performance](docs/DetroitVRStockProfiles.md).
 Settings are local: back up your `Preferences-*.ini` separately if desired.
@@ -79,12 +98,11 @@ or keyboard/mouse controls; OpenXR head tracking does not map motion controllers
   on a Windows installation that supports them. Choose `Start-WMR.cmd` to
   keep WMR-only preferences. Do not install this layer just for SteamVR.
 - **Quest:** one PC route to try is [Steam Link](https://help.steampowered.com/en/faqs/view/0E2C-406B-9135-38A4)
-  connected to SteamVR. Select SteamVR as the current OpenXR runtime in its
-  OpenXR settings. A Link/Air Link PC runtime can also be tried if it exposes
-  the required Vulkan binding. Use `Start-Synced.cmd` first.
+  connected to SteamVR, then `Start-SteamVR.cmd`. A Link/Air Link PC runtime
+  can also be tried with `Start-OpenXR.cmd` if it exposes a Vulkan binding.
 - **[Steam Frame](https://store.steampowered.com/hardware/steamframe):**
-  use PC streaming with SteamVR as the active OpenXR runtime, then start the
-  launcher on the Windows host. Do not copy the Windows mod to the headset.
+  use PC streaming with SteamVR, then start `Start-SteamVR.cmd` on the
+  Windows host. Do not copy the Windows mod to the headset.
 - **Other PC headsets:** select the connected HMD's 64-bit runtime in the
   vendor application. The launcher follows that choice and does not write
   the Windows OpenXR registry or change your default runtime.
@@ -103,10 +121,18 @@ rejects the headset's eye geometry, try Synced or AFR.
 
 - Run any launcher with `--check` to inspect files and paths. This cannot
   confirm tracking, runtime extension support, or visual stability.
+- `Start-SteamVR.cmd --probe` and `Start-OpenXR.cmd --probe` check an actual
+  OpenXR instance, model, primary stereo views and Vulkan adapter. This may
+  start your runtime. Each runtime/vendor/model combination gets a local
+  settings file shared by all three modes. No headset serial is used.
+  The WMR-only and simulator launchers bypass this step and keep their own
+  settings. Keep the previous known-good package separate as a fallback.
 - Per-run logs are in `build\bin\runs\...\detroitvr.log`. Check for
   `OpenXR runtime selected:`, `OpenXR HMD binding:` and the first accepted
-  stereo pair in a 3D shot. A menu panel is not stereo evidence. Keep
-  the headset off if the launcher warns of delivery failures.
+  stereo pair in a 3D shot. A menu panel is not stereo evidence. Opening
+  fades can produce dark samples even when SteamVR accepts both views.
+  Check the preview for two lit views first. Stop on persistent darkness,
+  flashing or a delivery failure. A sample is not a test of the lenses.
 - For standalone tests, run these in a VS 2022 Developer PowerShell with
   CMake on PATH. The test build does not need Detroit, WMR or a headset:
 

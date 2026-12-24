@@ -96,6 +96,7 @@ public:
     OpenVRRuntime& openvr();
     bool ensure_openvr();
     OpenXRRuntime* openxr_if_started() noexcept;
+    StereoRuntime* stereo_if_started() noexcept { return openxr_if_started(); }
     void request_openxr_startup_after_present() noexcept;
     void apply_openxr_live_controls();
     void apply_quantic_coherent_stereo();
@@ -252,6 +253,7 @@ private:
     std::atomic_bool m_openxr_pending_logged{};
     LiveControls m_live_controls{};
     bool m_stock_center_depth{};
+    uint8_t m_eye_scale{100};
     std::filesystem::path m_preference_path;
     std::optional<StockPreferences> m_pending_preferences;
     bool m_preference_writer{};

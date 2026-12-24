@@ -19,17 +19,20 @@ public:
         Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
         NextPage = 1U << 17, RenderingMenu = 1U << 18
     };
-    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Count };
+    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
         ReadingPage, Hints, Relief, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
         ProfilesPage, Slot, Save, Load, Tap, Hold, Duration, KeysReset, ProfilesClose,
-        RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose };
+        RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose,
+        HeadsetPage, EyeScale, HeadsetStats, HeadsetClose };
     static constexpr Row first_row(Page p) noexcept {
+        if(p==Page::Headset) return Row::HeadsetPage;
         return p==Page::Quick ? Row::Center : p==Page::Reading ? Row::ReadingPage :
                p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
     }
     static constexpr Row last_row(Page p) noexcept {
+        if(p==Page::Headset) return Row::HeadsetClose;
         return p==Page::Quick ? Row::Close : p==Page::Reading ? Row::ReadingClose :
                p==Page::Camera ? Row::CameraClose : p==Page::Rendering ? Row::RenderClose : Row::ProfilesClose;
     }
@@ -72,14 +75,15 @@ public:
         m_preferences={};
         m_preferences.current.layout=m_default;
         m_restore=false;
-        m_render_page=m_depth_option=false;
+        m_render_page=m_depth_option=m_headset_page=false;
         m_running={};
         m_route_info=0;
     }
 
     // Call after restore, once, before the first device/shader is created.
-    void enable_render_page(bool depth_option) noexcept {
+    void enable_render_page(bool depth_option,bool headset_page=false) noexcept {
         m_render_page=true;
+        m_headset_page=headset_page;
         m_depth_option=depth_option;
         m_running=m_preferences.rendering;
     }
@@ -159,7 +163,8 @@ public:
                 const int step = int(bool(nav & Right)) - int(bool(nav & Left));
                 const bool activate = (nav & Select) != 0;
                 if (m_hud_controls && ((nav & NextPage) || (m_row==first && (step || (activate && m_page!=Page::Quick))))) {
-                    const int pages=m_render_page ? int(Page::Count) : int(Page::Rendering);
+                    const int pages=m_headset_page ? int(Page::Count) :
+                        m_render_page ? int(Page::Headset) : int(Page::Rendering);
                     m_page=Page((int(m_page)+pages+(step<0 ? -1 : 1))%pages);
                     m_row=first_row(m_page);
                 } else if (move) {
@@ -210,6 +215,11 @@ public:
                     case Row::Temporal:
                         if(m_depth_option) m_preferences.rendering.original_depth=!m_preferences.rendering.original_depth;
                         break;
+                    case Row::EyeScale:
+                        m_preferences.rendering.eye_scale=uint8_t(activate ? 100 : std::clamp(
+                            int(m_preferences.rendering.eye_scale)+step*10,60,120));
+                        break;
+                    case Row::HeadsetStats:
                     case Row::PairStats: m_performance=!m_performance; break;
                     case Row::RenderReset: if(activate) m_preferences.rendering={}; break;
                     case Row::ResetHud: if(activate) {m_hud={};m_boost=0;} break;
@@ -237,6 +247,7 @@ public:
                     case Row::Hold: keys.hold=StickAction(cycle(int(keys.hold),int(StickAction::Count))); break;
                     case Row::Duration: keys.tenths=uint8_t(activate ? 8 : std::clamp(keys.tenths+step,5,15)); break;
                     case Row::KeysReset: if(activate) keys={}; break;
+                    case Row::HeadsetClose:
                     case Row::RenderClose:
                     case Row::ProfilesClose:
                     case Row::CameraClose:
@@ -299,7 +310,7 @@ private:
     uint8_t m_boost{};
     StockPreferences m_preferences{};
     bool m_restore{};
-    bool m_render_page{},m_depth_option{};
+    bool m_render_page{},m_depth_option{},m_headset_page{};
     StockRendering m_running{};
     uint8_t m_route_info{};
     void restore_slot(const StockPreset& s) noexcept {

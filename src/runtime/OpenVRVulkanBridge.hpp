@@ -3,25 +3,12 @@
 #include <Windows.h>
 
 #include <openvr.h>
-#include <vulkan/vulkan.h>
+#include "runtime/GameVulkanCopyContext.hpp"
 
 #include <string>
 #include <vector>
 
 namespace detroitvr {
-
-struct GameVulkanCopyContext {
-    VkPhysicalDevice physical_device{};
-    VkDevice device{};
-    VkQueue queue{};
-    uint32_t queue_family{};
-    PFN_vkGetDeviceProcAddr get_device_proc_addr{};
-    PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties{};
-#ifdef DETROITVR_PROFILE
-    VkInstance instance{};
-    PFN_vkGetInstanceProcAddr get_instance_proc_addr{};
-#endif
-};
 
 // Owns a small Vulkan device that SteamVR explicitly selected. The initial
 // smoke image proves OpenVR device ownership before we attempt shared memory

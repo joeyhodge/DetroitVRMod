@@ -122,6 +122,27 @@ void rendering_controls() {
     require(u.requested==StockRendering{} && u.running==saved.rendering && u.performance,"pending reset keeps stats and active state");
     press(C::Down);
     require(!press(C::Select).menu_open,"render page close");
+    c.configure({},true);
+    c.enable_render_page(false,true);
+    require(f7().page==C::Page::Rendering && press(C::NextPage).page==C::Page::Headset,"F7, F10 headset page");
+    require(press(C::Down).row==C::Row::EyeScale,"target size control");
+    u=press(C::Left);
+    require(u.save_requested && u.running.eye_scale==100 && u.requested.eye_scale==90,"resize only at next launch");
+    auto profile=c.preferences();
+    auto encoded=preferences::encode(profile);
+    require(encoded.starts_with("DetroitVR-3 ") && preferences::decode(encoded)==profile,"headset settings roundtrip");
+    encoded.replace(encoded.find("eyeScale 90"),11,"eyeScale 91");
+    require(!preferences::decode(encoded),"invalid scale rejected");
+    for(int i=0;i<10;++i) u=press(C::Right);
+    require(u.requested.eye_scale==120 && !u.save_requested,"scale ceiling");
+    for(int i=0;i<10;++i) u=press(C::Left);
+    require(u.requested.eye_scale==60 && !u.save_requested,"scale floor");
+    require(press(C::Select).requested.eye_scale==100,"reset XR targets");
+    require(press(C::NextPage).page==C::Page::Quick,"headset page wraps to quick");
+    c.configure({},true);
+    c.restore(profile);
+    c.enable_render_page(false,true);
+    require(f7().running.eye_scale==90,"new launch applies target size");
 }
 
 void gamepad_shortcuts() {

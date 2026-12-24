@@ -6,7 +6,7 @@
 #include "common/StockAtlasFrame.hpp"
 #include "common/StockProfile.hpp"
 
-#include "runtime/OpenXRRuntime.hpp"
+#include "runtime/StereoRuntime.hpp"
 #include "runtime/StockHudFraming.hpp"
 
 #include <algorithm>
@@ -119,7 +119,7 @@ StockAfrCamera::Reservation* StockAfrCamera::find(const CameraFrameKey& key) noe
     return nullptr;
 }
 
-bool StockAfrCamera::begin(OpenXRRuntime& runtime,const NativeCameraOwnership::Identity& frame,CameraRenderPose& pose) {
+bool StockAfrCamera::begin(StereoCameraRuntime& runtime,const NativeCameraOwnership::Identity& frame,CameraRenderPose& pose) {
     DVR_ZONE("AFR camera begin");
     const auto key=PrivateNativeEyeRequest::frame_key(frame);
     Target target;
@@ -180,7 +180,7 @@ bool StockAfrCamera::cancel(const NativeCameraOwnership::Identity& frame,const C
     return true;
 }
 
-std::optional<StockNativeRenderView> StockAfrCamera::select(OpenXRRuntime& runtime,
+std::optional<StockNativeRenderView> StockAfrCamera::select(StereoCameraRuntime& runtime,
     const NativeCameraOwnership::Identity& camera,CameraRenderPose& pose,const stereo::Matrix4& authored,
     float units_per_meter,uint8_t history_reset,std::optional<CameraRenderLease>* restart_lease) {
     if(restart_lease) restart_lease->reset();
@@ -203,7 +203,7 @@ std::optional<StockNativeRenderView> StockAfrCamera::select(OpenXRRuntime& runti
         m_right_sample->schedule==m_left_rig->schedule && m_right_sample->pair==m_left_rig->pair &&
         pose.schedule>m_right_sample->schedule && camera.cpu_frame>m_right_sample->frame &&
         camera.cpu_frame-m_right_sample->frame==1;
-    using Cut=OpenXRRuntime::StockCut;
+    using Cut=StereoCameraRuntime::StockCut;
     using Step=StockNativeRenderView::Step;
     auto reason=Cut::None;
     std::optional<stereo::Matrix4> incoming,reference;

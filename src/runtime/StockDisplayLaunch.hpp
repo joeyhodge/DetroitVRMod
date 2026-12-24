@@ -1,5 +1,7 @@
 #pragma once
 
+#include "HeadsetIdentity.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <string_view>
@@ -34,12 +36,14 @@ public:
 
 constexpr StockDisplayLaunch display_launch(std::wstring_view repeat,std::wstring_view headset,
         std::wstring_view targets,std::wstring_view manifest,std::wstring_view automation,
-        std::wstring_view native_headset={},std::wstring_view openxr_mode={}) {
+        std::wstring_view native_headset={},std::wstring_view openxr_mode={},std::wstring_view steamvr={}) {
     using Route=StockDisplayLaunch;
     // Portable launches follow the active PC runtime. Never turn an isolated
     // experiment or a legacy WMR-only request into a generic headset launch.
+    if(!steamvr.empty() && (steamvr!=L"1" || openxr_mode.empty() ||
+        !manifest.ends_with(L"\\steamxr_win64.json"))) return Route::Invalid;
     if(!openxr_mode.empty()) {
-        if(!repeat.empty() || !targets.empty() || !manifest.empty() || !automation.empty() ||
+        if(!repeat.empty() || !targets.empty() || (steamvr.empty() && !manifest.empty()) || !automation.empty() ||
            !headset.empty() || !native_headset.empty()) return Route::Invalid;
         if(openxr_mode==L"Native") return Route::NativeHeadset;
         if(openxr_mode==L"Synced") return Route::Headset;
@@ -64,8 +68,9 @@ constexpr StockDisplayLaunch display_launch(std::wstring_view repeat,std::wstrin
 }
 
 constexpr bool display_runtime(StockDisplayLaunch route,bool synced,bool wmr_requested,std::string_view name,
-                               bool native_requested=false,std::wstring_view openxr_mode={}) {
+                               bool native_requested=false,std::wstring_view openxr_mode={},bool steamvr=false) {
     using Route=StockDisplayLaunch;
+    if(steamvr && (openxr_mode.empty() || !is_steamvr(name))) return false;
     if(!openxr_mode.empty()) {
         if(name.empty() || name=="OpenXR Simulator Runtime" || native_requested || wmr_requested ||
            route==Route::Invalid) return false;

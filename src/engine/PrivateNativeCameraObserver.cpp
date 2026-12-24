@@ -2775,7 +2775,7 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
             };
             const auto launch=display_launch(option(L"DETROITVR_SIMULATOR_REPEAT"),option(L"DETROITVR_WMR_SYNC"),
                 option(L"DETROITVR_SIMULATOR_TARGETS"),option(L"XR_RUNTIME_JSON"),option(L"SIMXR_AUTOMATION_ONLY"),
-                option(L"DETROITVR_WMR_NATIVE"),option(L"DETROITVR_OPENXR_MODE"));
+                option(L"DETROITVR_WMR_NATIVE"),option(L"DETROITVR_OPENXR_MODE"),option(L"DETROITVR_STEAMVR"));
             if(launch!=StockDisplayLaunch::Off) {
                 if(launch==StockDisplayLaunch::Invalid || !install_late_eye || !preflight_stock_visibility ||
                    !stock_render_view || !resources) {

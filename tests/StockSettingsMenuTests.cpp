@@ -192,5 +192,25 @@ int main(int argc, char** argv) {
             }
         prior=rendered;
     }
+    input.page=LiveControls::Page::Headset;
+    input.row=LiveControls::Row::EyeScale;
+    input.requested.eye_scale=80;
+    HeadsetInfo info{};
+    info.label(info.runtime,"SteamVR/OpenXR");
+    info.label(info.model,"Very long headset / alias %s %n with control\ncharacters and names that must fit");
+    info.label(info.profile,"123456789ABCDEF0");
+    info.predicted_hz_x10=900;
+    info.enable2=true;
+    info.width={1280,1280};info.height={1440,1440};
+    for(auto refresh:{0u,1200u}) {
+        info.refresh_hz_x10=refresh;
+        panel.update(input,StockFraming::Full,{290,43,60,2,320,true},info);
+        auto rendered=wait_image(panel,prior);
+        require(rendered!=prior && panel.paint(rendered,stereo,2,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),
+            "headset diagnostics update both eyes with and without a panel rate");
+        require(panel.paint(rendered,mono,1,VK_FORMAT_B8G8R8A8_UNORM,extent,scene),"headset panel");
+        if(argc==3 && std::string_view(argv[1])=="--headset-preview") preview(argv[2]);
+        prior=rendered;
+    }
     std::cout << "ImGui snapshot, stereo/quad upload, scaling and close passed\n";
 }

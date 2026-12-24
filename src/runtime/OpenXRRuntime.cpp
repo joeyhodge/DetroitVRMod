@@ -1,5 +1,5 @@
 #include "runtime/OpenXRRuntime.hpp"
-#include "runtime/OpenXRVulkan.hpp"
+#include "runtime/OpenXRVulkanAdapter.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
 #include "engine/StockDisplayRepeat.hpp"
 #include "engine/StockPairedViewport.hpp"
@@ -14,7 +14,6 @@
 #include "common/StockMappedRead.hpp"
 #include "common/UiQuadLayout.hpp"
 #include "common/UiUploadPixels.hpp"
-#include "runtime/OpenVRVulkanBridge.hpp"
 #include "runtime/StockSceneRect.hpp"
 #include "runtime/StockHudFraming.hpp"
 
@@ -262,8 +261,12 @@ bool OpenXRRuntime::create_instance() {
     m_vulkan_enable2=binding==xr_vk::Binding::Enable2;
 
     const bool counter_time=contains_extension(extensions,XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
-    const char* requested_extensions[] = {m_vulkan_enable2 ? XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME : XR_KHR_VULKAN_ENABLE_EXTENSION_NAME,
-        XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME};
+    const char* requested_extensions[3] = {
+        m_vulkan_enable2 ? XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME : XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
+    uint32_t enabled_count=1;
+    if(counter_time) requested_extensions[enabled_count++]=XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
+    m_refresh_extension=contains_extension(extensions,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+    if(m_refresh_extension) requested_extensions[enabled_count++]=XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
     XrInstanceCreateInfo create_info{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strncpy(create_info.applicationInfo.applicationName, "DetroitVR", XR_MAX_APPLICATION_NAME_SIZE - 1);
     create_info.applicationInfo.applicationVersion = 1;
@@ -273,7 +276,7 @@ bool OpenXRRuntime::create_instance() {
     // Requesting the newer header's 1.1 version makes xrCreateInstance fail
     // before the Vulkan-to-D3D12 API layer can be negotiated.
     create_info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-    create_info.enabledExtensionCount = counter_time ? 2u : 1u;
+    create_info.enabledExtensionCount = enabled_count;
     create_info.enabledExtensionNames = requested_extensions;
     const auto create_result = m_create_instance(&create_info, &m_instance);
     if (XR_FAILED(create_result)) {
@@ -311,14 +314,8 @@ bool OpenXRRuntime::create_instance() {
         resolve_xr(m_get_instance_proc_addr, m_instance, "xrReleaseSwapchainImage", m_release_swapchain_image);
     const auto resolve=[&](const char* name,auto& fn){return resolve_xr(m_get_instance_proc_addr,m_instance,name,fn);};
     const bool graphics_ready=m_vulkan_enable2 ?
-        resolve("xrCreateVulkanInstanceKHR",m_create_vulkan_instance) &&
-        resolve("xrCreateVulkanDeviceKHR",m_create_vulkan_device) &&
-        resolve("xrGetVulkanGraphicsDevice2KHR",m_get_vulkan_graphics_device) &&
-        resolve("xrGetVulkanGraphicsRequirements2KHR",m_get_vulkan_graphics_requirements) :
-        resolve("xrGetVulkanInstanceExtensionsKHR",m_instance_extensions) &&
-        resolve("xrGetVulkanDeviceExtensionsKHR",m_device_extensions) &&
-        resolve("xrGetVulkanGraphicsDeviceKHR",m_legacy_graphics_device) &&
-        resolve("xrGetVulkanGraphicsRequirementsKHR",m_get_vulkan_graphics_requirements);
+        resolve("xrCreateVulkanDeviceKHR",m_create_vulkan_device) :
+        resolve("xrGetVulkanDeviceExtensionsKHR",m_device_extensions);
     if (!functions_ready || !graphics_ready) {
         log::write(log::Level::Warning, "OpenXR Vulkan interop extension did not provide all required entry points");
         return false;
@@ -367,7 +364,8 @@ bool OpenXRRuntime::create_instance() {
     const auto launch=stock_display_launch.load(std::memory_order_acquire);
     const bool wmr_requested=GetEnvironmentVariableW(L"DETROITVR_WMR_SYNC",nullptr,0)!=0;
     const bool native_requested=GetEnvironmentVariableW(L"DETROITVR_WMR_NATIVE",nullptr,0)!=0;
-    if(!display_runtime(launch,stock_synced_sequential.load(std::memory_order_acquire),wmr_requested,runtime_name,native_requested,portable) ||
+    const bool steamvr=GetEnvironmentVariableW(L"DETROITVR_STEAMVR",nullptr,0)!=0;
+    if(!display_runtime(launch,stock_synced_sequential.load(std::memory_order_acquire),wmr_requested,runtime_name,native_requested,portable,steamvr) ||
        (launch==StockDisplayLaunch::Off && (GetEnvironmentVariableW(L"DETROITVR_SIMULATOR_REPEAT",nullptr,0) ||
                                              GetEnvironmentVariableW(L"DETROITVR_SIMULATOR_TARGETS",nullptr,0)))) {
         log::write(log::Level::Error,"OpenXR refused: requested display route not armed for this runtime");
@@ -381,6 +379,30 @@ bool OpenXRRuntime::create_instance() {
         m_system_id = XR_NULL_SYSTEM_ID;
         return false;
     }
+    PFN_xrGetSystemProperties system_properties{};
+    XrSystemProperties system{XR_TYPE_SYSTEM_PROPERTIES};
+    if(!resolve("xrGetSystemProperties",system_properties) ||
+       XR_FAILED(system_properties(m_instance,m_system_id,&system))) {
+        log::write(log::Level::Error,"OpenXR could not query the headset properties");
+        return false;
+    }
+    const auto id=headset_id(runtime_name,system.vendorId,system.systemName);
+    wchar_t expected[17]{};
+    const auto len=GetEnvironmentVariableW(L"DETROITVR_PROFILE_ID",expected,DWORD(std::size(expected)));
+    if(len && (len!=16 || !valid_headset_id(expected) || std::wstring(id.begin(),id.end())!=expected)) {
+        log::write(log::Level::Error,"OpenXR refused: runtime or headset changed after preflight; relaunch DetroitVR");
+        return false;
+    }
+    m_limit_width=system.graphicsProperties.maxSwapchainImageWidth;
+    m_limit_height=system.graphicsProperties.maxSwapchainImageHeight;
+    {
+        std::lock_guard lock{m_stats_mutex};
+        HeadsetInfo::label(m_headset.runtime,runtime_name);
+        HeadsetInfo::label(m_headset.model,system.systemName);
+        if(len) HeadsetInfo::label(m_headset.profile,id);
+    }
+    log::write(log::Level::Info,std::string("OpenXR headset: ")+m_headset.model.data()+
+        (len ? " profile="+id : " launch preferences"));
     if (!select_environment_blend_mode()) {
         return false;
     }
@@ -435,62 +457,14 @@ bool OpenXRRuntime::select_environment_blend_mode() {
 }
 
 bool OpenXRRuntime::create_vulkan_device() {
-    // Both bindings require this call before xrCreateSession. The OpenXR
-    // instance owns the GPU selection, not Detroit or the primary monitor.
-    XrGraphicsRequirementsVulkan2KHR graphics_requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
-    const auto requirements_result = m_get_vulkan_graphics_requirements(m_instance, m_system_id, &graphics_requirements);
-    if (XR_FAILED(requirements_result)) {
-        log_xr_result(m_vulkan_enable2 ? "xrGetVulkanGraphicsRequirements2KHR" : "xrGetVulkanGraphicsRequirementsKHR", requirements_result);
+    xr_vk::Adapter adapter;
+    if(!adapter.select(m_instance,m_system_id,m_vulkan_enable2,m_get_instance_proc_addr,m_vk_get_instance_proc_addr)) {
+        log::write(log::Level::Error,adapter.error);
         return false;
     }
-
-    VkApplicationInfo application_info{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    application_info.pApplicationName = "DetroitVR OpenXR Bridge";
-    application_info.applicationVersion = 1;
-    application_info.pEngineName = "DetroitVR";
-    application_info.engineVersion = 1;
-    uint32_t loader_version=VK_API_VERSION_1_0;
-    const auto enumerate=vk_instance_proc<PFN_vkEnumerateInstanceVersion>(
-        m_vk_get_instance_proc_addr,VK_NULL_HANDLE,"vkEnumerateInstanceVersion");
-    if(enumerate && enumerate(&loader_version)!=VK_SUCCESS) return false;
-    application_info.apiVersion=xr_vk::instance_version(graphics_requirements.minApiVersionSupported,
-        graphics_requirements.maxApiVersionSupported,loader_version);
-    if(!application_info.apiVersion) {
-        log::write(log::Level::Error,"OpenXR runtime and Vulkan loader have no compatible API version.");
-        return false;
-    }
-    VkInstanceCreateInfo vk_create_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    vk_create_info.pApplicationInfo = &application_info;
-
-    XrVulkanInstanceCreateInfoKHR xr_create_info{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
-    xr_create_info.systemId = m_system_id;
-    xr_create_info.pfnGetInstanceProcAddr = m_vk_get_instance_proc_addr;
-    xr_create_info.vulkanCreateInfo = &vk_create_info;
-    VkResult vk_result{VK_SUCCESS};
-    if(m_vulkan_enable2) {
-        const auto result=m_create_vulkan_instance(m_instance,&xr_create_info,&m_vk_instance,&vk_result);
-        if(XR_FAILED(result)) {
-            log_xr_result("xrCreateVulkanInstanceKHR",result);
-            return false;
-        }
-    } else {
-        const auto create=vk_instance_proc<PFN_vkCreateInstance>(m_vk_get_instance_proc_addr,VK_NULL_HANDLE,"vkCreateInstance");
-        xr_vk::ExtensionList extensions;
-        if(!create || !extensions.read([&](uint32_t n,uint32_t* count,char* data){
-                return m_instance_extensions(m_instance,m_system_id,n,count,data);
-            })) {
-            log::write(log::Level::Error,"OpenXR legacy Vulkan instance extension query failed.");
-            return false;
-        }
-        extensions.apply(vk_create_info);
-        vk_result=create(&vk_create_info,nullptr,&m_vk_instance);
-    }
-    if (vk_result != VK_SUCCESS || m_vk_instance == VK_NULL_HANDLE) {
-        log_vk_result("OpenXR vkCreateInstance", vk_result);
-        return false;
-    }
-
-    m_vk_destroy_instance = vk_instance_proc<PFN_vkDestroyInstance>(m_vk_get_instance_proc_addr, m_vk_instance, "vkDestroyInstance");
+    m_vk_instance=std::exchange(adapter.instance,VK_NULL_HANDLE);
+    m_vk_physical_device=adapter.physical;
+    m_vk_destroy_instance=adapter.destroy;
     m_vk_get_queue_family_properties = vk_instance_proc<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
         m_vk_get_instance_proc_addr, m_vk_instance, "vkGetPhysicalDeviceQueueFamilyProperties");
     m_vk_get_memory_properties = vk_instance_proc<PFN_vkGetPhysicalDeviceMemoryProperties>(
@@ -500,17 +474,6 @@ bool OpenXRRuntime::create_vulkan_device() {
     if (m_vk_destroy_instance == nullptr || m_vk_get_queue_family_properties == nullptr || m_vk_get_memory_properties == nullptr || m_vk_create_device == nullptr ||
         m_vk_get_device_proc_addr == nullptr) {
         log::write(log::Level::Warning, "OpenXR bridge could not resolve Vulkan instance functions");
-        return false;
-    }
-
-    XrVulkanGraphicsDeviceGetInfoKHR device_info{XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
-    device_info.systemId = m_system_id;
-    device_info.vulkanInstance = m_vk_instance;
-    const auto device_result=m_vulkan_enable2 ?
-        m_get_vulkan_graphics_device(m_instance,&device_info,&m_vk_physical_device) :
-        m_legacy_graphics_device(m_instance,m_system_id,m_vk_instance,&m_vk_physical_device);
-    if (XR_FAILED(device_result) || m_vk_physical_device == VK_NULL_HANDLE) {
-        log_xr_result(m_vulkan_enable2 ? "xrGetVulkanGraphicsDevice2KHR" : "xrGetVulkanGraphicsDeviceKHR",device_result);
         return false;
     }
 
@@ -539,7 +502,7 @@ bool OpenXRRuntime::create_vulkan_device() {
     xr_device_info.pfnGetInstanceProcAddr = m_vk_get_instance_proc_addr;
     xr_device_info.vulkanPhysicalDevice = m_vk_physical_device;
     xr_device_info.vulkanCreateInfo = &device_create_info;
-    vk_result = VK_SUCCESS;
+    VkResult vk_result = VK_SUCCESS;
     if(m_vulkan_enable2) {
         const auto result=m_create_vulkan_device(m_instance,&xr_device_info,&m_vk_device,&vk_result);
         if(XR_FAILED(result)) {
@@ -661,6 +624,11 @@ bool OpenXRRuntime::create_session() {
         m_session = XR_NULL_HANDLE;
         return false;
     }
+    PFN_xrGetDisplayRefreshRateFB read_rate{};
+    float hz{};
+    if(m_refresh_extension && resolve_xr(m_get_instance_proc_addr,m_instance,"xrGetDisplayRefreshRateFB",read_rate)
+       && XR_SUCCEEDED(read_rate(m_session,&hz)) && hz>=1 && hz<=1000)
+        m_refresh_hz.store(uint32_t(hz*10+0.5f),std::memory_order_relaxed);
     XrReferenceSpaceCreateInfo space_info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     set_identity_pose(space_info.poseInReferenceSpace);
@@ -696,7 +664,7 @@ bool OpenXRRuntime::create_swapchains() {
         log::write(log::Level::Warning, "OpenXR bridge requires exactly two primary-stereo views");
         return false;
     }
-    std::vector<XrViewConfigurationView> views(view_count);
+    std::array<XrViewConfigurationView,2> views{};
     for (auto& view : views) view.type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
     const auto views_result = m_enumerate_view_configuration_views(
         m_instance, m_system_id, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, view_count, &view_count, views.data());
@@ -729,10 +697,23 @@ bool OpenXRRuntime::create_swapchains() {
         return false;
     }
 
+    bool retry=false;
+    if(create_eye_images(views,m_headset.scale,retry)) return true;
+    if(!retry) return false;
+    const auto format=m_color_format;
+    destroy_swapchains();
+    m_color_format=format;
+    log::write(log::Level::Warning,"OpenXR: larger targets unavailable; retrying both eyes at 100%");
+    return create_eye_images(views,100,retry);
+}
+
+bool OpenXRRuntime::create_eye_images(const std::array<XrViewConfigurationView,2>& views,unsigned scale,bool& retry) {
     for (uint32_t eye = 0; eye < m_swapchains.size(); ++eye) {
         auto& swapchain = m_swapchains[eye];
-        swapchain.width = views[eye].recommendedImageRectWidth;
-        swapchain.height = views[eye].recommendedImageRectHeight;
+        swapchain.width = scaled_dimension(views[eye].recommendedImageRectWidth,
+            std::min(m_limit_width,views[eye].maxImageRectWidth),scale);
+        swapchain.height = scaled_dimension(views[eye].recommendedImageRectHeight,
+            std::min(m_limit_height,views[eye].maxImageRectHeight),scale);
         if(!swapchain.width || !swapchain.height || swapchain.width>views[eye].maxImageRectWidth ||
            swapchain.height>views[eye].maxImageRectHeight) {
             log::write(log::Level::Error, "OpenXR reported invalid stereo view dimensions.");
@@ -752,8 +733,8 @@ bool OpenXRRuntime::create_swapchains() {
         create_info.mipCount = 1;
         auto create_result = m_create_swapchain(m_session, &create_info, &swapchain.handle);
         if (XR_FAILED(create_result)) {
-            // Transfer-destination images are preferred for a no-render-pass
-            // smoke test. Fail safely if this runtime does not expose them.
+            swapchain.handle=XR_NULL_HANDLE;
+            retry=scale>100 && (create_result==XR_ERROR_LIMIT_REACHED || create_result==XR_ERROR_OUT_OF_MEMORY);
             log_xr_result("xrCreateSwapchain(color+transfer)", create_result);
             return false;
         }
@@ -776,19 +757,36 @@ bool OpenXRRuntime::create_swapchains() {
         }
         swapchain.images.resize(image_count);
     }
+    {
+        std::lock_guard lock{m_stats_mutex};
+        m_headset.scale=uint8_t(scale);
+        m_headset.enable2=m_vulkan_enable2;
+        m_headset.rgba=m_color_format==VK_FORMAT_R8G8B8A8_UNORM || m_color_format==VK_FORMAT_R8G8B8A8_SRGB;
+        for(size_t i=0;i<m_swapchains.size();++i) {
+            m_headset.width[i]=m_swapchains[i].width;
+            m_headset.height[i]=m_swapchains[i].height;
+        }
+    }
     std::ostringstream stream;
     stream << "OpenXR stereo swapchains created format=" << static_cast<int32_t>(m_color_format)
-           << " size=" << m_swapchains[0].width << 'x' << m_swapchains[0].height;
+           << " size=" << m_swapchains[0].width << 'x' << m_swapchains[0].height
+           << " right=" << m_swapchains[1].width << 'x' << m_swapchains[1].height << " requested=" << scale << '%';
     log::write(log::Level::Info, stream.str());
     return true;
 }
 
-bool OpenXRRuntime::initialize() {
+bool OpenXRRuntime::initialize(uint8_t eye_scale) {
     if (ready()) {
         return true;
     }
     if (m_initialization_failed) {
         return false;
+    }
+    if(!valid_eye_scale(eye_scale)) return false;
+    {
+        std::lock_guard lock{m_stats_mutex};
+        m_headset={};
+        m_headset.scale=eye_scale;
     }
     const bool initialized = load_openxr_loader() && load_vulkan_loader() && create_instance() && create_vulkan_device() &&
         create_session() && create_swapchains();
@@ -814,6 +812,10 @@ bool OpenXRRuntime::poll_events() {
             log_xr_result("xrPollEvent", result);
             revoke_private_eye_leases();
             return false;
+        }
+        if(m_refresh_extension && event.type==XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
+            const auto hz=reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&event)->toDisplayRefreshRate;
+            if(hz>=1 && hz<=1000) m_refresh_hz.store(uint32_t(hz*10+0.5f),std::memory_order_relaxed);
         }
         if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             const auto* changed = reinterpret_cast<const XrEventDataSessionStateChanged*>(&event);
@@ -2389,6 +2391,9 @@ bool OpenXRRuntime::replace_missed_stock_frame_locked() {
 }
 
 void OpenXRRuntime::observe_display_clock(const XrFrameState& frame) noexcept {
+    const auto ns=frame.predictedDisplayPeriod;
+    m_predicted_hz.store(ns>=1'000'000 && ns<=1'000'000'000 ? uint32_t((10'000'000'000LL+ns/2)/ns) : 0,
+        std::memory_order_relaxed);
     if(!m_pair_pacing) return;
     m_display_observed=std::chrono::steady_clock::now();
     const auto period=frame.predictedDisplayPeriod;
@@ -4511,7 +4516,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     }
     // An RGBA-only headset needs the blit's channel conversion for Detroit's
     // BGRA pixels. Matching orders keep the existing direct-copy fast path.
-    const bool direct=stock && m_pair_pacing &&
+    const bool direct=stock && m_pair_pacing && m_headset.scale==100 &&
         xr_vk::transfer_format(m_scene_upload.format,m_color_format)==m_color_format &&
         std::ranges::all_of(m_swapchains,[&](const auto& swap) {
         return scene.extent.width<=swap.width && scene.extent.height<=swap.height;
@@ -6374,6 +6379,9 @@ void OpenXRRuntime::shutdown() {
 }
 
 void OpenXRRuntime::shutdown_runtime_locked() {
+    m_predicted_hz.store(0,std::memory_order_relaxed);
+    m_refresh_hz.store(0,std::memory_order_relaxed);
+    m_refresh_extension=false;
     m_stock_first_projection={};
     m_measure_simulator_latency=false;
     m_pair_pacing=false;

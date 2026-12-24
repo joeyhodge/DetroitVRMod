@@ -1,6 +1,7 @@
 #pragma once
 
 #include "StockFraming.hpp"
+#include "HeadsetIdentity.hpp"
 #include <array>
 #include <cstdint>
 
@@ -41,6 +42,7 @@ struct StockPreset {
 // preferences cannot enable features forbidden by the launch configuration.
 struct StockRendering {
     bool original_dof{}, unmirrored{}, original_depth{};
+    uint8_t eye_scale{100};
     bool operator==(const StockRendering&) const = default;
 };
 
@@ -53,7 +55,8 @@ struct StockPreferences {
     StockRendering rendering{};
     bool operator==(const StockPreferences&) const = default;
     bool valid() const noexcept {
-        if(!current.valid() || !shortcuts.valid() || selected>=saved.size() || occupied>=8) return false;
+        if(!current.valid() || !shortcuts.valid() || selected>=saved.size() || occupied>=8 ||
+            !valid_eye_scale(rendering.eye_scale)) return false;
         for(const auto& p:saved) if(!p.valid()) return false;
         return true;
     }

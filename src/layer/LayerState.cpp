@@ -1151,7 +1151,7 @@ void LayerState::record_stock_matrix_sync(VkCommandBuffer command,PrivateCameraR
         }
         if(matches!=1) lens={};
         m_private_camera_resources.stock_hud_place(command,lens);
-        if(lens.pair) if(auto* xr=openxr_if_started()) xr->note_stock_grade(lens.pair,lens.eye,immediate);
+        if(lens.pair) if(auto* xr=stereo_if_started()) xr->note_stock_grade(lens.pair,lens.eye,immediate);
         static unsigned grades{};
         if(m_config.stock_hud_safe_area && (++grades<=4 || grades%900==0)) {
             std::ostringstream message;
@@ -1721,9 +1721,12 @@ const Config& LayerState::config() {
             auto n=GetEnvironmentVariableW(L"DETROITVR_PREFERENCES",name,DWORD(std::size(name)));
             if(n && n<std::size(name)) {
                 const std::filesystem::path path(name);
+                wchar_t id[17]{};
+                const auto len=GetEnvironmentVariableW(L"DETROITVR_PROFILE_ID",id,DWORD(std::size(id)));
+                const bool per_device=len==16 && valid_headset_id(id) && path.filename()==headset_filename(id);
                 if(path.is_absolute() && path.parent_path()==m_config.source_path.parent_path() &&
-                   (path.filename()==L"Preferences-WMR.ini" || path.filename()==L"Preferences-OpenXR.ini" ||
-                    path.filename()==L"Preferences-Simulator.ini")) {
+                   (per_device || (!len && (path.filename()==L"Preferences-WMR.ini" ||
+                    path.filename()==L"Preferences-OpenXR.ini" || path.filename()==L"Preferences-Simulator.ini")))) {
                     m_preference_path=path;
                     if(auto p=preferences::load(path)) {
                         m_live_controls.restore(*p);
@@ -1733,6 +1736,10 @@ const Config& LayerState::config() {
                         if(std::filesystem::exists(path,ec) || ec) {
                             m_preference_path.clear();
                             log::write(log::Level::Warning,"Unreadable DetroitVR preferences; using defaults without overwriting");
+                        } else if(per_device) {
+                            // Seed a new model from the old generic settings, never WMR or the simulator.
+                            if(auto seed=preferences::load(path.parent_path()/L"Preferences-OpenXR.ini"))
+                                m_live_controls.restore(*seed);
                         }
                     }
                 }
@@ -1751,8 +1758,9 @@ const Config& LayerState::config() {
                 enabled(L"SIMXR_AUTOMATION_ONLY") && len && len<1024 &&
                 std::wstring_view(manifest,len).ends_with(L"\\openxr_simulator.json");
             if(!m_preference_path.empty() && m_config.stock_spectator_left && m_config.stock_disable_dof) {
-                m_live_controls.enable_render_page(m_stock_center_depth);
+                m_live_controls.enable_render_page(m_stock_center_depth,true);
                 const auto& r=m_live_controls.preferences().rendering;
+                m_eye_scale=r.eye_scale;
                 m_config.stock_spectator_left=!r.unmirrored;
                 m_config.stock_disable_dof=!r.original_dof;
                 m_stock_center_depth&=!r.original_depth;
@@ -1834,12 +1842,12 @@ const Config& LayerState::config() {
                         }
                         if(!m_stock_eye_triggered.load(std::memory_order_relaxed)) return false;
                     }
-                    auto* runtime=openxr_if_started();
+                    auto* runtime=stereo_if_started();
                     return runtime && m_private_camera_resources.stock_binary_sync_active() &&
                         m_stock_afr_camera.begin(*runtime,frame,pose);
                 },[this](const auto& frame,const auto& pose) {
                     if(m_stock_afr_camera.cancel(frame,pose))
-                        if(auto* runtime=openxr_if_started())
+                        if(auto* runtime=stereo_if_started())
                             return runtime->abandon_private_camera_frame(pose,frame.cpu_frame,true);
                     return false;
                 },[this](const auto& p) {return m_stock_afr_camera.owns(p);},
@@ -1862,11 +1870,11 @@ const Config& LayerState::config() {
                         eye->witness=PrivateNativeRouteEvidence::StockWitness{std::move(p),upload};
                     }
                 },[this](const auto& camera,auto& pose,const auto& authored,uint8_t history_reset,auto& restart) {
-                    auto* runtime=openxr_if_started();
+                    auto* runtime=stereo_if_started();
                     return runtime ? m_stock_afr_camera.select(*runtime,camera,pose,authored,m_config.world_scale,
                         history_reset,&restart) : std::nullopt;
                 },true,[this](const auto& frame,bool eligible) {
-                    if(auto* runtime=openxr_if_started())
+                    if(auto* runtime=stereo_if_started())
                         runtime->stock_missed_tick(PrivateNativeEyeRequest::frame_key(frame),eligible);
                 });
             log_openxr_startup(log::Level::Info,"Stock AFR: original renderer, selected native view and culling required.");
@@ -2012,7 +2020,7 @@ void CALLBACK LayerState::initialize_openxr_on_worker(PTP_CALLBACK_INSTANCE call
     log_openxr_startup(log::Level::Info, "OpenXR startup worker started after a successful Detroit desktop present");
     bool initialized{};
     try {
-        initialized = state.m_openxr.initialize();
+        initialized = state.m_openxr.initialize(state.m_eye_scale);
     } catch (...) {
         try { state.m_openxr.shutdown(); } catch (...) {}
     }
@@ -2146,7 +2154,7 @@ void CALLBACK LayerState::poll_gamepads_on_worker(PTP_CALLBACK_INSTANCE callback
 
 void LayerState::apply_openxr_live_controls() {
     const auto& settings = config();
-    auto* runtime = openxr_if_started();
+    auto* runtime = stereo_if_started();
     if (!settings.enabled || !settings.uses_openxr() || !runtime) return;
     LiveControls::Update update;
     uint32_t pad{};

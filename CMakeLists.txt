@@ -23,7 +23,9 @@ include(cmake/Renderer.cmake)
 
 set(bundle "${CMAKE_BINARY_DIR}/bin")
 set(DETROITVR_LAYER_NAME "VK_LAYER_DETROIT_VR")
-set(DETROITVR_LAYER_LIBRARY_PATH "./DetroitVRLayer.dll")
+# The Windows Vulkan loader needs a backslash to resolve a relative DLL
+# against its manifest, not Detroit's working directory. Escape it for JSON.
+set(DETROITVR_LAYER_LIBRARY_PATH [[.\\DetroitVRLayer.dll]])
 configure_file(src/layer/DetroitVRLayer.json.in "${bundle}/layers/DetroitVRLayer.json" @ONLY)
 configure_file(config/detroitvr.toml "${bundle}/detroitvr.toml" COPYONLY)
 file(SHA256 "${bundle}/detroitvr.toml" DETROITVR_PROFILE_SHA256)
@@ -48,7 +50,7 @@ if(DETROITVR_ENABLE_TRACY)
 endif()
 configure_file(docs/DetroitVRStockProfiles.md "${bundle}/Controls.md" COPYONLY)
 configure_file(THIRD_PARTY_NOTICES.md "${bundle}/THIRD_PARTY_NOTICES.md" COPYONLY)
-foreach(script IN ITEMS Start-OpenXR.cmd Start-Native.cmd Start-Synced.cmd
+foreach(script IN ITEMS Start-OpenXR.cmd Start-SteamVR.cmd Start-Native.cmd Start-Synced.cmd
                         Start-AFR.cmd Start-WMR.cmd Start-Simulator.cmd)
     configure_file("launcher/${script}" "${bundle}/${script}" COPYONLY)
 endforeach()
@@ -57,9 +59,19 @@ endforeach()
 add_custom_target(DetroitVRLoader
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:openxr_loader>" "${bundle}/layers/openxr_loader.dll"
     DEPENDS openxr_loader VERBATIM)
-add_dependencies(DetroitVRLayer DetroitVRLoader)
+add_executable(DetroitVRHeadset src/launcher/HeadsetProbe.cpp)
+target_include_directories(DetroitVRHeadset PRIVATE src "${openxr_headers_SOURCE_DIR}/include" "${vulkan_headers_SOURCE_DIR}/include")
+target_link_libraries(DetroitVRHeadset PRIVATE openxr_loader)
+set_target_properties(DetroitVRHeadset PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}/layers>")
+add_dependencies(DetroitVRHeadset DetroitVRLoader)
+add_dependencies(DetroitVRLayer DetroitVRHeadset)
 if(BUILD_TESTING)
     enable_testing()
+    add_test(NAME DetroitVRLauncherTests
+        COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/LauncherTests.ps1" "${bundle}/Launch.ps1")
+    add_test(NAME DetroitVRPackagedLayer
+        COMMAND "${CMAKE_COMMAND}" "-DLAYER_DIR=${bundle}/layers" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackagedLayer.cmake")
     include(cmake/Tests.cmake)
     add_dependencies(DetroitVROpenXRTransportSmoke openxr_loader)
     add_custom_command(TARGET DetroitVROpenXRTransportSmoke POST_BUILD

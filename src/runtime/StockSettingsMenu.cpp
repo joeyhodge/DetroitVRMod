@@ -33,6 +33,7 @@ struct Model {
     StockRendering running{},requested{};
     bool depth_option{};
     uint8_t route_info{};
+    HeadsetInfo headset{};
     bool operator==(const Model&) const = default;
 };
 
@@ -66,6 +67,7 @@ void draw_panel(const Model& model) {
     const bool synced=stock_synced_sequential.load(std::memory_order_acquire);
     const bool native=single_display(stock_display_launch.load(std::memory_order_acquire));
     const char* title=model.page==Page::Quick ? "Quick settings" :
+        model.page==Page::Headset ? "Headset / OpenXR" :
         model.page==Page::Reading ? "Full lens / reading" :
         model.page==Page::Camera ? "Camera / comfort" :
         model.page==Page::Rendering ? (native ? "Rendering / Native" : synced ? "Rendering / Sync seq" : "Rendering   /   AFR") : "Profiles / controller";
@@ -83,7 +85,43 @@ void draw_panel(const Model& model) {
         ImGui::PopStyleColor();
         list->AddText({width-44-ImGui::CalcTextSize(value).x,y+(pitch-32)*.5f}, selected ? base : cyan, value);
     };
-    if(model.page==Page::Rendering) {
+    if(model.page==Page::Headset) {
+        const auto& h=model.headset;
+        const auto& m=model.metrics;
+        const auto scale=model.requested.eye_scale;
+        char line[128];
+        row(Row::HeadsetPage,"  Settings page","< Headset >");
+        std::snprintf(line,sizeof line,"< %u%% >",unsigned(scale));
+        row(Row::EyeScale,scale==h.scale ? "  XR target scale" : "  XR target scale *",line);
+        row(Row::HeadsetStats,"  Pair stats (F9)",model.performance ? "< On >" : "< Off >");
+        row(Row::HeadsetClose,"  Close settings","Back / B");
+        auto info=[&](float y,const char* text) {
+            if(ImGui::CalcTextSize(text).x<=width-66) {
+                list->AddText({32,y},secondary,text);
+                return;
+            }
+            const auto available=width-66-ImGui::CalcTextSize("...").x;
+            auto len=std::strlen(text);
+            while(len && ImGui::CalcTextSize(text,text+len).x>available) --len;
+            list->AddText({32,y},secondary,text,text+len);
+            list->AddText({32+ImGui::CalcTextSize(text,text+len).x,y},secondary,"...");
+        };
+        std::snprintf(line,sizeof line,"%s  /  VK enable%s  /  %s",h.runtime.data(),
+            h.enable2 ? "2" : "1",h.rgba ? "RGBA" : "BGRA");
+        info(260,line);
+        info(296,h.model.data());
+        std::snprintf(line,sizeof line,"L %ux%u   R %ux%u   %u%%",h.width[0],h.height[0],h.width[1],h.height[1],unsigned(h.scale));
+        info(332,line);
+        const auto hz=h.refresh_hz_x10 ? h.refresh_hz_x10 : h.predicted_hz_x10;
+        std::snprintf(line,sizeof line,"%s %u.%u Hz   %u.%u pairs/s",h.refresh_hz_x10 ? "Display" : "XR cadence",
+            hz/10,hz%10,m.pairs_x10/10,m.pairs_x10%10);
+        info(368,hz ? line : "Waiting for XR timing");
+        std::snprintf(line,sizeof line,"Queue p95 %u ms   Upload %u.%02u ms",m.queue_p95_ms,m.upload_us/1000,(m.upload_us/10)%100);
+        if(!m.upload_us) std::snprintf(line,sizeof line,"Queue p95 %u ms   Upload pending",m.queue_p95_ms);
+        info(404,m.active ? line : "Waiting for a full 3D interval");
+        std::snprintf(line,sizeof line,"Profile: %s",h.profile[0] ? h.profile.data() : "Launcher default");
+        info(440,line);
+    } else if(model.page==Page::Rendering) {
         const auto& r=model.requested;
         const auto& m=model.metrics;
         row(Row::RenderPage,"  Settings page","< Rendering >");
@@ -183,6 +221,8 @@ void draw_panel(const Model& model) {
     }
     list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
     const char* help="Arrows / D-pad: move up/down, adjust left/right";
+    if(model.page==Page::Headset) help=model.requested.eye_scale!=model.headset.scale ?
+        "* Restart to apply. Enter resets scale." : "XR targets only. Game resolution unchanged.";
     if(model.page==Page::Rendering) {
         help=model.requested!=model.running ? "* Restart Detroit to apply marked changes." :
             "Desktop, focus and TAA apply at next launch.";
@@ -193,7 +233,7 @@ void draw_panel(const Model& model) {
     }
     list->AddText({32,496}, white, help);
     list->AddText({32,533}, secondary, model.page==Page::Rendering ?
-        "F7: close   F10: next page   B: close" : model.hud_controls ?
+        "F7: close   F10: headset   B: close" : model.hud_controls ?
         "First row: left / right or F10 to turn page" : "Enter / A: select     Backspace / B: close");
     ImGui::End();
 }
@@ -323,7 +363,8 @@ struct StockSettingsMenu::State {
 
 StockSettingsMenu::StockSettingsMenu() : m_state(std::make_shared<State>()) {}
 
-void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming framing,StockPerformance metrics) noexcept {
+void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming framing,StockPerformance metrics,
+    const HeadsetInfo& headset) noexcept {
     const bool active=input.menu_open || input.performance;
     if (!active && !m_active.load()) return;
     auto& state = *m_state;
@@ -335,10 +376,10 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         return;
     }
     const Model next{input.row, input.layout, framing, input.hud_controls, input.hud,
-        !input.menu_open, input.menu_open && input.page!=Page::Rendering ? StockPerformance{} : metrics,
+        !input.menu_open, input.menu_open && input.page!=Page::Rendering && input.page!=Page::Headset ? StockPerformance{} : metrics,
         input.page,input.read_boost,input.performance,input.menu_open && input.page==Page::Reading && input.inspect,
         input.camera,input.shortcuts,input.selected,input.occupied,
-        input.running,input.requested,input.depth_option,input.route_info};
+        input.running,input.requested,input.depth_option,input.route_info,headset};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);

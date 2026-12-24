@@ -39,6 +39,22 @@ constexpr bool portable_routes() {
     return true;
 }
 static_assert(portable_routes());
+constexpr auto valve=L"C:\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json";
+static_assert(display_launch({},{},{},valve,{},{},L"Native",L"1")==Route::NativeHeadset);
+static_assert(display_launch({},{},{},valve,{},{},L"Synced",L"1")==Route::Headset);
+static_assert(display_launch({},{},{},valve,{},{},L"AFR",L"1")==Route::Off);
+static_assert(display_launch({},{},{},valve,{},{},L"AFR")==Route::Invalid);
+static_assert(display_launch({},{},{},{},{},{},L"AFR",L"1")==Route::Invalid);
+static_assert(display_launch({},L"1",{},valve,{},{},L"Synced",L"1")==Route::Invalid);
+static_assert(display_launch({},{},{},valve,L"1",{},L"AFR",L"1")==Route::Invalid);
+static_assert(display_launch({},{},{},L"C:\\openxr_simulator.json",{},{},L"AFR",L"1")==Route::Invalid);
+static_assert(display_runtime(Route::Off,false,false,"SteamVR/OpenXR",false,L"AFR",true));
+static_assert(!display_runtime(Route::Off,false,false,"Windows Mixed Reality Runtime",false,L"AFR",true));
+static_assert(!display_runtime(Route::Off,false,false,"SteamVRFake",false,L"AFR",true));
+static_assert(!display_runtime(Route::Off,false,false,"SteamVR/OpenXR",false,{},true));
+static_assert(scaled_dimension(1440,8192,80)==1152 && scaled_dimension(1440,1599,120)==1599);
+static_assert(!scaled_dimension(0,2048,100) && !scaled_dimension(100,0,100));
+static_assert(!scaled_dimension(1440,8192,101) && !scaled_dimension(1440,8192,0));
 static_assert(display_launch({},{},{},{},{},{},L"NotNative")==Route::Invalid);
 static_assert(display_launch({},L"1",{},{},{},{},L"Synced")==Route::Invalid);
 static_assert(display_launch({},{},{},{},{},L"1",L"Native")==Route::Invalid);
@@ -48,6 +64,13 @@ static_assert(!display_runtime(Route::Headset,true,false,"SteamVR/OpenXR",false,
 
 #define CHECK(condition) do { if(!(condition)) { std::cerr << "Failed at line " << __LINE__ << '\n'; return 1; } } while(false)
 int main() {
+    auto key=headset_id("SteamVR/OpenXR",42,"One");
+    CHECK(key.size()==16 && key==headset_id("SteamVR/OpenXR",42,"One"));
+    CHECK(key!=headset_id("SteamVR/OpenXR",42,"Two") && key!=headset_id("Vendor",42,"One") &&
+        key!=headset_id("SteamVR/OpenXR",43,"One"));
+    CHECK(headset_id("Vendor",42,"").empty());
+    CHECK(headset_filename(L"0123456789ABCDEF")==L"Preferences-XR-0123456789ABCDEF.ini");
+    CHECK(headset_filename(L"..\\3456789ABCDEF").empty() && headset_filename(L"0123456789abcdef").empty());
     const std::array<int64_t,3> choices{VK_FORMAT_D32_SFLOAT,VK_FORMAT_R8G8B8A8_UNORM,VK_FORMAT_B8G8R8A8_SRGB};
     CHECK(color_format(choices)==VK_FORMAT_B8G8R8A8_SRGB);
     CHECK(color_format(std::span(choices).first(2))==VK_FORMAT_R8G8B8A8_UNORM);
