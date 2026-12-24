@@ -1,12 +1,48 @@
 # DetroitVRMod
 
-Windows x64, Steam edition of Detroit: Become Human, Vulkan and PC OpenXR.
-This is a source backup. It contains the renderer, UI, launchers, default
-profile and standalone tests, **not** the game, its assets, captures, personal
-profiles or prebuilt binaries. No old build, Steam folder layout or previous
-developer workspace is required to compile it.
+Play the Steam edition of **Detroit: Become Human** in head-tracked stereo on
+Windows x64. One Vulkan and OpenXR build lets you choose **Native**, **Synced
+Sequential** or **AFR** at launch.
+
+[Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
+[In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset)
+
+[![Connor among flowering trees and white bridges in the Zen Garden, seen through both eyes](docs/screenshots/zen-garden.jpg)](docs/screenshots/zen-garden.jpg)
+
+*The Zen Garden, captured in the OpenXR Simulator. The two views are the left
+and right eyes. Select any screenshot to open it at full resolution.*
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/the-hostage-native.jpg"><img src="docs/screenshots/the-hostage-native.jpg" alt="Both eyes looking past Connor as the simulated headset turns in the elevator"></a>
+      <br><strong>The Hostage</strong> &middot; A head turn in Native stereo
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/the-painter.jpg"><img src="docs/screenshots/the-painter.jpg" alt="Markus in a sunlit foyer with the objective prompt visible in both eyes"></a>
+      <br><strong>The Painter</strong> &middot; Objective prompt in both eyes
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/fugitives-imgui.png"><img src="docs/screenshots/fugitives-imgui.png" alt="An earlier ImGui Quick Settings panel above the subtitles in both views of the bus scene"></a>
+      <br><strong>Fugitives</strong> &middot; ImGui and subtitles in an earlier build
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/fugitives-desktop.jpg"><img src="docs/screenshots/fugitives-desktop.jpg" alt="Street lights reflected in the rain at the bus terminal, with the scene time visible"></a>
+      <br><strong>Fugitives</strong> &middot; Desktop view during a WMR session
+    </td>
+  </tr>
+</table>
 
 ## Restore on a new PC
+
+This source backup includes the renderer, UI, launchers, default profile,
+tests and documentation screenshots. It does not include the game, asset
+files, GPU traces, personal profiles or prebuilt binaries. You don't need
+the original developer workspace to compile it.
 
 1. Install current Git for Windows (this repository uses SHA-256 Git objects),
    Visual Studio 2022 with **Desktop development with C++**, recent MSVC v143
@@ -80,10 +116,23 @@ runtime and model after startup. If the GPU query fails, make sure SteamVR
 is running and reports the headset ready, then retry the probe. Do not
 force an adapter, change WMR settings, or launch a second copy of Detroit.
 
-Insert or tap both sticks for settings; F7 for Rendering, then F10 for
-Headset (model, timing, per-eye targets and next-launch scale); F8 to change
-framing; Ctrl+Alt+R or hold both sticks to recenter. See
-[controls, profiles and performance](docs/DetroitVRStockProfiles.md).
+## In-headset controls
+
+Press **Insert** or tap **L3 + R3** together to open or close ImGui.
+The panel appears in the headset, not on the desktop mirror. The current
+**Quick settings** panel lets you raise subtitles and resize the HUD in
+**Full lens** mode without shrinking the scene.
+
+<p align="center">
+  <a href="docs/screenshots/quick-settings.png"><img width="640" src="docs/screenshots/quick-settings.png" alt="Current Quick Settings preview showing recenter, framing, subtitle lift, HUD size and 2D panel controls"></a>
+</p>
+
+- **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
+- **F8** cycles through Full lens, Fitted and Wide.
+- **F7** opens Rendering. Press **F10** there for the headset model, timing,
+  per-eye targets and next-launch scale.
+
+See [controls, profiles and performance](docs/DetroitVRStockProfiles.md).
 Settings are local: back up your `Preferences-*.ini` separately if desired.
 Do not edit `detroitvr.toml` in the package to change renderers.
 
