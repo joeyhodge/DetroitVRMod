@@ -586,7 +586,7 @@ void log_extensions(const char* scope, const std::vector<std::string>& extension
         return;
     }
     std::ostringstream stream;
-    stream << "OpenVR requested " << scope << " Vulkan extensions:";
+    stream << "DetroitVR requested " << scope << " Vulkan extensions:";
     for (const auto& extension : extensions) {
         stream << ' ' << extension;
     }
@@ -1067,7 +1067,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo* crea
     // the preflight extension list and preserves Detroit's boot ordering.
     const auto result = next_create_instance(&adjusted_create_info, allocator, instance);
     if (result == VK_SUCCESS) {
-        LayerState::instance().add_instance(InstanceState{*instance, next_gipa}, is_game_instance);
+        LayerState::instance().add_instance(InstanceState{*instance, next_gipa,
+            create_info->pApplicationInfo ? create_info->pApplicationInfo->apiVersion : 0u}, is_game_instance);
         if (config.enabled) {
             detroitvr::log::write(
                 detroitvr::log::Level::Info,
@@ -1131,6 +1132,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
         log_device_identity(next_gipa, game_instance, physical_device, config);
     }
     auto requested_device_extensions = !config.uses_openxr() ? config.openvr_device_extensions : std::vector<std::string>{};
+    detroitvr::gpu::Access access;
+    if(config.enabled && is_game_device && config.uses_openxr() && config.uses_stock_stereo() &&
+       GetEnvironmentVariableW(L"DETROITVR_GPU_COPY",nullptr,0)) {
+        if(auto instance=LayerState::instance().get_instance(game_instance))
+            access=detroitvr::gpu::probe(game_instance,instance->api_version,next_gipa,physical_device);
+        if(access.enabled) for(auto name:detroitvr::gpu::required) requested_device_extensions.emplace_back(name);
+        else detroitvr::log::write(detroitvr::log::Level::Info,"GPU copy: no game external-memory support; using host");
+    }
     if (config.enabled && is_game_device && !config.uses_openxr() && config.external_scene_copy) {
         append_scene_copy_extensions(next_gipa, physical_device, requested_device_extensions);
     }
@@ -1152,6 +1161,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     state.instance = game_instance;
     state.device = *device;
     state.physical_device = physical_device;
+    state.gpu_access=access;
     state.precise_coverage_enabled=detroitvr::PrivateReflectionCoverage::enabled(adjusted_create_info);
     if(config.uses_stock_stereo()) {
         bool multiview=false;
@@ -5073,6 +5083,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                         GameVulkanCopyContext game_context{};
                         game_context.physical_device = device_state->physical_device;
                         game_context.device = queue_state->device;
+                        game_context.gpu_access=device_state->gpu_access;
                         game_context.queue = queue;
                         game_context.queue_family = queue_state->family;
                         game_context.get_device_proc_addr = device_state->next_get_device_proc_addr;

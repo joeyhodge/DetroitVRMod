@@ -14,7 +14,9 @@ and press Enter, or enter Q to cancel. Do not run two copies.
 
 1. **Native** (experimental): both eyes rendered side by side in one engine
    frame. This uses one game update, but each eye gets half the horizontal
-   samples. Seeing both eye tiles on the desktop is expected.
+   samples. Seeing both eye tiles on the desktop is expected. Balanced
+   reconstructs each tile separately on the XR GPU, never across the seam.
+   This increases output width but not rendered scene detail.
 2. **Synced Sequential**: two passes on the same update. Try this when
    comparing small text and fine detail with Native.
 3. **AFR**: renders the eyes on consecutive updates. Motion between updates
@@ -36,6 +38,16 @@ To skip the picker, run `.\Start-SteamVR.cmd Synced` or pass `Native` or `AFR`.
 All three renderers share presets within each headset profile. Native's Desktop hold keeps a
 previous packed frame on the monitor during short gaps. It does not submit
 that frame as a new eye pair. Per-run logs include the runtime and mode.
+
+## GPU presentation
+
+The default is `-Transfer Auto -Resolve Balanced`. To compare the original
+host transfer and raw pixels, run `.\Launch.ps1 -Mode WMR -Stereo Native -Transfer Host -Resolve Off`
+from the package folder. The options are independent of the renderer and
+don't change stored preferences. Other resolve presets are `Spatial`
+(Native reconstruction only) and `Temporal` (same-eye color stability only).
+Color stabilization filters small variations in the final image, not
+individual materials. Use Off if text or motion looks softer than you want.
 
 ## Shortcuts
 

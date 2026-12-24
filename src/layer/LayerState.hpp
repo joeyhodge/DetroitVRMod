@@ -48,6 +48,7 @@ struct PrivateNativeEyeRequest;
 struct InstanceState {
     VkInstance instance{};
     PFN_vkGetInstanceProcAddr next_get_instance_proc_addr{};
+    uint32_t api_version{};
 };
 
 struct DeviceState {
@@ -55,6 +56,7 @@ struct DeviceState {
     VkDevice device{};
     VkPhysicalDevice physical_device{};
     VkPhysicalDeviceMemoryProperties memory_properties{};
+    gpu::Access gpu_access{};
     std::vector<VkQueueFamilyProperties> stock_sync_families;
     bool precise_coverage_enabled{};
     bool independent_blend_enabled{};

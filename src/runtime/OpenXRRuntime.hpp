@@ -2,6 +2,7 @@
 
 #include "runtime/StereoRuntime.hpp"
 #include "runtime/StockEyeContinuity.hpp"
+#include "runtime/StockEyeResolve.hpp"
 #include "runtime/StockFraming.hpp"
 #include "runtime/StockSettingsMenu.hpp"
 
@@ -32,6 +33,7 @@
 #include <vector>
 
 namespace detroitvr {
+namespace gpu { struct Lane; struct Handoff; }
 
 struct OpenXRStereoView {
     XrPosef pose{};
@@ -234,6 +236,9 @@ private:
         std::vector<XrSwapchainImageVulkan2KHR> images{};
     };
     struct StockReadback {
+        std::shared_ptr<gpu::Lane> lane;
+        std::array<std::shared_ptr<gpu::Lane>,2> spares;
+        bool gpu_copy{};
 #ifdef DETROITVR_PROFILE
         mutable profile::StockGpuTiming timing;
 #endif
@@ -294,7 +299,7 @@ private:
         XrSwapchain swapchain,
         const char* operation);
     void abort_session_after_swapchain_failure(const char* operation);
-    bool submit_openxr_commands_and_wait(const char* operation);
+    bool submit_openxr_commands_and_wait(const char* operation,const gpu::Handoff* handoff=nullptr);
     bool clear_swapchain_image(VkImage image);
     bool create_scene_upload(VkExtent2D extent, VkFormat format);
     bool upload_scene_to_swapchains(const std::array<uint32_t, 2>& acquired);
@@ -581,6 +586,7 @@ private:
     bool stock_left_staged(const ScheduledCameraFrame&) const noexcept;
     bool stock_world_active(const ScheduledCameraFrame&) const noexcept;
     bool defer_stock_deadline_locked();
+    bool renew_idle_stock_tick(std::chrono::steady_clock::time_point now) noexcept;
     void observe_display_clock(const XrFrameState&) noexcept;
     XrTime stock_tracking_time(std::chrono::steady_clock::time_point) const noexcept;
     bool reserve_stock_render_locked(ScheduledCameraFrame&) noexcept;
@@ -770,6 +776,11 @@ private:
     } m_stock_spectator;
     static constexpr size_t stock_copy_slots=8;
     std::array<StockReadback,stock_copy_slots> m_stock_readbacks{};
+    gpu::Access m_xr_access{};
+    gpu::Resolve m_resolve{};
+    bool m_compute_available{};
+    bool m_gpu_unavailable{};
+    void select_stock_transfer(const GameVulkanCopyContext&,StockReadback&);
     std::array<std::atomic<int>,stock_copy_slots> m_stock_present_status{};
     std::array<VkSemaphore,4*stock_copy_slots> m_retired_stock_signals{};
     size_t m_retired_stock_signal_count{};
@@ -785,9 +796,10 @@ private:
         unsigned attempts{};
         bool disabled{};
         bool available(Clock::time_point now,Clock::time_point queued,uint64_t serial,
-            Clock::duration slack,Clock::duration assist_start=std::chrono::milliseconds(5)) const noexcept {
+            Clock::duration slack,Clock::duration assist_start=std::chrono::milliseconds(5),bool gpu_tail=false) const noexcept {
             using namespace std::chrono;
-            if(disabled || now<retry || now<queued || slack>45ms) return false;
+            if(disabled || now<retry || now<queued || (!gpu_tail && slack>45ms)) return false;
+            if(gpu_tail && serial==last_serial && attempts>=2) return false;
             // Imminent deadline: keep the original fast wake on drivers
             // with no slow waits. Otherwise cover only the measured copy
             // tail, not every poll during a long GPU frame.
@@ -863,6 +875,9 @@ private:
         uint64_t delivery_guard{},delivery_max_end_us{};
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
+        uint64_t gpu_sources{},host_sources{},probe_bytes{};
+        uint64_t resolved{},blended{},wide_tiles{};
+        uint64_t idle_renewals{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};
         uint64_t delivery_no_render{},delivery_bad_clock{},delivery_pose_old{},delivery_pose_ahead{},delivery_wall_expired{};
@@ -917,6 +932,8 @@ private:
         // These stamps belong to the allocation, not just an image index.
         // A resize or a different XR reservation must invalidate either eye.
         struct StagedEye {
+            std::shared_ptr<gpu::Lane> lane;
+            gpu::Shot shot{};
             uint64_t schedule{}, pair{};
             VkRect2D scene{};
             StockEyeContinuity::Grid sample{};
