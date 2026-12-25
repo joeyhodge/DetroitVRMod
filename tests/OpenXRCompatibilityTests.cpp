@@ -1,4 +1,5 @@
 #include "runtime/OpenXRVulkan.hpp"
+#include "runtime/SimulatorSync.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
 
 #include <array>
@@ -64,6 +65,35 @@ static_assert(!display_runtime(Route::Headset,true,false,"SteamVR/OpenXR",false,
 
 #define CHECK(condition) do { if(!(condition)) { std::cerr << "Failed at line " << __LINE__ << '\n'; return 1; } } while(false)
 int main() {
+    SimulatorSync sync;
+    using Sync=SimulatorSync::Route;
+    constexpr auto sim="OpenXR Simulator Runtime";
+    unsigned lists=0,queries=0;
+    bool advertised=false,feature=false;
+    const auto enumerate=[&](uint32_t* n,VkExtensionProperties* p) {
+        ++lists;
+        *n=1;
+        if(p) *p=advertised ? VkExtensionProperties{VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,1} :
+                              VkExtensionProperties{"VK_OTHER",1};
+        return VK_SUCCESS;
+    };
+    const auto query=[&](VkPhysicalDeviceFeatures2* p) {
+        ++queries;
+        if(p->pNext==&sync.timeline && feature) sync.timeline.timelineSemaphore=VK_TRUE;
+    };
+    for(auto runtime:{"SteamVR/OpenXR","Windows Mixed Reality Runtime","Oculus","Simulator"})
+        CHECK(sync.probe(runtime,false,VK_API_VERSION_1_1,enumerate,query)==Sync::Unchanged);
+    CHECK(sync.probe(sim,true,VK_API_VERSION_1_2,enumerate,query)==Sync::Cpu);
+    CHECK(sync.probe(sim,false,VK_API_VERSION_1_0,enumerate,query)==Sync::Cpu);
+    CHECK(!lists && !queries);
+    CHECK(sync.probe(sim,false,VK_API_VERSION_1_1,enumerate,query)==Sync::Cpu && !queries && lists==2);
+    advertised=true;
+    CHECK(sync.probe(sim,false,VK_API_VERSION_1_1,enumerate,query)==Sync::Cpu && queries==1);
+    feature=true;
+    CHECK(sync.probe(sim,false,VK_API_VERSION_1_1,enumerate,query)==Sync::Extension && lists==6);
+    CHECK(sync.probe(sim,false,VK_API_VERSION_1_2,enumerate,query)==Sync::Core && lists==6);
+    feature=false;
+    CHECK(sync.probe(sim,false,VK_API_VERSION_1_3,enumerate,query)==Sync::Cpu && !sync.timeline.timelineSemaphore);
     auto key=headset_id("SteamVR/OpenXR",42,"One");
     CHECK(key.size()==16 && key==headset_id("SteamVR/OpenXR",42,"One"));
     CHECK(key!=headset_id("SteamVR/OpenXR",42,"Two") && key!=headset_id("Vendor",42,"One") &&

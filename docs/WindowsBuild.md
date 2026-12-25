@@ -78,10 +78,23 @@ Vulkan GPU, add `-LE hardware` to CTest. To list excluded tests, use
 1. Run `DetroitVRStockGpuTransfer` on a GPU. A skip is not a pass. Compare
    Auto and Host using the same scene. Check `gpuSources`, `directResolves`,
    `probeBytes`, fresh pairs and delivery gaps, not just desktop FPS.
-2. Run the [simulator matrix](../README.md#diagnostics-and-testing). The
-   synthetic test verifies transport and presentation, not game input or
-   camera tracking. Check pause/resume, camera cuts, subtitles and both-eye
-   prompts in a no-save replay before relying on a new game build.
+2. Run the [simulator matrix](../README.md#diagnostics-and-testing).
+   For a validation run with the portable OpenXR Simulator 1.7.1 and the
+   Vulkan SDK validation layer, set `DETROITVR_SIMULATOR_MANIFEST` to the
+   full `openxr_simulator.json` path and use:
+
+   ```powershell
+   cmake --build build --config Release --target DetroitVROpenXRTransportSmoke
+   .\tools\Test-Simulator.ps1 -Build build -SdkBin "$env:VULKAN_SDK\Bin"
+   ```
+
+   This runs all six synthetic mode/binding combinations with synchronization
+   validation and saves per-case output in `build\xr-check-...`. Add `-CpuSync`
+   to exercise the simulator's slower compatibility path instead of its shared
+   timeline fence. These switches are local to the test processes. This tests
+   transport and presentation, not game input or camera tracking. Check
+   pause/resume, camera cuts, subtitles and both-eye prompts in a no-save replay
+   before relying on a new game build.
 3. Run the actual headset at stock settings first. Confirm that tracking,
    scale and eye alignment are comfortable before trying optional effects.
    Record the renderer, runtime, `Build.json` revision and relevant interval

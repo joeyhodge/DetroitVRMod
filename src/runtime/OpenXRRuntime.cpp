@@ -1,5 +1,6 @@
 #include "runtime/OpenXRRuntime.hpp"
 #include "runtime/OpenXRVulkanAdapter.hpp"
+#include "runtime/SimulatorSync.hpp"
 #include "runtime/StockGpuBridge.hpp"
 #include "runtime/StockGpuRegions.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
@@ -514,14 +515,40 @@ bool OpenXRRuntime::create_vulkan_device() {
     m_xr_access={};
     if(GetEnvironmentVariableW(L"DETROITVR_GPU_COPY",nullptr,0))
         m_xr_access=gpu::probe(m_vk_instance,adapter.api_version,m_vk_get_instance_proc_addr,m_vk_physical_device);
+    xr_vk::SimulatorSync sync;
+    using Sync=xr_vk::SimulatorSync::Route;
+    wchar_t cpu[2]{};
+    const auto sync_route=sync.probe(m_headset.runtime.data(),
+        GetEnvironmentVariableW(L"SIMXR_VK_NO_TIMELINE",cpu,2)==1 && cpu[0]==L'1',
+        std::min(adapter.api_version,props.apiVersion),
+        [&](uint32_t* count,VkExtensionProperties* data) {
+            const auto list=vk_instance_proc<PFN_vkEnumerateDeviceExtensionProperties>(
+                m_vk_get_instance_proc_addr,m_vk_instance,"vkEnumerateDeviceExtensionProperties");
+            return list ? list(m_vk_physical_device,nullptr,count,data) : VK_ERROR_EXTENSION_NOT_PRESENT;
+        },[&](VkPhysicalDeviceFeatures2* f) {
+            const auto query=vk_instance_proc<PFN_vkGetPhysicalDeviceFeatures2>(
+                m_vk_get_instance_proc_addr,m_vk_instance,"vkGetPhysicalDeviceFeatures2");
+            if(query) query(m_vk_physical_device,f);
+        });
+    if(sync_route==Sync::Cpu) {
+        // Process-local simulator opt-out, read by the runtime at xrCreateSession.
+        if(!SetEnvironmentVariableW(L"SIMXR_VK_NO_TIMELINE",L"1")) return false;
+        log::write(log::Level::Info,"Simulator fence: CPU fallback");
+    } else if(sync_route!=Sync::Unchanged) {
+        device_create_info.pNext=&sync.timeline;
+        log::write(log::Level::Info,"Simulator fence: timeline feature requested");
+    }
     std::vector<const char*> optional;
     const auto add_bridge=[&] {
-        if(!m_xr_access.enabled) return;
+        if(!m_xr_access.enabled && sync_route!=Sync::Extension) return;
         for(uint32_t i=0;i<device_create_info.enabledExtensionCount;++i)
             optional.push_back(device_create_info.ppEnabledExtensionNames[i]);
-        for(auto name:gpu::required)
+        const auto add=[&](const char* name) {
             if(std::none_of(optional.begin(),optional.end(),[&](auto e){return !std::strcmp(e,name);}))
                 optional.push_back(name);
+        };
+        if(m_xr_access.enabled) for(auto name:gpu::required) add(name);
+        if(sync_route==Sync::Extension) add(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
         device_create_info.ppEnabledExtensionNames=optional.data();
         device_create_info.enabledExtensionCount=uint32_t(optional.size());
     };
