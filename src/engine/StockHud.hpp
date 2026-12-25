@@ -115,10 +115,7 @@ inline std::optional<StockHudDraw> stock_hud_draw(const StockHudLens& lens, Stoc
     // Do not widen arbitrary masks or reinterpret any other HUD program.
     if(clipped && (!strip || v.x!=0 || v.y!=0 || clip.offset.x!=0 || clip.extent.width!=w ||
         clip.offset.y<0 || !clip.extent.height || float(clip.offset.y)+clip.extent.height>h*.25f)) return {};
-    const float half_width=strip ? .92f : .68f*lens.tuning.scale_percent()*.01f;
-    const float half_height=half_width*9.f/16.f;
-    const float lift=strip ? .82f*half_height-.215f+.035f*lens.tuning.subtitle_lift :
-        .035f+.03f*lens.tuning.hint_lift;
+    const auto [half_width,half_height,lift]=stock_hud_bounds(lens.tuning,strip);
     const float sx=2*half_width*lens.fit/lens.span_x, sy=2*half_height*lens.fit/lens.span_y;
     const float x=lens.center_x-.5f*sx, top=lens.center_y-lift*lens.fit/lens.span_y-.5f*sy;
     if(!(x>=0 && x+sx<=1 && top>=0 && top+sy<=1)) return {};

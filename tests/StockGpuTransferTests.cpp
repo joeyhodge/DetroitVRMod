@@ -10,14 +10,15 @@ using namespace detroitvr;
 #define CHECK(x) do { if(!(x)) { std::fprintf(stderr,"line %d failed: %s\n",__LINE__,#x); return 1; } } while(false)
 #define VK(x) CHECK((x)==VK_SUCCESS)
 
-static bool regions(VkExtent2D size, bool packed) {
+static bool regions(VkExtent2D size, bool packed,int top=0,int bottom=0,bool veto=false) {
     gpu::Regions plan;
-    if(!plan.make(size,packed)) return !plan.count && packed && size.width*9<size.height*16;
+    if(!plan.make(size,packed)) return false;
     const auto w=size.width,h=size.height;
     std::vector<std::byte> full(4*w*h), sparse(full.size(),std::byte{254});
     unsigned dx=w*9>h*16 ? (w-(h*16+4)/9)/2 : 0;
     unsigned dy=w*9<h*16 ? (h-(w*9+8)/16)/2 : 0;
-    for(unsigned y=dy;y<h-dy;++y) for(unsigned x=dx;x<w-dx;++x)
+    if(veto) full[0]=std::byte{255};
+    for(unsigned y=dy+top;y<h-dy-bottom;++y) for(unsigned x=dx;x<w-dx;++x)
         full[4*(y*w+x)]=std::byte(8+(x+y)%240);
     uint64_t bytes=0;
     for(unsigned n=0;n<plan.count;++n) {
@@ -32,6 +33,19 @@ static bool regions(VkExtent2D size, bool packed) {
         }
     }
     if(bytes!=plan.bytes || bytes>=full.size()) return false;
+    if(packed && dy) {
+        // One full grid, five possible cropped rows per sample and both
+        // borders. The fixed sample count can exceed half a 405-line image.
+        const auto maxRows=6*StockEyeContinuity::side+2*(dy+3);
+        if(bytes>4ull*w*maxRows || (h>=1080 && bytes>=full.size()/2)) return false;
+    }
+    for(unsigned i=0;i<plan.count;++i) for(unsigned j=i+1;j<plan.count;++j) {
+        const auto& a=plan.copies[i];const auto& b=plan.copies[j];
+        if(a.imageOffset.x+a.imageExtent.width>unsigned(b.imageOffset.x) &&
+           b.imageOffset.x+b.imageExtent.width>unsigned(a.imageOffset.x) &&
+           a.imageOffset.y+a.imageExtent.height>unsigned(b.imageOffset.y) &&
+           b.imageOffset.y+b.imageExtent.height>unsigned(a.imageOffset.y)) return false;
+    }
     auto a=stock_eye_rect(size,full),b=stock_eye_rect(size,sparse);
     if(std::memcmp(&a,&b,sizeof(a))) return false;
     for(int eye=0;eye<(packed?2:1);++eye) {
@@ -146,10 +160,24 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(!history.begin(next,shape));
     history.begin(stamp,shape);history.delivered(stamp.schedule,stamp.first,true);
     CHECK(!history.begin(next,full));
+    gpu::ResolveBudget adaptive{true};
+    for(int i=0;i<8;++i) {adaptive.sample(4,900);adaptive.sample(.4,900);}
+    CHECK(!adaptive.paused);
+    for(int i=0;i<8;++i) adaptive.sample(2.1,900);
+    CHECK(adaptive.paused);
+    for(int i=0;i<179;++i) adaptive.sample(.5,900);
+    CHECK(adaptive.paused);
+    adaptive.sample(.5,900);
+    CHECK(!adaptive.paused);
     gpu::Resolve resolve;
+    CHECK(resolve.warm(xr.d,vkGetDeviceProcAddr));
+    const auto pipeline=resolve.pipeline;
+    CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,bytes*2));
+    resolve.release_images();
+    CHECK(!resolve.bytes && resolve.pipeline==pipeline && !resolve.history.accepted);
     CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,bytes));
     // Host buffer is also a transfer source for this test only.
-    for(unsigned pass=0;pass<5;++pass) {
+    for(unsigned pass=0;pass<6;++pass) {
         std::vector<uint32_t> pattern(w*h,0xff00ff00);
         const uint32_t step=pass==0?0:pass==1?5:pass==2?10:pass==3?90:95;
         for(unsigned y=0;y<h;++y) for(unsigned x=4;x<132;++x)
@@ -158,13 +186,14 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         VK(vkBeginCommandBuffer(xr.cb,&begin));
         vkCmdUpdateBuffer(xr.cb,host,0,bytes,pattern.data());
         VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&bar,0,nullptr,0,nullptr);
+        bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
         if(pass==2) ++stamp.cut;
         auto job=shape;
-        job.reuse=resolve.history.begin(stamp,shape);
+        if(pass==5) job.vignette=3;
+        job.reuse=resolve.history.begin(stamp,job);
         CHECK(bool(job.reuse)==(pass==1 || pass==3));
-        resolve.record(xr.cb,{host,{}},{},true,job);
+        resolve.record(xr.cb,{host,{}},{},true,job,pass==3 || pass==5);
         VkBufferCopy out{0,0,2*bytes};
         vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&out);
         bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -177,7 +206,11 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         for(unsigned eye=0;eye<2;++eye) for(unsigned k=0;k<shape.dst_width*h;++k) {
             const auto now=pattern[eye?68:4];
             const auto actual=pixels[eye*w*h+k];
-            CHECK(pass==1 ? actual<now && actual>=now-3 : actual==now);
+            if(pass==5) {
+                CHECK((actual>>24)==255 && actual<=now);
+                if(k==0) CHECK(actual<now);
+                if(k==shape.dst_width*h/2) CHECK(actual==now);
+            } else CHECK(pass==1 ? actual<now && actual>=now-3 : actual==now);
         }
         resolve.history.delivered(stamp.schedule,stamp.first,pass!=3);
         ++stamp.first;++stamp.last;++stamp.schedule;stamp.display+=16'000'000;
@@ -205,6 +238,9 @@ int main() {
     }
     for(auto size:{VkExtent2D{1904,1008},VkExtent2D{1904,1041},VkExtent2D{1920,1080},VkExtent2D{1700,1080}})
         for(bool packed:{false,true}) CHECK(regions(size,packed));
+    for(int a=-2;a<=2;++a) for(int b=-2;b<=2;++b)
+        CHECK(regions({640,405},true,a,b));
+    CHECK(regions({1700,1080},true,0,0,true));
     Driver game,xr;
     if(int ret=game.init()) return ret;
     if(int ret=xr.init()) return ret;
@@ -216,15 +252,16 @@ int main() {
     CHECK(!game.id.matches(bad));
     constexpr uint32_t bytes=1024*1024;
     std::array<std::shared_ptr<gpu::Lane>,2> lanes{};
+    const bool storage=game.id.storage && xr.id.storage;
     for(auto& lane:lanes) {
         lane=std::make_shared<gpu::Lane>();
         lane->game={game.d,game.family,vkGetDeviceProcAddr};
         lane->xr={xr.d,xr.family,vkGetDeviceProcAddr};
-        CHECK(lane->build(bytes,game.props,xr.props));
+        CHECK(lane->build(bytes,game.props,xr.props,storage));
     }
     VkBuffer buffer{};
     VkBufferCreateInfo create{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    create.size=bytes*2;create.usage=gpu::usage;
+    create.size=bytes*2;create.usage=gpu::usage|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     VK(vkCreateBuffer(xr.d,&create,nullptr,&buffer));
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(xr.d,buffer,&req);
@@ -248,6 +285,8 @@ int main() {
     const auto shape=gpu::Shape::make(size,{{},size},false,size.width,false);
     CHECK(shape.stride*4==bytes && shape.dst_width==size.width);
     for(unsigned pass=0;pass<48;++pass) {
+        const bool direct=storage && pass%4==3;
+        const auto read=direct ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT;
         gpu::Handoff handoff;
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         VK(vkBeginCommandBuffer(game.cb,&begin));
@@ -264,12 +303,12 @@ int main() {
             lane.phase=gpu::Lane::Phase::Offered;
             CHECK(handoff.add(lanes[n]));
             CHECK(!handoff.add(lanes[n]));
-            gpu::Lane::transfer(lane.xr,vkCmdPipelineBarrier,xr.cb,true,VK_ACCESS_TRANSFER_READ_BIT);
+            gpu::Lane::transfer(lane.xr,vkCmdPipelineBarrier,xr.cb,true,read);
         }
         // Alternate the raw transfer and the two independent inputs through
         // the production resolve. Both must retain all four bytes per pixel.
         if(pass%2) {
-            resolve.record(xr.cb,{lanes[0]->xr.buffer,lanes[1]->xr.buffer},{},false,shape);
+            resolve.record(xr.cb,{lanes[0]->xr.buffer,lanes[1]->xr.buffer},{},false,shape,direct);
             VkBufferCopy pair{0,0,2*bytes};
             vkCmdCopyBuffer(xr.cb,resolve.result,buffer,1,&pair);
         } else for(unsigned n=0;n<2;++n) {
@@ -277,7 +316,7 @@ int main() {
             vkCmdCopyBuffer(xr.cb,lanes[n]->xr.buffer,buffer,1,&region);
         }
         for(auto& lane:lanes)
-            gpu::Lane::transfer(lane->xr,vkCmdPipelineBarrier,xr.cb,false,VK_ACCESS_TRANSFER_READ_BIT);
+            gpu::Lane::transfer(lane->xr,vkCmdPipelineBarrier,xr.cb,false,read);
         VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&bar,0,nullptr,0,nullptr);
@@ -302,5 +341,6 @@ int main() {
     vkDestroyBuffer(xr.d,buffer,nullptr);
     vkFreeMemory(xr.d,memory,nullptr);
     vkDestroyFence(xr.d,fence,nullptr);
+    std::puts(storage ? "12 direct storage pairs verified" : "Transfer-only driver");
     std::puts("Two Vulkan devices: 24 raw + 24 resolved stereo pairs matched byte-for-byte");
 }

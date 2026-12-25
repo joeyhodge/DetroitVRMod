@@ -25,7 +25,9 @@ bool NativeCameraCullingPlan::prepare(const NativeCameraCullingInput& input, con
     if (stereo::decode_quantic_renderer_sources(input.renderer_sources,input.source.cpu_frame,camera)!=stereo::QuanticPacketResult::Matched)
         return false;
     if(input.stock_render_view) {
-        if(input.stock_render_view->pair_origin)
+        if(input.stock_render_view->comfort_origin)
+            camera.current.view=*input.stock_render_view->comfort_origin;
+        else if(input.stock_render_view->pair_origin)
             camera.current.view=*input.stock_render_view->pair_origin;
         // Detroit advances its desktop sample pattern on every engine tick.
         // A tracked AFR pair spans two ticks. Use the same stable pixel center

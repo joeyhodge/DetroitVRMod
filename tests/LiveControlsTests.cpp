@@ -138,7 +138,22 @@ void rendering_controls() {
     for(int i=0;i<10;++i) u=press(C::Left);
     require(u.requested.eye_scale==60 && !u.save_requested,"scale floor");
     require(press(C::Select).requested.eye_scale==100,"reset XR targets");
-    require(press(C::NextPage).page==C::Page::Quick,"headset page wraps to quick");
+    require(press(C::NextPage).page==C::Page::Comfort,"comfort page");
+    for(int i=0;i<5;++i) {
+        press(C::Down);
+        require(press(C::Right).save_requested,"comfort setting persists");
+    }
+    auto advanced=c.preferences();
+    require(advanced.current.camera.damping==1 && advanced.current.hud.inset==1,"live comfort tuning");
+    advanced.saved[0]=advanced.current;
+    advanced.current={};
+    encoded=preferences::encode(advanced);
+    require(encoded.starts_with("DetroitVR-4 ") && preferences::decode(encoded)==advanced,"v4 saved slot");
+    encoded.replace(encoded.find(" 1 1 1 1 1\n"),10," 3 1 1 1 1");
+    require(!preferences::decode(encoded),"invalid up axis");
+    press(C::Down);
+    require(press(C::Select).camera==StockCameraTuning{},"comfort reset");
+    require(press(C::NextPage).page==C::Page::Quick,"comfort page wraps to quick");
     c.configure({},true);
     c.restore(profile);
     c.enable_render_page(false,true);

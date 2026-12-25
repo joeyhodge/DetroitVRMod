@@ -19,19 +19,22 @@ public:
         Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
         NextPage = 1U << 17, RenderingMenu = 1U << 18
     };
-    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Count };
+    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
         ReadingPage, Hints, Relief, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
         ProfilesPage, Slot, Save, Load, Tap, Hold, Duration, KeysReset, ProfilesClose,
         RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose,
-        HeadsetPage, EyeScale, HeadsetStats, HeadsetClose };
+        HeadsetPage, EyeScale, HeadsetStats, HeadsetClose,
+        ComfortPage, Horizon, Damping, Vignette, Inset, SubtitleFit, ComfortReset, ComfortClose };
     static constexpr Row first_row(Page p) noexcept {
+        if(p==Page::Comfort) return Row::ComfortPage;
         if(p==Page::Headset) return Row::HeadsetPage;
         return p==Page::Quick ? Row::Center : p==Page::Reading ? Row::ReadingPage :
                p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
     }
     static constexpr Row last_row(Page p) noexcept {
+        if(p==Page::Comfort) return Row::ComfortClose;
         if(p==Page::Headset) return Row::HeadsetClose;
         return p==Page::Quick ? Row::Close : p==Page::Reading ? Row::ReadingClose :
                p==Page::Camera ? Row::CameraClose : p==Page::Rendering ? Row::RenderClose : Row::ProfilesClose;
@@ -223,6 +226,17 @@ public:
                     case Row::PairStats: m_performance=!m_performance; break;
                     case Row::RenderReset: if(activate) m_preferences.rendering={}; break;
                     case Row::ResetHud: if(activate) {m_hud={};m_boost=0;} break;
+                    case Row::Horizon: change(camera.horizon,0,2); break;
+                    case Row::Damping: change(camera.damping,0,3); break;
+                    case Row::Vignette: change(camera.vignette,0,3); break;
+                    case Row::Inset: change(m_hud.inset,0,3); break;
+                    case Row::SubtitleFit: change(m_hud.subtitle_fit,0,3); break;
+                    case Row::ComfortReset:
+                        if(activate) {
+                            camera.horizon=camera.damping=camera.vignette=0;
+                            m_hud.inset=m_hud.subtitle_fit=0;
+                        }
+                        break;
                     case Row::World: change(camera.world,-4,5); break;
                     case Row::Travel: change(camera.travel,-5,2); break;
                     case Row::Vertical: change(camera.height,-10,10); break;
@@ -247,6 +261,7 @@ public:
                     case Row::Hold: keys.hold=StickAction(cycle(int(keys.hold),int(StickAction::Count))); break;
                     case Row::Duration: keys.tenths=uint8_t(activate ? 8 : std::clamp(keys.tenths+step,5,15)); break;
                     case Row::KeysReset: if(activate) keys={}; break;
+                    case Row::ComfortClose:
                     case Row::HeadsetClose:
                     case Row::RenderClose:
                     case Row::ProfilesClose:

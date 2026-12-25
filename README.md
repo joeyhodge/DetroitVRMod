@@ -5,7 +5,8 @@ Windows x64. One Vulkan and OpenXR build lets you choose **Native**, **Synced
 Sequential** or **AFR** at launch.
 
 [Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
-[In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset)
+[In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset) &middot;
+[Private CI and packages](docs/WindowsBuild.md)
 
 [![Connor among flowering trees and white bridges in the Zen Garden, seen through both eyes](docs/screenshots/zen-garden.jpg)](docs/screenshots/zen-garden.jpg)
 
@@ -53,7 +54,7 @@ the original developer workspace to compile it.
    In PowerShell, in a short, writable local folder:
 
    ```powershell
-   git clone --branch main https://github.com/joeyhodge/DetroitVRMod.git
+   git clone https://github.com/joeyhodge/DetroitVRMod.git
    cd DetroitVRMod
    .\Build.cmd
    ```
@@ -61,7 +62,7 @@ the original developer workspace to compile it.
    The first configure needs internet for pinned source dependencies. For a
    custom SDK path use `.\Build.cmd "D:\VulkanSDK\1.4.350.0\Bin"` instead.
    This builds **one** Release package in `build\bin`, including the Khronos
-   loader and headset probe. Keep that directory together. Do not launch the source templates
+   loader, graphical launcher and headset probe. Keep that directory together. Do not launch the source templates
    inside `launcher`. No separate OpenXR SDK install is needed.
 3. Install Detroit through Steam (App ID 1222140). Run it flat once to compile
    the game's shaders, then close it. Keep Steam open as your normal user.
@@ -69,7 +70,7 @@ the original developer workspace to compile it.
    overrides in Steam's launch options if you set any.
 4. From the project root run `.\build\bin\Start-OpenXR.cmd --check` to check
    game identity, package files and active runtime manifest **without starting
-   Detroit or a headset session**. Then run `.\build\bin\Start-OpenXR.cmd`.
+   Detroit or a headset session**. Then open `.\build\bin\DetroitVRLauncher.exe`.
    Windows PowerShell 5.1 must be allowed to run local scripts. No administrator
    rights, system-wide mod install or game directory changes are required.
 
@@ -84,9 +85,20 @@ verified engine profile and testing.
 
 ## Launch modes
 
-Start the headset and PC VR software first. Double-click a launcher in
-`build\bin`. All choices use the same DLL and base configuration. Quit
-Detroit before changing modes.
+Start the headset and PC VR software. Open **DetroitVRLauncher.exe** in
+`build\bin`. Choose the runtime, then **Synced**, **Native** or **AFR**.
+Start with Synced, Auto transfer, Balanced resolve and 100% scale. Select
+**Detect headset** on OpenXR or SteamVR to edit that headset's settings,
+then **Launch VR**. Quit Detroit before switching renderers.
+
+[![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
+
+The launcher remembers the runtime, renderer, transfer and resolve in
+`Desktop.ini` beside the executable. **Profiles** can export and import
+headset settings, including the three preset slots. **Diagnostics** reads
+the latest local session log. No launcher service or account is required.
+The command-line shortcuts still work independently of `Desktop.ini` and
+use the same DLL, profile files and game checks.
 
 | Launcher | What it does |
 | --- | --- |
@@ -130,7 +142,8 @@ The panel appears in the headset, not on the desktop mirror. The current
 - **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
 - **F8** cycles through Full lens, Fitted and Wide.
 - **F7** opens Rendering. Press **F10** there for the headset model, timing,
-  per-eye targets and next-launch scale.
+  per-eye targets and next-launch scale. Press **F10** again for comfort
+  controls and separate HUD and subtitle insets.
 
 See [controls, profiles and performance](docs/DetroitVRStockProfiles.md).
 Settings are local: back up your `Preferences-*.ini` separately if desired.
@@ -147,7 +160,9 @@ accepts two independent, process-local switches, for example:
 ```
 
 - `-Transfer Auto` tries Windows shared GPU buffers on matching Vulkan 1.1+
-  devices and drivers. This is a device-local copy, not zero-copy. The game
+  devices and drivers. Where both support storage reads, the resolve shader
+  reads the shared buffers directly, skipping a staging copy. Otherwise
+  the XR device copies them first. This is not end-to-end zero-copy. The game
   keeps the desktop image; crop borders and sample rows still go to the CPU.
   Panels, incompatible adapters and unavailable lanes use the host path.
   `-Transfer Host` disables the shared-memory and semaphore extensions.
@@ -158,7 +173,9 @@ accepts two independent, process-local switches, for example:
   or 0.5 degrees per pair, missed deadlines and continuity changes. This is
   not engine motion-vector TAA, a reflection fix, or a replacement for
   separate engine simulation histories. The original current-color
-  comparison and in-game graphics settings are unchanged.
+  comparison and in-game graphics settings are unchanged. Optional
+  `Adaptive` starts like Balanced and pauses temporal filtering during
+  sustained high XR upload times without resizing the scene.
 - Native reconstructs up to twice the tile width, bounded by the smaller
   eye swapchain. There are still two half-width geometry renders; use Synced
   if preserving the original horizontal detail matters more than cadence.
@@ -168,6 +185,7 @@ accepts two independent, process-local switches, for example:
   images, not eyes: one packed Native image or two ordinary images per pair.
   `probeBytes` counts diagnostic GPU readback payload, not total bandwidth.
   `resolvePairs`, `expandedTiles` and `temporalPairs` count processed pairs.
+  `directResolves` counts resolves that read shared buffers directly.
   Only `newAfrPairs` counts fresh accepted pairs for all three modes.
 
 ## Which headset?

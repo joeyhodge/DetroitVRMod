@@ -67,12 +67,18 @@ void draw_panel(const Model& model) {
     const bool synced=stock_synced_sequential.load(std::memory_order_acquire);
     const bool native=single_display(stock_display_launch.load(std::memory_order_acquire));
     const char* title=model.page==Page::Quick ? "Quick settings" :
+        model.page==Page::Comfort ? "Motion / inset" :
         model.page==Page::Headset ? "Headset / OpenXR" :
         model.page==Page::Reading ? "Full lens / reading" :
         model.page==Page::Camera ? "Camera / comfort" :
         model.page==Page::Rendering ? (native ? "Rendering / Native" : synced ? "Rendering / Sync seq" : "Rendering   /   AFR") : "Profiles / controller";
     list->AddText({width-32-ImGui::CalcTextSize(title).x,23}, white, title);
     list->AddRectFilled({24,68}, {width-24,70}, IM_COL32(51,77,94,255));
+    if(model.hud_controls) {
+        const auto step=float(width-48)/int(Page::Count);
+        const auto x=24.f+step*int(model.page);
+        list->AddRectFilled({x,66},{x+step-3,71},cyan);
+    }
 
     int index{};
     const auto row = [&](Row id, const char* label, const char* value) {
@@ -85,7 +91,18 @@ void draw_panel(const Model& model) {
         ImGui::PopStyleColor();
         list->AddText({width-44-ImGui::CalcTextSize(value).x,y+(pitch-32)*.5f}, selected ? base : cyan, value);
     };
-    if(model.page==Page::Headset) {
+    if(model.page==Page::Comfort) {
+        const auto level=[](int i) {return i==3 ? "< High >" : i==2 ? "< Mid >" : i==1 ? "< Low >" : "< Off >";};
+        row(Row::ComfortPage,"  Settings page","< Comfort >");
+        row(Row::Horizon,"  Horizon assist",model.camera.horizon==2 ? "< Z up >" :
+            model.camera.horizon==1 ? "< Y up >" : "< Off >");
+        row(Row::Damping,"  Game camera damping",level(model.camera.damping));
+        row(Row::Vignette,"  Lens vignette",level(model.camera.vignette));
+        row(Row::Inset,"  Full lens: HUD inset",level(model.hud.inset));
+        row(Row::SubtitleFit,"  Subtitle inset",level(model.hud.subtitle_fit));
+        row(Row::ComfortReset,"  Reset comfort","Enter / A");
+        row(Row::ComfortClose,"  Close settings","Back / B");
+    } else if(model.page==Page::Headset) {
         const auto& h=model.headset;
         const auto& m=model.metrics;
         const auto scale=model.requested.eye_scale;
@@ -95,6 +112,14 @@ void draw_panel(const Model& model) {
         row(Row::EyeScale,scale==h.scale ? "  XR target scale" : "  XR target scale *",line);
         row(Row::HeadsetStats,"  Pair stats (F9)",model.performance ? "< On >" : "< Off >");
         row(Row::HeadsetClose,"  Close settings","Back / B");
+        // CPU panel renderer accepts opaque rectangles, not arbitrary plots.
+        if(m.active) {
+            const float peak=float(std::max<uint16_t>(600,*std::max_element(m.history.begin(),m.history.end())));
+            for(size_t i=0;i<m.history.size();++i) {
+                const float x=32.f+19.5f*i;
+                list->AddRectFilled({x,254.f-36.f*m.history[i]/peak},{x+16.f,254.f},cyan);
+            }
+        }
         auto info=[&](float y,const char* text) {
             if(ImGui::CalcTextSize(text).x<=width-66) {
                 list->AddText({32,y},secondary,text);
@@ -108,7 +133,7 @@ void draw_panel(const Model& model) {
         };
         std::snprintf(line,sizeof line,"%s  /  VK enable%s  /  %s",h.runtime.data(),
             h.enable2 ? "2" : "1",h.rgba ? "RGBA" : "BGRA");
-        info(260,line);
+        info(262,line);
         info(296,h.model.data());
         std::snprintf(line,sizeof line,"L %ux%u   R %ux%u   %u%%",h.width[0],h.height[0],h.width[1],h.height[1],unsigned(h.scale));
         info(332,line);
@@ -221,6 +246,8 @@ void draw_panel(const Model& model) {
     }
     list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
     const char* help="Arrows / D-pad: move up/down, adjust left/right";
+    if(model.page==Page::Comfort) help=model.row==Row::Vignette ?
+        "Needs GPU resolve. Not applied to menus." : "Enter to reset. Head pose is not filtered.";
     if(model.page==Page::Headset) help=model.requested.eye_scale!=model.headset.scale ?
         "* Restart to apply. Enter resets scale." : "XR targets only. Game resolution unchanged.";
     if(model.page==Page::Rendering) {

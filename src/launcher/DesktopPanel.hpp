@@ -1,0 +1,421 @@
+#pragma once
+#include "DesktopSession.hpp"
+#include <imgui.h>
+#include <cstdio>
+
+namespace detroitvr::desktop {
+namespace ui=ImGui;
+inline constexpr ImU32 text=IM_COL32(235,242,249,255), muted=IM_COL32(156,176,194,255);
+inline constexpr ImU32 tile=IM_COL32(29,41,55,255), hover=IM_COL32(39,58,73,255);
+inline constexpr ImU32 sea=IM_COL32(98,232,218,255), selected=IM_COL32(23,58,66,255);
+inline constexpr ImU32 rule=IM_COL32(50,69,86,255), navy=IM_COL32(11,19,29,255);
+inline constexpr ImU32 gold=IM_COL32(255,191,107,255);
+
+inline void style(float scale) {
+    auto& s=ui::GetStyle();
+    s=ImGuiStyle{};
+    s.FontSizeBase=17;
+    s.FontScaleDpi=scale;
+    s.FramePadding={12,7};
+    s.WindowPadding={0,0};
+    s.ItemSpacing={10,10};
+    s.ItemInnerSpacing={9,5};
+    s.FrameRounding=s.PopupRounding=s.GrabRounding=5;
+    s.ScrollbarSize=10;
+    s.WindowBorderSize=0;
+    s.ScaleAllSizes(scale);
+    auto set=[&](ImGuiCol id,ImU32 c){s.Colors[id]=ui::ColorConvertU32ToFloat4(c);};
+    set(ImGuiCol_Text,text);set(ImGuiCol_TextDisabled,muted);
+    set(ImGuiCol_WindowBg,IM_COL32(17,27,39,255));set(ImGuiCol_ChildBg,0);
+    set(ImGuiCol_PopupBg,navy);set(ImGuiCol_Border,rule);set(ImGuiCol_Separator,rule);
+    set(ImGuiCol_Button,tile);set(ImGuiCol_ButtonHovered,hover);set(ImGuiCol_ButtonActive,selected);
+    set(ImGuiCol_FrameBg,tile);set(ImGuiCol_FrameBgHovered,hover);set(ImGuiCol_FrameBgActive,selected);
+    set(ImGuiCol_SliderGrab,IM_COL32(32,101,112,255));set(ImGuiCol_SliderGrabActive,IM_COL32(39,113,121,255));set(ImGuiCol_CheckMark,sea);
+    set(ImGuiCol_Header,selected);set(ImGuiCol_HeaderHovered,hover);set(ImGuiCol_HeaderActive,selected);
+    set(ImGuiCol_PlotHistogram,sea);set(ImGuiCol_PlotLines,sea);set(ImGuiCol_NavCursor,sea);
+}
+
+struct Panel {
+    Session& app;
+    ImFont* bold{};
+    float u{1};
+    int page{};
+    static constexpr const char* pages[]{"Launch","Graphics","Camera","HUD & text","Profiles","Diagnostics"};
+    static constexpr const char* names[]{"Synced sequential","Native","AFR"};
+    static constexpr const char* runtime_labels[]{"System OpenXR","SteamVR / OpenXR","Windows Mixed Reality","OpenXR Simulator"};
+    void label(const char* s,float size=14,ImU32 color=muted) {
+        ui::PushFont(bold,size);ui::PushStyleColor(ImGuiCol_Text,color);
+        ui::TextUnformatted(s);ui::PopStyleColor();ui::PopFont();
+    }
+    void hint(const char* s) {
+        ui::PushStyleColor(ImGuiCol_Text,muted);ui::PushTextWrapPos(0);
+        ui::TextUnformatted(s);ui::PopTextWrapPos();ui::PopStyleColor();
+    }
+    void space(float h=4) {ui::Dummy({1,h*u});}
+    float available() const {return ui::GetContentRegionAvail().x;}
+    void at(float x,float y) const {ui::SetCursorPos({x*u,y*u});}
+    bool primary(const char* title,float w,float h=42) {
+        ui::PushStyleColor(ImGuiCol_Button,sea);ui::PushStyleColor(ImGuiCol_Text,navy);
+        ui::PushStyleColor(ImGuiCol_ButtonHovered,IM_COL32(148,248,231,255));
+        ui::PushStyleColor(ImGuiCol_ButtonActive,IM_COL32(63,192,187,255));
+        ui::PushFont(bold,17);
+        const bool pressed=ui::Button(title,{w*u,h*u});
+        ui::PopFont();ui::PopStyleColor(4);
+        return pressed;
+    }
+    void icon(ImDrawList* dl,ImVec2 p,int mode,ImU32 ink) {
+        // Each diagram shows a game update, rather than a hardware promise.
+        auto box=[&](float x,float y,float w,float h,ImU32 c) {
+            dl->AddRect({p.x+x*u,p.y+y*u},{p.x+(x+w)*u,p.y+(y+h)*u},c,3*u,0,1.7f*u);
+        };
+        if(mode==0) {box(9,0,29,19,muted);dl->AddRectFilled({p.x,p.y+6*u},{p.x+31*u,p.y+29*u},tile);box(0,7,29,20,ink);}
+        if(mode==1) {box(0,3,40,22,ink);dl->AddLine({p.x+20*u,p.y+4*u},{p.x+20*u,p.y+24*u},ink,1.7f*u);}
+        if(mode==2) {box(0,3,17,22,ink);box(23,3,17,22,muted);}
+    }
+    void sidebar(float height) {
+        const auto p=ui::GetWindowPos();
+        auto dl=ui::GetWindowDrawList();
+        dl->AddRectFilled(p,{p.x+207*u,p.y+height},navy);
+        dl->AddLine({p.x+207*u,p.y},{p.x+207*u,p.y+height},rule);
+        const auto pt=[&](float x,float y) {return ImVec2{p.x+x*u,p.y+y*u};};
+        dl->AddTriangle(pt(23,32),pt(54,32),pt(38.5f,59),sea,2.7f*u);
+        dl->AddTriangleFilled(pt(32,37),pt(45,37),pt(38.5f,48),IM_COL32(71,158,189,255));
+        at(66,29);label("DETROIT",23,text);ui::SameLine(0,3*u);label("VR",23,sea);
+        at(68,56);label("STEAM    /    PC XR",12);
+        at(25,105);label("WORKSPACE",13);
+        for(int i=0;i<int(std::size(pages));i++) {
+            float y=136+47.f*i;
+            at(13,y);
+            ui::PushID(i);
+            bool clicked=ui::InvisibleButton("nav",{181*u,41*u},ImGuiButtonFlags_EnableNav);
+            ui::PopID();
+            if(clicked) page=i;
+            const bool on=i==page;
+            if(on || ui::IsItemHovered()) dl->AddRectFilled(pt(13,y),pt(194,y+41),on ? selected : tile,5*u);
+            if(on) dl->AddRectFilled(pt(13,y+9),pt(16,y+32),sea,1*u);
+            char num[4];
+            std::snprintf(num,sizeof num,"%02d",i+1);
+            at(26,y+13);label(num,13,on ? sea : muted);
+            at(58,y+10);label(pages[i],17,on ? text : muted);
+        }
+        if(height/u>550) {
+            at(24,height/u-117);label("INSERT",14,sea);
+            at(24,height/u-95);label("In-headset settings",15);
+            dl->AddLine(pt(24,height/u-58),pt(182,height/u-58),rule);
+            at(24,height/u-40);label("R132   /   WINDOWS X64",12);
+        }
+    }
+    void launch() {
+        auto& c=app.choice;
+        label("OPENXR RUNTIME");
+        const float select_w=available()-166*u;
+        ui::BeginDisabled(app.profile.dirty());
+        ui::SetNextItemWidth(select_w);
+        if(ui::Combo("##runtime",&c.runtime,runtime_labels,int(std::size(runtime_labels)))) app.reset();
+        ui::EndDisabled();
+        ui::SameLine();
+        if(ui::Button(c.portable() ? "Detect headset" : "Check files",{155*u,0}))
+            app.start(c.portable() ? Task::Detect : Task::Check);
+        if(c.runtime==3) {
+            if(ui::Button("Choose manifest...")) {
+                auto path=choose_file(app.window,false,true);
+                if(path.filename()==L"openxr_simulator.json") {
+                    SetEnvironmentVariableW(L"DETROITVR_SIMULATOR_MANIFEST",path.c_str());
+                    app.reset();
+                }
+            }
+            ui::SameLine();hint("Isolated to this launcher process.");
+        } else if(!app.id.empty() && app.checked) {
+            auto pos=app.output.find("OpenXR: ");
+            while(pos!=std::string::npos) {
+                const auto end=app.output.find('\n',pos);
+                auto line=app.output.substr(pos,end-pos);
+                if(line.find(" | ")!=std::string::npos) {hint(line.c_str()+8);break;}
+                pos=app.output.find("OpenXR: ",pos+1);
+            }
+        } else hint(c.runtime==1 ? "Use SteamVR for this run only. The Windows default stays unchanged." :
+            c.runtime==2 ? "Original WMR path. Start Mixed Reality Portal first." :
+            "Uses the active PC runtime. Detection does not start Detroit.");
+        space(6);label("STEREO RENDERER");
+        const float w=(available()-20*u)/3;
+        auto dl=ui::GetWindowDrawList();
+        for(int i=0;i<3;++i) {
+            if(i) ui::SameLine();
+            auto p=ui::GetCursorScreenPos();
+            const ImVec2 end{p.x+w,p.y+118*u};
+            if(ui::InvisibleButton(names[i],{w,118*u},ImGuiButtonFlags_EnableNav)) c.stereo=i;
+            bool on=c.stereo==i;
+            const ImU32 ink=on ? sea : muted;
+            dl->AddRectFilled(p,end,on ? selected : ui::IsItemHovered() ? hover : tile,8*u);
+            dl->AddRect(p,end,on ? sea : rule,8*u,0,1.2f*u);
+            icon(dl,{p.x+15*u,p.y+15*u},i,ink);
+            const ImVec2 dot{end.x-21*u,p.y+22*u};
+            dl->AddCircle(dot,6*u,ink,20,1.3f*u);
+            if(on) dl->AddCircleFilled(dot,3*u,ink);
+            ui::PushFont(bold,w/u<196 ? 16 : 19);
+            dl->AddText({p.x+15*u,p.y+57*u},text,names[i]);
+            ui::PopFont();
+            ui::PushFont(nullptr,15);
+            dl->AddText({p.x+15*u,p.y+84*u},ink,i==0 ? "Same game update" : i==1 ? "Experimental tiles" : "Alternating updates");
+            ui::PopFont();
+        }
+        hint(c.stereo==0 ? "Two passes from one game update. Start here for an unfamiliar headset." :
+            c.stereo==1 ? "Both eyes share a frame. Each gets half the source width, not multiview." :
+            "One eye per update. Moving subjects can differ slightly between eyes.");
+        space(3);ui::Separator();space(0);
+        label("OUTPUT");
+        ui::Text("%s transfer     /     %s resolve     /     %u%% XR scale",transfers[c.transfer],resolves[c.resolve],
+            unsigned(app.profile.value.rendering.eye_scale));
+        if(ui::Button("Adjust graphics")) page=1;
+        ui::SameLine();
+        if(ui::Button("Check files only")) app.start(Task::Check);
+        ui::SameLine();
+        if(ui::Button("Launch flat via Steam")) {
+            if(!game_open()) app.open(L"steam://rungameid/1222140");
+        }
+        if(app.profile.dirty()) hint("Save or reload this profile before switching runtimes.");
+        else if(!app.report.samples.empty()) {
+            const auto& last=app.report.samples.back();
+            space(1);label("LAST WORLD INTERVAL");
+            ui::Text("%.1f pairs/s      %d ms queue p95      %.1f ms longest gap",last.rate(),last.queue_ms,last.gap_us*.001);
+        }
+    }
+    bool can_edit() {
+        if(app.profile.writable) return true;
+        if(app.profile.file.empty()) {
+            hint("Connect the headset to load the right settings. Existing headset profiles stay separate.");
+            if(ui::Button("Detect headset")) app.start(Task::Detect);
+        } else hint("Profile is unreadable or from a newer launcher. Move it to a backup before editing.");
+        return false;
+    }
+    void graphics() {
+        auto& c=app.choice;
+        label("TRANSFER AND RESOLVE");
+        ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
+        ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,int(std::size(resolves)));
+        hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
+            "Prefers shared GPU buffers with automatic fallback to host memory.");
+        hint(c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
+            c.resolve==1 ? "Native width reconstruction only. No effect on Synced or AFR." :
+            c.resolve==2 ? "Same-eye stabilization only. History resets at camera cuts." :
+            c.resolve==4 ? "Adaptive suspends temporal filtering under sustained XR upload pressure. Tile width stays fixed." :
+            "No filtering or vignette. Use for a comparison.");
+        space();ui::Separator();space();
+        label("HEADSET QUALITY");
+        if(!can_edit()) return;
+        auto& p=app.profile.value;
+        auto& r=p.rendering;
+        const auto preset=[&](const char* name,uint8_t percent) {
+            if(ui::Button(name)) {r.eye_scale=percent; r.original_dof=false; c.transfer=0; c.resolve=0;}
+        };
+        preset("Compact  80%",80);ui::SameLine();preset("Balanced  100%",100);
+        ui::SameLine();preset("Detail  110%",110);
+        int scale=r.eye_scale/10;
+        char percent[16];std::snprintf(percent,sizeof percent,"%d%%%%",r.eye_scale);
+        ui::SetNextItemWidth(255*u);
+        if(ui::SliderInt("XR target scale",&scale,6,12,percent,ImGuiSliderFlags_NoInput)) r.eye_scale=uint8_t(scale*10);
+        ui::Checkbox("Use original depth of field",&r.original_dof);
+        ui::Checkbox("Disable stable spectator output",&r.unmirrored);
+        ui::Checkbox("Show pair statistics in headset",&p.performance);
+        hint("XR scale leaves desktop resolution alone. 100% avoids an extra resize where supported. F7, then F10 shows live timing in VR.");
+    }
+    void slider(const char* name,int8_t& v,int lo,int hi,int base=0,int step=1,const char* fmt="%d") {
+        int n=v;
+        char display[32];
+        std::snprintf(display,sizeof display,fmt,base+int(v)*step);
+        ui::SetNextItemWidth(260*u);
+        if(ui::SliderInt(name,&n,lo,hi,display,ImGuiSliderFlags_NoInput)) v=int8_t(n);
+    }
+    void camera() {
+        if(!can_edit()) return;
+        auto& p=app.profile.value.current;
+        auto& cam=p.camera;
+        label("CAMERA STARTING POINTS");
+        const char* presets[]{"Seated","Standing","Cinema","Close-up"};
+        for(int i=0;i<4;i++) {
+            if(i) ui::SameLine();
+            if(ui::Button(presets[i])) apply(p,Preset(i));
+        }
+        hint("Cinema uses a fitted window. Close-up moves the camera 10 cm forward; it is not character head tracking.");
+        slider("World scale",cam.world,-4,5,100,5,"%d%%%%");
+        slider("Head translation",cam.travel,-5,2,100,10,"%d%%%%");
+        slider("Vertical offset",cam.height,-10,10,0,1,"%+d cm");
+        slider("Forward offset",cam.forward,-10,10,0,1,"%+d cm");
+        space();label("MOTION COMFORT");
+        int axis=cam.horizon;
+        ui::SetNextItemWidth(260*u);
+        if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0")) cam.horizon=int8_t(axis);
+        slider("Game camera damping",cam.damping,0,3);
+        slider("Vignette",cam.vignette,0,3);
+        hint("Assist reduces small banks only. Damping never filters headset motion. Vignette needs Balanced, Adaptive or Temporal resolve.");
+        if(ui::Button("Reset camera")) cam={};
+    }
+    void hud() {
+        if(!can_edit()) return;
+        auto& p=app.profile.value.current;
+        auto& h=p.hud;
+        label("READING & INVESTIGATION");
+        int framing=int(p.framing);
+        ui::SetNextItemWidth(260*u);
+        if(ui::Combo("3D framing",&framing,"Full lens\0Fitted\0Wide\0")) p.framing=StockFraming(framing);
+        if(framing) hint("HUD adjustments below affect Full lens only.");
+        if(available()>=690*u) {
+            const auto origin=ui::GetCursorScreenPos();
+            const float side=185*u;
+            const float x=origin.x+available()-side-20*u,y=origin.y+14*u;
+            const auto center=ImVec2{x+side*.5f,y+side*.5f};
+            const auto hud=stock_hud_bounds(h,false),sub=stock_hud_bounds(h,true);
+            auto dl=ui::GetWindowDrawList();
+            dl->AddRectFilled({x,y},{x+side,y+side},navy,9*u);
+            dl->AddCircle(center,.47f*side,rule,52);
+            dl->AddLine({x+9*u,center.y},{x+side-9*u,center.y},rule);
+            const float dx=hud.half_width*side*.5f,dy=hud.half_height*side*.5f;
+            const auto bottom=center.y+dy-hud.lift*side*.5f,top=bottom-2*dy;
+            dl->AddRect({center.x-dx,top},{center.x+dx,bottom},muted);
+            dl->AddRectFilled({center.x+dx*.42f,top+4*u},{center.x+dx-4*u,top+10*u},sea);
+            dl->AddRectFilled({center.x-dx+4*u,bottom-10*u},{center.x-dx*.46f,bottom-4*u},sea);
+            const float baseline=center.y+(.82f*sub.half_height-sub.lift)*side*.5f;
+            dl->AddLine({center.x-sub.half_width*.34f*side,baseline},
+                        {center.x+sub.half_width*.34f*side,baseline},gold,3*u);
+            ui::PushFont(nullptr,14);
+            dl->AddText({x,y+side+8*u},muted,"Full lens / 90 degree guide");
+            dl->AddText({x,y+side+29*u},sea,"HUD");
+            dl->AddText({x+52*u,y+side+29*u},gold,"Subtitles");
+            ui::PopFont();
+        }
+        slider("Subtitle lift",h.subtitle_lift,-3,3,0,1,"%+d");
+        slider("Subtitle inset",h.subtitle_fit,0,3);
+        slider("HUD scale",h.hud_scale,-2,2,100,10,"%d%%%%");
+        slider("HUD inset",h.inset,0,3);
+        slider("Hint lift",h.hint_lift,0,3);
+        slider("Marker depth relief",h.marker_relief,0,3);
+        int8_t boost=int8_t(p.boost);
+        slider("LB / right-click boost",boost,0,2,0,10,"+%d%%%%");
+        p.boost=uint8_t(boost);
+        space();label("2D PANEL");
+        auto& l=p.layout;
+        ui::PushItemWidth(260*u);
+        ui::SliderFloat("Safe fraction",&l.safe_fraction,.5f,.95f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+        ui::SliderFloat("Width",&l.width,.25f,10,"%.2f m",ImGuiSliderFlags_AlwaysClamp);
+        ui::SliderFloat("Distance",&l.distance,.25f,10,"%.2f m",ImGuiSliderFlags_AlwaysClamp);
+        ui::SliderFloat("Vertical offset",&l.vertical_offset,-5,5,"%+.2f m",ImGuiSliderFlags_AlwaysClamp);
+        ui::PopItemWidth();
+        if(ui::Button("Reset HUD and panel")) {h={};p.boost=0;l={};}
+    }
+    void profiles() {
+        if(!can_edit()) return;
+        auto& p=app.profile.value;
+        label("ACTIVE PROFILE");
+        auto name=app.profile.file.filename().string();
+        ui::TextUnformatted(name.c_str());
+        if(ui::Button("Import...")) app.exchange(false);
+        ui::SameLine();if(ui::Button("Export...")) app.exchange(true);
+        ui::SameLine();if(ui::Button("Reload saved settings")) {
+            app.profile.load(app.root,app.choice,app.id);
+            app.note("Reloaded profile.");
+        }
+        space();label("CAMERA & HUD SLOTS");
+        hint("Save a setup for walking, movies or inspection. Load a slot in VR from Profiles.");
+        for(int i=0;i<3;++i) {
+            ui::PushID(i);
+            ui::AlignTextToFramePadding();
+            const bool occupied=(p.occupied & (1<<i))!=0;
+            ui::Text("Slot  %d",i+1);ui::SameLine(92*u);
+            ui::BeginDisabled(!occupied);
+            if(ui::Button("Load",{96*u,0})) {p.selected=uint8_t(i);p.current=p.saved[i];}
+            ui::EndDisabled();ui::SameLine();
+            if(ui::Button(occupied ? "Replace" : "Store",{96*u,0})) {
+                p.selected=uint8_t(i);p.saved[i]=p.current;p.occupied|=uint8_t(1<<i);
+            }
+            ui::SameLine();ui::TextDisabled("%s",occupied ? "Saved" : "Empty");
+            ui::PopID();
+        }
+        space();label("CONTROLLER    /    L3 + R3");
+        auto action=[&](const char* key,StickAction& a) {
+            int n=int(a);ui::SetNextItemWidth(220*u);
+            if(ui::Combo(key,&n,"Menu\0Recenter\0Framing\0Stats\0Disabled\0")) a=StickAction(n);
+        };
+        action("Tap",p.shortcuts.tap);action("Hold",p.shortcuts.hold);
+        int ms=p.shortcuts.tenths;
+        char hold[20];std::snprintf(hold,sizeof hold,"%d ms",ms*100);
+        ui::SetNextItemWidth(220*u);
+        if(ui::SliderInt("Hold time",&ms,5,15,hold,ImGuiSliderFlags_NoInput)) p.shortcuts.tenths=uint8_t(ms);
+    }
+    void diagnostics() {
+        auto& report=app.report;
+        label("MOST RECENT SESSION");
+        if(ui::Button("Refresh")) report.refresh(app.root/L"runs");
+        if(!report.log.empty()) {
+            ui::SameLine();if(ui::Button("Open log")) app.open(report.log);
+            ui::SameLine();if(ui::Button("Session folder")) app.open(report.log.parent_path());
+            const auto file=report.log.parent_path().filename().u8string();
+            hint(reinterpret_cast<const char*>(file.c_str()));
+        }
+        if(report.samples.empty()) hint("No complete 3D intervals in the latest log tail.");
+        else {
+            float samples[90]{},peak=60;
+            int n=0;
+            for(auto i:report.samples) {samples[n++]=i.rate();peak=std::max(peak,i.rate());}
+            ui::PlotHistogram("##pairs",samples,n,0,"Fresh pairs / second",0,peak*1.1f,{-1,102*u});
+            const auto& s=report.samples.back();
+            ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
+            ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
+            if(s.upload_us) ui::Text("Upload: %.2f ms",s.upload_us*.001);
+            hint("Up to 90 recent world intervals. Pauses and panels excluded. Not a headset refresh measurement.");
+        }
+        space();ui::Separator();space();
+        label("LAUNCH CHECK");
+        ui::BeginDisabled(app.playing || app.process);
+        if(ui::Button("Check installation")) app.start(Task::Check);
+        if(app.choice.portable()) {
+            ui::SameLine();
+            if(ui::Button("Detect headset")) app.start(Task::Detect);
+        }
+        ui::EndDisabled();
+        if(!app.output.empty()) {
+            ui::PushTextWrapPos(0);ui::TextUnformatted(app.output.c_str());ui::PopTextWrapPos();
+        }
+    }
+    void draw() {
+        auto size=ui::GetIO().DisplaySize;
+        ui::SetNextWindowPos({0,0});ui::SetNextWindowSize(size);
+        ui::Begin("Detroit VR",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove);
+        sidebar(size.y);
+        at(238,25);label(pages[page],32,text);
+        auto dl=ui::GetWindowDrawList();
+        auto badge=app.process ? "SESSION ACTIVE" : app.profile.dirty() ? "UNSAVED CHANGES" :
+            app.checked ? "CHECK COMPLETE" : "PRE-LAUNCH";
+        const auto ink=app.profile.dirty() ? gold : sea;
+        ui::PushFont(bold,14);
+        const float x=size.x-32*u-ui::CalcTextSize(badge).x;
+        dl->AddCircleFilled({x-13*u,44*u},4*u,ink);
+        dl->AddText({x,36*u},ink,badge);
+        ui::PopFont();
+        at(238,78);ui::Separator();
+        at(238,100);
+        ui::PushID(page);
+        ui::BeginChild("page",{-30*u,-106*u});
+        ui::PushID(page);
+        ui::BeginDisabled((app.process || app.playing) && page!=5);
+        switch(page) {
+        case 0: launch();break;case 1: graphics();break;case 2: camera();break;
+        case 3: hud();break;case 4: profiles();break;case 5: diagnostics();break;
+        }
+        ui::EndDisabled();ui::PopID();
+        ui::EndChild();ui::PopID();
+        at(238,size.y/u-93);ui::Separator();
+        at(238,size.y/u-75);
+        ui::BeginChild("message",{-335*u,64*u});
+        ui::PushStyleColor(ImGuiCol_Text,app.error ? gold : muted);ui::PushTextWrapPos(0);
+        ui::TextUnformatted(app.playing ? "Detroit is running. Close the game before editing." : app.status.c_str());
+        ui::PopTextWrapPos();ui::PopStyleColor();ui::EndChild();
+        at(size.x/u-313,size.y/u-69);
+        ui::BeginDisabled(app.process || app.playing);
+        if(ui::Button("Save",{88*u,42*u})) app.save();
+        ui::SameLine();
+        if(primary(app.choice.runtime==3 ? "Start simulator" : "Launch VR   >",185)) app.start(Task::Launch);
+        ui::EndDisabled();
+        ui::End();
+    }
+};
+} // namespace detroitvr::desktop

@@ -64,7 +64,18 @@ target_include_directories(DetroitVRHeadset PRIVATE src "${openxr_headers_SOURCE
 target_link_libraries(DetroitVRHeadset PRIVATE openxr_loader)
 set_target_properties(DetroitVRHeadset PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}/layers>")
 add_dependencies(DetroitVRHeadset DetroitVRLoader)
-add_dependencies(DetroitVRLayer DetroitVRHeadset)
+# Only this standalone executable uses a Win32/D3D11 backend. The in-game
+# settings overlay stays on the existing CPU/ImGui path.
+add_executable(DetroitVRLauncher WIN32 src/launcher/Desktop.cpp
+    dependencies/vendor/imgui/backends/imgui_impl_win32.cpp
+    dependencies/vendor/imgui/backends/imgui_impl_dx11.cpp)
+target_include_directories(DetroitVRLauncher PRIVATE src dependencies/vendor/imgui)
+target_compile_definitions(DetroitVRLauncher PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+    IMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS
+    IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+target_link_libraries(DetroitVRLauncher PRIVATE DetroitVRSettings d3d11 d3dcompiler dxgi dwmapi comdlg32 shell32)
+set_target_properties(DetroitVRLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}>")
+add_dependencies(DetroitVRLayer DetroitVRHeadset DetroitVRLauncher)
 if(BUILD_TESTING)
     enable_testing()
     add_test(NAME DetroitVRLauncherTests

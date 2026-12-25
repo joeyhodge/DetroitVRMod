@@ -9,6 +9,7 @@ namespace detroitvr::gpu {
 struct Access {
     bool enabled{};
     std::array<uint8_t,VK_UUID_SIZE> device{},driver{};
+    bool storage{};
     bool matches(const Access& rhs) const noexcept {
         return enabled && rhs.enabled && device==rhs.device && driver==rhs.driver &&
             device!=decltype(device){} && driver!=decltype(driver){};
@@ -52,7 +53,13 @@ inline Access probe(VkInstance instance,uint32_t version,PFN_vkGetInstanceProcAd
     constexpr auto sem_flags=VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT|VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
     if((b.externalMemoryProperties.externalMemoryFeatures&mem_flags)!=mem_flags ||
        (s.externalSemaphoreFeatures&sem_flags)!=sem_flags) return {};
+    // A transfer-only import remains usable even on drivers that don't
+    // support exposing the same allocation to a storage descriptor.
     Access out{true};
+    info.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    b.externalMemoryProperties={};
+    buffer(pd,&info,&b);
+    out.storage=(b.externalMemoryProperties.externalMemoryFeatures&mem_flags)==mem_flags;
     std::copy_n(ids.deviceUUID,VK_UUID_SIZE,out.device.begin());
     std::copy_n(ids.driverUUID,VK_UUID_SIZE,out.driver.begin());
     return out;

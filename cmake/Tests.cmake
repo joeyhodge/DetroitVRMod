@@ -1,3 +1,9 @@
+add_executable(DetroitVRDesktopTests tests/LauncherModelTests.cpp)
+target_include_directories(DetroitVRDesktopTests PRIVATE src)
+add_test(NAME DetroitVRDesktopModel COMMAND DetroitVRDesktopTests)
+add_test(NAME DetroitVRPackageTests COMMAND powershell.exe -NoProfile -NonInteractive -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackageTests.ps1" "${bundle}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/Package.ps1")
+
 add_executable(DetroitVRStockAtlasTests tests/StockAtlasTests.cpp)
 target_include_directories(DetroitVRStockAtlasTests PRIVATE src
     ${glm_headers_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include)
@@ -11,7 +17,7 @@ if(DVR_TEST_VULKAN)
     target_compile_definitions(DetroitVRStockGpuTransferTests PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(DetroitVRStockGpuTransferTests PRIVATE "${DVR_TEST_VULKAN}")
     add_test(NAME DetroitVRStockGpuTransfer COMMAND DetroitVRStockGpuTransferTests)
-    set_tests_properties(DetroitVRStockGpuTransfer PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
+    set_tests_properties(DetroitVRStockGpuTransfer PROPERTIES LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
 endif()
 add_executable(DetroitVRStockLogTests tests/StockLogTests.cpp src/common/Log.cpp)
 target_include_directories(DetroitVRStockLogTests PRIVATE src)

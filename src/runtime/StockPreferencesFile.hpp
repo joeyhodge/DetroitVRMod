@@ -21,7 +21,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats) ||
-        (version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3") ||
+        (version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3" && version!="DetroitVR-4") ||
         tap<0 || tap>=int(StickAction::Count) || hold<0 || hold>=int(StickAction::Count) ||
         tenths<5 || tenths>15 || selected<0 || selected>2 || occupied<0 || occupied>=8 ||
         (stats!=0 && stats!=1)) return {};
@@ -34,7 +34,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
         int mask{};
         if(!(in>>tag>>mask) || tag!="render" || mask<0 || mask>7) return {};
         p.rendering={bool(mask&1),bool(mask&2),bool(mask&4)};
-        if(version=="DetroitVR-3") {
+        if(version=="DetroitVR-3" || version=="DetroitVR-4") {
             int percent{};
             if(!(in>>tag>>percent) || tag!="eyeScale" || !valid_eye_scale(percent)) return {};
             p.rendering.eye_scale=uint8_t(percent);
@@ -53,6 +53,13 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             if(!(in>>field) || field<-127 || field>127) return false;
             *value=int8_t(field);
         }
+        if(version=="DetroitVR-4") {
+            for(auto* value:{&s.camera.horizon,&s.camera.damping,&s.camera.vignette,&s.hud.inset,&s.hud.subtitle_fit}) {
+                int field;
+                if(!(in>>field) || field<0 || field>3) return false;
+                *value=int8_t(field);
+            }
+        }
         return s.valid();
     };
     if(!read(p.current)) return {};
@@ -68,9 +75,13 @@ inline std::string encode(const StockPreferences& p) {
     out.imbue(std::locale::classic());
     const auto r=p.rendering;
     const int mask=int(r.original_dof)+2*int(r.unmirrored)+4*int(r.original_depth);
-    const bool scaled=r.eye_scale!=100;
+    const auto extended=[](const StockPreset& s) {
+        return s.camera.horizon || s.camera.damping || s.camera.vignette || s.hud.inset || s.hud.subtitle_fit;
+    };
+    const bool v4=extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
+    const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")<<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
+       <<(v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")<<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
     if(mask || scaled) out<<"render "<<mask<<'\n';
     if(scaled) out<<"eyeScale "<<int(r.eye_scale)<<'\n';
@@ -80,7 +91,10 @@ inline std::string encode(const StockPreferences& p) {
            <<' '<<int(s.boost)<<' '<<int(s.hud.subtitle_lift)<<' '<<int(s.hud.hud_scale)
            <<' '<<int(s.hud.hint_lift)<<' '<<int(s.hud.marker_relief)
            <<' '<<int(s.camera.world)<<' '<<int(s.camera.travel)<<' '<<int(s.camera.height)
-           <<' '<<int(s.camera.forward)<<'\n';
+           <<' '<<int(s.camera.forward);
+        if(v4) out<<' '<<int(s.camera.horizon)<<' '<<int(s.camera.damping)<<' '<<int(s.camera.vignette)
+                  <<' '<<int(s.hud.inset)<<' '<<int(s.hud.subtitle_fit);
+        out<<'\n';
     };
     write(p.current);
     for(const auto& s:p.saved) write(s);

@@ -6,7 +6,15 @@ Leave the headset off if the launcher reports delivery problems.
 
 ## Choose a renderer
 
-Start Steam normally, then double-click **Start-OpenXR.cmd** for your active
+Start Steam normally. Open **DetroitVRLauncher.exe**, choose the runtime
+and renderer, then **Launch VR**. Synced is the default. **Check files only**
+does not open a headset. **Detect headset** runs the OpenXR or SteamVR probe
+without launching Detroit and selects the profile to edit. A different
+device at launch requires another detection. WMR and Simulator use separate
+fixed profiles. For Simulator, choose the portable `openxr_simulator.json`
+in this launcher session or set `DETROITVR_SIMULATOR_MANIFEST` beforehand.
+
+Alternatively, double-click **Start-OpenXR.cmd** for your active
 PC runtime, **Start-SteamVR.cmd** to use SteamVR for this run without
 changing the Windows default, **Start-WMR.cmd** to require Windows Mixed Reality, or
 **Start-Simulator.cmd** for the optional isolated simulator. Pick a number
@@ -48,6 +56,18 @@ don't change stored preferences. Other resolve presets are `Spatial`
 (Native reconstruction only) and `Temporal` (same-eye color stability only).
 Color stabilization filters small variations in the final image, not
 individual materials. Use Off if text or motion looks softer than you want.
+
+`Adaptive` starts with Balanced. With GPU timing available, it pauses
+temporal filtering after eight consecutive measured uploads exceed 18% of
+one display period (2 ms at 90 Hz). It restores filtering after 180 samples
+in a row below 55% of that limit. Each switch drops the old history.
+It does not lower resolution, change FOV or switch renderers. If the GPU
+cannot provide timestamps it stays at Balanced behavior.
+
+Auto can read shared buffers directly in the resolve shader when both
+devices and both inputs support storage reads. Otherwise it uses the
+previous copy path. Check `directResolves` in a 3D interval to distinguish
+these paths. Auto is still a GPU transfer, not a promise of zero copies.
 
 ## Shortcuts
 
@@ -99,7 +119,7 @@ even if you disable both stick shortcuts.
   select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
   Shortcuts and stats are shared between the three slots, not between runtimes.
 - **Rendering:** Hold F7 briefly with Detroit
-  focused. Or from the first row of Quick settings press Left twice, or press F10
+  focused. Or from the first row of Quick settings press Left three times, or press F10
   four times. The Route status row lets you inspect AFR, synchronized
   sequential and native status. It does **not** change rendering method.
   Desktop (in AFR: left eye or alternating engine
@@ -109,7 +129,7 @@ even if you disable both stick shortcuts.
   These options are shared by all three slots in the profile. Pair stats changes immediately.
   This page requires the stock AFR profile with safe defaults and a writable
   preference path. A preference cannot enable an unavailable shader option.
-- **Headset:** From Rendering press F10, or go left from the first Quick row.
+- **Headset:** From Rendering press F10, or go left twice from the first Quick row.
   Shows runtime, headset, Vulkan binding, channel order, allocated targets
   and profile. Display Hz comes from the runtime if available; otherwise XR
   cadence uses the predicted display period. Neither is the game's frame rate.
@@ -119,6 +139,31 @@ even if you disable both stick shortcuts.
   Detroit's render resolution or menus. A non-default setting uses an extra
   blit, so smaller is not necessarily faster. The runtime's maximum sizes
   still apply. Try 100% first.
+- **Motion / inset:** From Headset press F10, or go left once from the first
+  Quick row. Start with all controls off. Horizon assist reduces small authored
+  banks about the chosen up axis (Y or Z); leave it off if the shot tilts the
+  wrong way. Damping reduces small game-camera movements, tapering out by
+  6 cm or 3 degrees. It does not smooth your tracked head pose. Vignette
+  dims the edges only with Balanced, Adaptive or Temporal resolve. In Full lens,
+  try one step of HUD or subtitle inset if the outer edges are hard to see.
+  Each step shrinks that screen-space group by 5% of its starting width;
+  it does not move world markers or affect the game controls.
+
+## Desktop profiles
+
+**Camera** includes Seated, Standing, Cinema and Close-up starting points.
+These change camera and framing without resetting your text adjustments.
+Cinema uses Fitted, damping and a light vignette. Close-up moves forward
+10 cm; it does not follow a character's head. Apply presets manually, not
+automatically at a cut. **HUD & text** previews a reference lens, not an
+exact reproduction of your headset optics.
+
+Save before switching runtimes. **Profiles** can export an `.ini` backup and
+import one for review. Save or launch to apply it. Quit the game before editing.
+The launcher refuses to replace changed or unreadable headset preferences.
+`Desktop.ini` stores launch choices only. The shortcuts ignore it. Keep the
+previous build and preferences together; version 4 settings may not be
+readable in older builds. There is no need to copy new profiles back.
 
 ## Persistence and diagnostics
 
@@ -137,7 +182,11 @@ F9 reports fresh stereo pairs/s, pose-to-queue p95, misses, longest gap and
 XR upload GPU time over the last report interval. Upload timing is not total
 game GPU time. The strip is off by default. At one game render per eye the
 ideal fresh pair rate cannot exceed half the PC game frame rate; neither
-compositor refreshes nor repeats count as new pairs.
+compositor refreshes nor repeats count as new pairs. The Headset page shows
+a rolling delivery graph. Desktop Diagnostics reads recent world intervals
+from the latest local session, not the game's menu frame rate.
+
+### Earlier baseline (not a benchmark of this package)
 
 Measurement	                    Current result
 

@@ -1,5 +1,6 @@
 # Build trees, generated shader payloads and local runtime data
 /build*/
+/dist/
 /out/
 /_deps/
 /.vs/

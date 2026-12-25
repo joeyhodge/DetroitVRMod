@@ -4,14 +4,17 @@
 // BGRA or RGBA bytes. Color-space/channel conversion remains with the blit.
 layout(local_size_x=16, local_size_y=8) in;
 layout(set=0,binding=0,std430) readonly buffer Source { uint source[]; };
+layout(set=0,binding=2,std430) readonly buffer RightSource { uint rightSource[]; };
 layout(set=0,binding=1,std430) buffer Result { uint color[]; };
 layout(push_constant) uniform Shape {
     uint pitch, stride, left0, right0;
     uint width, height, dstWidth, reuse;
+    uint vignette;
 } s;
 
 vec4 fetch(uint base, int x) {
-    return unpackUnorm4x8(source[base+uint(clamp(x,0,int(s.width)-1))]);
+    uint index=base+uint(clamp(x,0,int(s.width)-1));
+    return unpackUnorm4x8(gl_GlobalInvocationID.z==0 ? source[index] : rightSource[index]);
 }
 
 void main() {
@@ -32,6 +35,12 @@ void main() {
         vec4 slope=mix(b-a,c-d,f);
         vec4 cubic=mix(b,c,f*f*(3.0-2.0*f)) + 0.5*f*(1.0-f)*(slope + (c-b)*(1.0-2.0*f));
         now=clamp(cubic,min(b,c),max(b,c));
+    }
+    // Grade once, prior to the history comparison. Re-blending a mask
+    // after history would progressively darken the corners.
+    if(s.vignette!=0) {
+        vec2 uv=(vec2(t.xy)+0.5)/vec2(s.dstWidth,s.height)*2.0-1.0;
+        now.rgb*=1.0-0.18*float(min(s.vignette,3u))*smoothstep(0.60,1.12,length(uv));
     }
     if(s.reuse!=0) {
         // Each invocation is the only reader/writer of this history pixel.

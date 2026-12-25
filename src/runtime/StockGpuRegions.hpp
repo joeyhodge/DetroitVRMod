@@ -1,13 +1,14 @@
 #pragma once
 #include "runtime/StockEyeContinuity.hpp"
 #include <vulkan/vulkan.h>
+#include <algorithm>
 #include <array>
 
 namespace detroitvr::gpu {
 // Preserve the original row pitch. Only the exact border tests and 32
 // diagnostic rows used by StockEyeContinuity need to reach host memory.
 struct Regions {
-    std::array<VkBufferImageCopy,StockEyeContinuity::side + 2> copies{};
+    std::array<VkBufferImageCopy,2*StockEyeContinuity::side + 2> copies{};
     uint32_t count{};
     uint64_t bytes{};
     bool make(VkExtent2D size, bool packed) noexcept {
@@ -29,14 +30,36 @@ struct Regions {
         const uint32_t expected=sides?(h*16+4)/9:(w*9+8)/16;
         uint32_t border=0;
         if(expected<across && across-expected>=8 && (across-expected)/2<=across/8) {
-            // A vertical crop changes the sampled Y grid for the two tiles.
-            // Keep a full diagnostic readback for that uncommon shape.
-            if(!sides && packed) return false;
             border=(across-expected)/2+3;
             if(sides) {add(0,0,border,h);add(w-border,0,border,h);}
             else {add(0,0,w,border);add(0,h-border,w,border);}
         }
         constexpr auto side=StockEyeContinuity::side;
+        if(!sides && packed && border) {
+            // The crop test accepts either full height or two edges within
+            // +/-2 rows of pad. Every cropped sample interpolates those
+            // edges, so five rows per nominal sample cover all outcomes.
+            // Merge the two sorted grids: overlapping copy regions are invalid.
+            const uint32_t pad=border-3;
+            uint32_t start=border,end=border;
+            const auto row=[&](uint32_t j,uint32_t margin) {
+                return j<side ? margin+(2*j+1)*(h-2*margin)/(2*side) : h+3;
+            };
+            for(uint32_t full=0,crop=0;full<side || crop<side;) {
+                auto y=row(full,0),z=row(crop,pad)-2;
+                const auto lo=std::max(border,std::min(y,z));
+                const auto hi=std::min(h-border,y<=z ? y+1 : z+5);
+                if(y<=z) ++full; else ++crop;
+                if(lo>=hi) continue;
+                if(lo>end) {
+                    if(end>start) add(0,start,w,end-start);
+                    start=lo;
+                }
+                end=std::max(end,hi);
+            }
+            if(end>start) add(0,start,w,end-start);
+            return true;
+        }
         for(unsigned j=0;j<side;++j) {
             const uint32_t y=(2*j+1)*h/(2*side);
             if(sides) add(border,y,w-2*border,1);

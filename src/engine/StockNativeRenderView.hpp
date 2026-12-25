@@ -20,6 +20,9 @@ struct StockNativeRenderView {
     std::optional<stereo::Matrix4> pair_origin;
     // Only for a corroborated fast pan. Never used as the rendering origin.
     std::optional<stereo::Matrix4> motion_reference;
+    // Optional prior game tick and the common, untracked rig used by
+    // rendering AND culling. Neither is a substitute for the rollback view.
+    std::optional<stereo::Matrix4> damp_from, comfort_origin;
     bool operator==(const StockNativeRenderView&) const = default;
 
     enum class Step { Continuous, Invalid, Rotation, Translation, Travel };
@@ -68,10 +71,40 @@ struct StockNativeRenderView {
         return step(a,b,scale)==Step::Continuous;
     }
 
+    static glm::mat4 steady_rig(glm::mat4 view,StockCameraTuning tuning,float scale,
+        const std::optional<stereo::Matrix4>& previous) noexcept {
+        if(previous && tuning.damping) {
+            const auto old=glm::inverse(glm::make_mat4(previous->data()));
+            auto now=glm::inverse(view);
+            const auto q=glm::normalize(glm::quat_cast(now)),p=glm::normalize(glm::quat_cast(old));
+            // Taper out by 6 cm / 3 degrees; a pan or cut should not drag.
+            const float displacement=glm::length(glm::vec3(now[3]-old[3]))/scale;
+            const float weight=.15f*float(tuning.damping)*(1.f-glm::smoothstep(.02f,.06f,displacement))*
+                glm::smoothstep(.9996573f,.999962f,std::abs(glm::dot(q,p)));
+            if(weight>0) {
+                const auto pos=glm::mix(now[3],old[3],weight);
+                now=glm::mat4_cast(glm::slerp(q,p,weight));
+                now[3]=pos;
+                view=glm::inverse(now);
+            }
+        }
+        if(tuning.horizon) {
+            // Cancel small authored rolls only. Ignore overhead shots,
+            // inverted views and large cinematic banks, with a soft boundary.
+            const auto up=glm::vec3(view[tuning.horizon]);
+            const float roll=std::atan2(up.x,up.y);
+            const float assist=glm::smoothstep(.45f,.75f,up.y)*
+                (1.f-glm::smoothstep(.14f,.28f,std::abs(roll)));
+            if(assist>0) view=glm::rotate(glm::mat4{1.f},roll*assist,glm::vec3{0,0,1})*view;
+        }
+        return view;
+    }
+
     static std::optional<StockNativeRenderView> tracked(const stereo::Matrix4& view,
         const CameraRenderPose& pose, uint32_t eye, float units_per_meter,
         const std::optional<stereo::Matrix4>& origin={},
-        const std::optional<stereo::Matrix4>& reference={}) noexcept {
+        const std::optional<stereo::Matrix4>& reference={},
+        const std::optional<stereo::Matrix4>& prior={}) noexcept {
         if(eye>1 || !valid_camera_render_pose(pose) || !pose.schedule ||
             !stereo::rigid_view_matrix(view) || !std::isfinite(units_per_meter) ||
             units_per_meter<=0 || units_per_meter>10000) return {};
@@ -80,19 +113,25 @@ struct StockNativeRenderView {
         if(reference && !origin) return {};
         if(origin && (eye!=1 || step(*origin,view,units_per_meter,reference)!=
                 (reference ? Step::Travel : Step::Continuous))) return {};
-        const auto v=glm::make_mat4((origin ? *origin : view).data());
+        const auto& base=origin ? *origin : view;
+        if(prior && (!pose.calibration.damping || !continuous(*prior,base,units_per_meter))) return {};
+        const auto v=steady_rig(glm::make_mat4(base.data()),pose.calibration,units_per_meter,prior);
         if(std::abs(glm::determinant(v)-1.f)>0.0002f) return {};
         auto local=glm::mat4_cast(glm::quat{p.orientation.w,p.orientation.x,p.orientation.y,p.orientation.z});
         local[3]=glm::vec4{p.position.x*units_per_meter,p.position.y*units_per_meter,p.position.z*units_per_meter,1.f};
         const auto result=glm::inverse(local)*v;
-        StockNativeRenderView out{view,{},eye,units_per_meter,origin,reference};
+        StockNativeRenderView out{view,{},eye,units_per_meter,origin,reference,prior};
+        if(prior || pose.calibration.horizon) {
+            out.comfort_origin.emplace();
+            std::memcpy(out.comfort_origin->data(),glm::value_ptr(v),sizeof(view));
+        }
         std::memcpy(out.applied.data(),glm::value_ptr(result),sizeof(out.applied));
         return stereo::rigid_view_matrix(out.applied) ? std::optional(out) : std::nullopt;
     }
 
     bool matches(const CameraRenderPose& pose) const noexcept {
         const auto expected=units_per_meter==0 ? yaw(authored,pose) :
-            tracked(authored,pose,eye,units_per_meter,pair_origin,motion_reference);
+            tracked(authored,pose,eye,units_per_meter,pair_origin,motion_reference,damp_from);
         return expected && *expected==*this;
     }
 
