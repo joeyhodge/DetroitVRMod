@@ -138,3 +138,17 @@ XR upload GPU time over the last report interval. Upload timing is not total
 game GPU time. The strip is off by default. At one game render per eye the
 ideal fresh pair rate cannot exceed half the PC game frame rate; neither
 compositor refreshes nor repeats count as new pairs.
+
+Measurement	                    Current result
+
+Native stereo	                 58.54 pairs/sec
+
+Synced Sequential               29.56 pairs/sec
+
+AFR	                          29.64 pairs/sec
+
+Synced delivery latency	        7.14 ms
+
+Worst Native transition gap	  215 ms
+
+Worst AFR transition gap	     520 ms
