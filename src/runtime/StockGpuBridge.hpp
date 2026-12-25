@@ -18,7 +18,7 @@ struct Endpoint {
     template<typename P> P fn(const char* name) const {
         return reinterpret_cast<P>(resolve(device,name));
     }
-    bool prepare(VkDeviceSize bytes,VkMemoryRequirements& mem) {
+    bool prepare(VkDeviceSize bytes,VkMemoryRequirements& mem,bool storage) {
         if(!device || !resolve) return false;
         destroy=fn<PFN_vkDestroyBuffer>("vkDestroyBuffer");
         free=fn<PFN_vkFreeMemory>("vkFreeMemory");
@@ -30,7 +30,7 @@ struct Endpoint {
         external.handleTypes=handle;
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,&external};
         info.size=bytes;
-        info.usage=usage;
+        info.usage=usage | (storage ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0u);
         if(create(device,&info,nullptr,&buffer)!=VK_SUCCESS) return false;
         query(device,buffer,&mem);
         return true;
@@ -91,14 +91,16 @@ struct Lane {
     Endpoint game{},xr{};
     enum class Phase { Fresh, Offered, Returned, Failed };
     Phase phase=Phase::Fresh;
+    bool storage{};
     Lane()=default;
     Lane(const Lane&)=delete;
     ~Lane() {xr.release();game.release();}
 
     bool build(VkDeviceSize bytes,const VkPhysicalDeviceMemoryProperties& props,
-               const VkPhysicalDeviceMemoryProperties& peer) {
+               const VkPhysicalDeviceMemoryProperties& peer,bool allow_storage=false) {
+        storage=allow_storage;
         VkMemoryRequirements a{},b{};
-        if(!game.prepare(bytes,a) || !xr.prepare(bytes,b) || a.size!=b.size) return false;
+        if(!game.prepare(bytes,a,storage) || !xr.prepare(bytes,b,storage) || a.size!=b.size) return false;
         uint32_t index=0;
         for(;index<props.memoryTypeCount && index<peer.memoryTypeCount;++index) {
             const auto g=props.memoryTypes[index],x=peer.memoryTypes[index];
@@ -131,8 +133,10 @@ struct Lane {
         b.dstQueueFamilyIndex=acquire ? end.family : VK_QUEUE_FAMILY_EXTERNAL;
         if(acquire) b.dstAccessMask=access;
         else b.srcAccessMask=access;
-        barrier(cmd,acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
-            acquire ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        const auto consumer=access==VK_ACCESS_SHADER_READ_BIT ?
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+        barrier(cmd,acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : consumer,
+            acquire ? consumer : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
             0,0,nullptr,1,&b,0,nullptr);
     }
 };

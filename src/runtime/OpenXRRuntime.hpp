@@ -616,9 +616,10 @@ private:
     struct CameraRequest {
         StockCameraTuning calibration{};
         StockFraming framing{StockFraming::Full};
-        uint8_t reserved[3]{};
         bool operator==(const CameraRequest&) const = default;
     };
+    static_assert(std::atomic<CameraRequest>::is_always_lock_free);
+    static_assert(std::atomic<StockHudTuning>::is_always_lock_free);
     std::atomic<CameraRequest> m_stock_camera{};
     std::atomic<StockHudTuning> m_stock_hud_tuning{};
     std::atomic_bool m_stock_rmb{};
@@ -876,7 +877,7 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
-        uint64_t resolved{},blended{},wide_tiles{};
+        uint64_t resolved{},blended{},wide_tiles{},direct_resolves{};
         uint64_t idle_renewals{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};

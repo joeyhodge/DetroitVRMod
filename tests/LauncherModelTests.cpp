@@ -1,0 +1,75 @@
+#include "launcher/LauncherModel.hpp"
+#include "runtime/StockDeliveryMonitor.hpp"
+#include <iostream>
+#include <chrono>
+
+using namespace detroitvr;
+using namespace detroitvr::desktop;
+#define CHECK(expr) do { if(!(expr)) { std::cerr<<"line "<<__LINE__<<": " #expr "\n";return 1; } } while(false)
+
+int main() {
+    const auto id=profile_id("OpenXR: A | B\nDVR_PROFILE=0123456789ABCDEF\r\nDone");
+    CHECK(id==L"0123456789ABCDEF");
+    CHECK(profile_id("DVR_PROFILE=0123456789ABCDEF\nDVR_PROFILE=0123456789ABCDEF").empty());
+    CHECK(profile_id("xDVR_PROFILE=0123456789ABCDEF").empty());
+    CHECK(profile_id("DVR_PROFILE=0123456789ABCDE/").empty());
+    CHECK(Options{}.args(Task::Launch,L"..\\Preferences-XR").empty());
+    const auto dir=fs::temp_directory_path()/("DetroitVR-Desktop-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    CHECK(fs::create_directory(dir));
+    const auto config=dir/L"Desktop.ini";
+    for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<3;++mode)
+    for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<5;++resolve) {
+        Options o{runtime,mode,transfer,resolve};
+        CHECK(o.valid() && o.save(config) && Options::read(config)==o);
+        CHECK(o.args(Task::Check).ends_with(L"-CheckOnly"));
+        CHECK(o.args(Task::Detect).empty()!=o.portable());
+        CHECK(o.args(Task::Launch).empty()==o.portable());
+        auto args=o.args(Task::Launch,id);
+        CHECK(!args.empty() && args.ends_with(id)==o.portable());
+        CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
+        CHECK(args.find_first_not_of(L" -0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==args.npos);
+    }
+    std::ofstream(config)<<"DetroitVR-Desktop-1 0 0 0 0 -File test";
+    CHECK(Options::read(config)==Options{});
+    Options invalid;
+    invalid.runtime=-1;
+    CHECK(invalid.args(Task::Launch,id).empty() && !invalid.save(config));
+    Profile profile;
+    profile.load(dir,Options{});
+    CHECK(!profile.writable && !profile.save());
+    StockPreferences seed{};
+    seed.current.hud.hint_lift=2;
+    CHECK(preferences::save(dir/L"Preferences-OpenXR.ini",seed));
+    profile.load(dir,Options{},id);
+    CHECK(!profile.dirty() && profile.value==seed && !profile.existed);
+    CHECK(profile.file.filename()==headset_filename(id));
+    for(auto which:{Preset::Seated,Preset::Standing,Preset::Cinema,Preset::Close}) {
+        apply(profile.value.current,which);
+        CHECK(profile.value.valid() && profile.value.current.hud==seed.current.hud);
+    }
+    CHECK(profile.dirty() && profile.save() && !profile.dirty());
+    CHECK(preferences::save(profile.file,seed));
+    CHECK(!profile.save() && preferences::load(profile.file)==seed);
+    profile.load(dir,Options{2});
+    CHECK(profile.writable && profile.value==StockPreferences{});
+    std::ofstream(profile.file)<<"unknown format";
+    CHECK(!profile.save());
+    profile.load(dir,Options{2});
+    CHECK(!profile.writable && !profile.save());
+    profile.load(dir,Options{3});
+    CHECK(profile.writable && profile.file.filename()==L"Preferences-Simulator.ini");
+    auto i=Interval::parse("log Stock XR interval ms=2000 panels=0 newAfrPairs=121 longestGapUs=110000 directResolves=110");
+    CHECK(i && i->rate()==60.5f && i->gap_us==110000 && i->direct==110);
+    CHECK(!Interval::parse("Stock XR interval ms=1000 panels=1 newAfrPairs=43"));
+    CHECK(!Interval::parse("Stock XR interval ms=0 newAfrPairs=99"));
+    CHECK(!Interval::parse("Stock XR interval ms=5 newAfrPairs=4294967296"));
+    StockPerformance before{600,10,15,1,80,true},after{200,10,40,1,53,true};
+    before.append({});
+    after.append(before);
+    CHECK(after.history[34]==600 && after.history[35]==200);
+    for(auto name:{L"Desktop.ini",L"Preferences-OpenXR.ini",L"Preferences-WMR.ini"}) fs::remove(dir/name);
+    fs::remove(dir/headset_filename(id));
+    CHECK(fs::remove(dir));
+    return 0;
+}

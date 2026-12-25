@@ -284,13 +284,22 @@ std::optional<StockNativeRenderView> StockAfrCamera::select(StereoCameraRuntime&
             camera.cpu_frame-m_left_rig->frame!=1) return {};
         origin=m_left_rig->view;
     }
+    std::optional<stereo::Matrix4> prior;
+    if(eye->eye) prior=m_left_rig->damp_from;
+    else if(pose.calibration.damping && !changed && !history_reset && !reference && m_left_rig &&
+            m_left_rig->completed && !m_left_rig->history_reset && m_left_rig->schedule+1==pose.schedule) {
+        const auto& prev=adjacent ? *m_right_sample : *m_left_rig;
+        if(prev.completed && !prev.history_reset && prev.frame+1==camera.cpu_frame &&
+           StockNativeRenderView::continuous(prev.view,authored,units_per_meter)) prior=prev.view;
+    }
     const auto selected=StockNativeRenderView::tracked(authored,pose,eye->eye,units_per_meter,origin,
-        eye->eye ? reference : std::nullopt);
+        eye->eye ? reference : std::nullopt,prior);
     if(!selected) return {};
     if(auto* repeat=StockDisplayRepeat::current) repeat->right_lease=eye->lease;
     if(reference) runtime.note_stock_travel(eye->eye);
     if(!eye->eye) {
         m_left_rig=Rig{authored,pose.schedule,eye->pair,m_cut,camera.cpu_frame,units_per_meter,history_reset,false,incoming};
+        m_left_rig->damp_from=prior;
         m_left_rig->hud=runtime.stock_hud_tuning();
         m_right_sample.reset();
     }

@@ -17,7 +17,8 @@ if "%~1"=="" (
 if errorlevel 1 goto :fail
 "%cmake%" --build build --config Release --target DetroitVRLayer --parallel 4
 if errorlevel 1 goto :fail
-echo DetroitVR ready: "%CD%\build\bin\Start-OpenXR.cmd"
+echo DetroitVR ready: "%CD%\build\bin\DetroitVRLauncher.exe"
+echo Command-line fallback: "%CD%\build\bin\Start-OpenXR.cmd"
 popd
 exit /b 0
 

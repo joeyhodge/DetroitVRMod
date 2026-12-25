@@ -103,6 +103,7 @@ private:
         uint8_t history_reset{};
         bool completed{};
         std::optional<stereo::Matrix4> previous;
+        std::optional<stereo::Matrix4> damp_from;
         StockHudTuning hud{};
     };
     // Only the last authored tick is a one-tick motion reference. It is

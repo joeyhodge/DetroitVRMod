@@ -3035,6 +3035,14 @@ void stock_rotated_window() {
             "only a verified full-width subtitle band follows the lifted viewport, with reversible bounds");
         require(strip && hud && lens.pair==73 && lens.eye==eye && strip->original.width==1920 &&
             ((lens.center_x>.5f)==(eye==0)),"full-lens stereo aware HUD centering");
+        const auto inset=stock_hud_lens(raw,73,eye,{0,0,0,0,3,0});
+        const auto inset_hud=stock_hud_draw(inset,StockHudKind::Screen,viewport,original,viewport);
+        const auto unchanged=stock_hud_draw(inset,StockHudKind::Strip,viewport,original,viewport);
+        const auto fitted=stock_hud_lens(raw,73,eye,{0,0,0,0,0,3});
+        const auto narrow=stock_hud_draw(fitted,StockHudKind::Strip,viewport,original,text_band);
+        require(inset_hud && unchanged && narrow && narrow->clip && inset_hud->adjusted.width<hud->adjusted.width &&
+            unchanged->adjusted.width==strip->adjusted.width && narrow->adjusted.width<strip->adjusted.width,
+            "HUD inset and subtitle inset are independent and preserve the clipped band");
         const float baseline=display_y(strip->adjusted,98.f/1080);
         const auto& v=hud->adjusted;
         require(baseline>.57f && baseline<.63f && v.x>120 && v.x+v.width<1800 &&

@@ -629,6 +629,13 @@ bool OpenXRRuntime::create_vulkan_device() {
         log_vk_result("OpenXR bridge vkCreateFence", fence_result);
         return false;
     }
+    if(m_compute_available && (GetEnvironmentVariableW(L"DETROITVR_STABLE_COLOR",nullptr,0) ||
+        GetEnvironmentVariableW(L"DETROITVR_EXPAND_TILES",nullptr,0))) {
+        if(!m_resolve.warm(m_vk_device,m_vk_get_device_proc_addr)) {
+            m_resolve.release();
+            log::write(log::Level::Warning,"OpenXR resolve warm-up unavailable; retry at scene allocation");
+        }
+    }
     return true;
 }
 
@@ -1094,7 +1101,7 @@ void OpenXRRuntime::destroy_scene_upload() {
     if (m_vk_queue != VK_NULL_HANDLE && m_vk_queue_wait_idle != nullptr) {
         m_vk_queue_wait_idle(m_vk_queue);
     }
-    m_resolve.release();
+    m_resolve.release_images();
     if (m_scene_upload.mapped != nullptr && m_vk_unmap_memory != nullptr && m_vk_device != VK_NULL_HANDLE &&
         m_scene_upload.buffer_memory != VK_NULL_HANDLE) {
         m_vk_unmap_memory(m_vk_device, m_scene_upload.buffer_memory);
@@ -1221,6 +1228,8 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
     if(m_compute_available && (stable || expand)) {
         if(m_resolve.prepare(m_vk_device,m_vk_get_device_proc_addr,properties,byte_size)) {
             m_resolve.temporal=stable;
+            m_resolve.budget.adaptive=stable &&
+                GetEnvironmentVariableW(L"DETROITVR_ADAPTIVE_COLOR",nullptr,0)!=0;
             m_resolve.expand=expand;
             log::write(log::Level::Info,expand ?
                 (stable ? "OpenXR stereo color resolve prepared: temporal + Native width" :
@@ -3620,13 +3629,22 @@ void OpenXRRuntime::select_stock_transfer(const GameVulkanCopyContext& game,Stoc
     // retired. Its staged left can still be waiting for the right eye.
     if(!gpu::reserve(slot.lane,slot.spares)) return;
     if(!slot.lane) {
-        auto lane=std::make_shared<gpu::Lane>();
-        lane->game={game.device,game.queue_family,game.get_device_proc_addr};
-        lane->xr={m_vk_device,m_queue_family,m_vk_get_device_proc_addr};
         VkPhysicalDeviceMemoryProperties g{},x{};
         game.get_memory_properties(game.physical_device,&g);
         m_vk_get_memory_properties(m_vk_physical_device,&x);
-        if(!lane->build(m_game_scene_capture.byte_size,g,x)) {
+        const auto prepare=[&](bool storage) -> std::shared_ptr<gpu::Lane> {
+            auto lane=std::make_shared<gpu::Lane>();
+            lane->game={game.device,game.queue_family,game.get_device_proc_addr};
+            lane->xr={m_vk_device,m_queue_family,m_vk_get_device_proc_addr};
+            if(!lane->build(m_game_scene_capture.byte_size,g,x,storage)) return {};
+            return lane;
+        };
+        // A combined storage/transfer allocation can fail even when the
+        // driver advertised the feature. Retry the original transfer usage.
+        std::shared_ptr<gpu::Lane> lane;
+        if(m_xr_access.storage && game.gpu_access.storage) lane=prepare(true);
+        if(!lane) lane=prepare(false);
+        if(!lane) {
             m_gpu_unavailable=true;
             log::write(log::Level::Warning,"GPU copy: Win32 buffer or semaphore import failed; using host");
             return;
@@ -4121,14 +4139,16 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
     const auto gpu_us=uint32_t(o.gpu_upload_samples ? o.gpu_upload_us/o.gpu_upload_samples : 0);
     out<<" uploadGpuUs="<<gpu_us<<" gpuSources="<<o.gpu_sources<<" hostSources="<<o.host_sources
        <<" probeBytes="<<o.probe_bytes<<" resolvePairs="<<o.resolved<<" temporalPairs="<<o.blended
-       <<" expandedTiles="<<o.wide_tiles<<" idleRenewals="<<o.idle_renewals
+       <<" directResolves="<<o.direct_resolves<<" expandedTiles="<<o.wide_tiles<<" idleRenewals="<<o.idle_renewals
        <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits;
     const auto missed=o.delivery_guard+o.expired+o.late_pairs;
     if(!o.panels) m_delivery_monitor.report(out,now,o.longest_gap_us,missed);
     {
         std::lock_guard lock{m_stats_mutex};
+        const auto previous=m_stats;
         m_stats={uint32_t((o.pairs-std::min(o.pairs,o.late_pairs))*10000/ms),uint32_t(p95(o.queue_ms)),
             StockDeliveryMonitor::ms(o.longest_gap_us),uint32_t(missed),gpu_us,!o.panels && o.pairs>0};
+        m_stats.append(previous);
     }
     if(reports) reports->add(out.str());
     else log::write(log::Level::Info,out.str());
@@ -4669,9 +4689,11 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     const auto full_width=scene.extent.width;
     const auto max_width=std::min(m_swapchains[0].width,m_swapchains[1].width);
     auto shape=gpu::Shape::make(source,scene,paired_atlas,max_width,m_resolve.expand);
+    const bool temporal=m_resolve.temporal && !m_resolve.budget.paused;
+    const bool vignette=m_resolve.temporal && m_scene_upload.stock[0].shot.tuning.vignette;
     const bool resolve=stock && m_pair_pacing && m_resolve.pipeline && shape.width &&
         m_resolve.bytes==m_scene_upload.byte_size && !m_scene_upload.stock[1].menu_painted &&
-        (m_resolve.temporal || shape.dst_width>shape.width);
+        (temporal || vignette || shape.dst_width>shape.width);
     if(!resolve) m_resolve.history={};
     if(paired_atlas) {
         if(full_width<2) return false;
@@ -4698,7 +4720,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin_info.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if(m_vk_begin_command_buffer(m_command_buffer,&begin_info)!=VK_SUCCESS) return false;
-    bool measure=m_performance_requested.load(std::memory_order_relaxed);
+    bool measure=m_performance_requested.load(std::memory_order_relaxed) || m_resolve.budget.adaptive;
 #ifdef DETROITVR_PROFILE
     DVR_EVENT(measure=true);
 #endif
@@ -4707,17 +4729,22 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     m_upload_timing.begin(m_command_buffer,measure);
 
     gpu::Handoff handoff;
+    const auto& left_lane=m_scene_upload.stock[0].lane;
+    const auto& right_lane=m_scene_upload.stock[1].lane;
+    const bool direct_resolve=resolve && left_lane && right_lane && left_lane->storage && right_lane->storage;
+    const auto xr_access=direct_resolve ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT;
     if(stock) {
         if(!handoff.add(m_scene_upload.stock[0].lane) ||
            (!paired_atlas && !handoff.add(m_scene_upload.stock[1].lane)) ||
            (paired_atlas && m_scene_upload.stock[0].lane!=m_scene_upload.stock[1].lane)) return false;
         for(uint32_t n=0;n<handoff.count;++n)
-            gpu::Lane::transfer(handoff.pins[n]->xr,m_vk_cmd_pipeline_barrier,m_command_buffer,true,VK_ACCESS_TRANSFER_READ_BIT);
+            gpu::Lane::transfer(handoff.pins[n]->xr,m_vk_cmd_pipeline_barrier,m_command_buffer,true,xr_access);
     }
     if(resolve) {
         auto shot=m_scene_upload.stock[0].shot;
         shot.last=m_scene_upload.stock[1].shot.last;
-        shape.reuse=m_resolve.temporal && m_resolve.history.begin(shot,shape);
+        shape.vignette=vignette ? uint32_t(shot.tuning.vignette) : 0;
+        shape.reuse=temporal && m_resolve.history.begin(shot,shape);
         std::array<VkBuffer,2> inputs{};
         std::array<VkDeviceSize,2> offsets{};
         for(unsigned i=0;i<2;++i) {
@@ -4725,7 +4752,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             inputs[i]=lane ? lane->xr.buffer : m_scene_upload.buffer;
             offsets[i]=lane || paired_atlas ? 0 : i*m_scene_upload.byte_size;
         }
-        m_resolve.record(m_command_buffer,inputs,offsets,paired_atlas,shape);
+        m_resolve.record(m_command_buffer,inputs,offsets,paired_atlas,shape,direct_resolve);
     }
     // The intermediate image is reused only after the previous eye's blit
     // has finished reading it. Both eye swapchains remain acquired throughout.
@@ -4830,7 +4857,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             &eye_to_color);
     }
     for(uint32_t n=0;n<handoff.count;++n)
-        gpu::Lane::transfer(handoff.pins[n]->xr,m_vk_cmd_pipeline_barrier,m_command_buffer,false,VK_ACCESS_TRANSFER_READ_BIT);
+        gpu::Lane::transfer(handoff.pins[n]->xr,m_vk_cmd_pipeline_barrier,m_command_buffer,false,xr_access);
     m_upload_timing.end(m_command_buffer);
     if(m_vk_end_command_buffer(m_command_buffer)!=VK_SUCCESS) return false;
     const bool ok=submit_openxr_commands_and_wait("OpenXR sequential scene upload submission",&handoff);
@@ -4841,6 +4868,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         stats.gpu_sources+=handoff.count;
         if(resolve) {
             ++stats.resolved;
+            stats.direct_resolves+=direct_resolve;
             stats.blended+=shape.reuse;
             stats.wide_tiles+=shape.dst_width>shape.width;
         }
@@ -4852,6 +4880,16 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     if(const auto sample=m_upload_timing.collect(m_vk_device,false)) {
         m_stock_outcomes.gpu_upload_us+=uint64_t(*sample*1000);
         ++m_stock_outcomes.gpu_upload_samples;
+        if(stock && !m_scene_upload.stock[1].menu_painted) {
+            auto& budget=m_resolve.budget;
+            const bool before=budget.paused;
+            budget.sample(*sample,m_predicted_hz.load(std::memory_order_relaxed));
+            if(before!=budget.paused) {
+                m_resolve.history={};
+                log::write(log::Level::Info,budget.paused ?
+                    "Adaptive XR: temporal filter paused" : "Adaptive XR: temporal filter restored");
+            }
+        }
     }
     m_scene_upload.image_layout=layout;
     if(scene.offset.x || scene.offset.y) ++m_stock_outcomes.cropped;
@@ -6516,6 +6554,7 @@ void OpenXRRuntime::destroy_vulkan_device() {
     }
     m_upload_timing.release(m_vk_device);
     destroy_scene_upload();
+    m_resolve.release();
     destroy_ui_upload();
     if (m_submission_fence != VK_NULL_HANDLE &&
         m_vk_destroy_fence != nullptr &&

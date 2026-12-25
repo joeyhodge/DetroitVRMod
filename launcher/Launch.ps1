@@ -4,7 +4,8 @@ param(
     [ValidateSet('OpenXR','SteamVR','WMR','Simulator')][string]$Mode='OpenXR',
     [ValidateSet('Ask','Native','Synced','AFR')][string]$Stereo='Ask',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
-    [ValidateSet('Balanced','Spatial','Temporal','Off')][string]$Resolve='Balanced',
+    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive')][string]$Resolve='Balanced',
+    [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
     [switch]$CheckOnly,
@@ -14,6 +15,7 @@ $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
 $portable=$Mode -in 'OpenXR','SteamVR'
+if ($ExpectedProfile -and !$portable) {throw 'Only OpenXR and SteamVR have a hardware profile ID.'}
 if ($ProbeOnly -and ($CheckOnly -or !$portable)) {throw 'Use -ProbeOnly by itself with OpenXR or SteamVR.'}
 if (![Environment]::Is64BitProcess) { throw 'Start from 64-bit Windows Explorer.' }
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -157,8 +159,9 @@ function New-DetroitLaunch {
     $vars['SteamGameId']='1222140'
     $vars['DETROITVR_CONFIG']=$profilePath
     if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
-    if ($Resolve -in 'Balanced','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
-    if ($Resolve -in 'Balanced','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
+    if ($Resolve -eq 'Adaptive') {$vars['DETROITVR_ADAPTIVE_COLOR']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
     $vars['DETROITVR_LOG_PATH']=Join-Path $run 'detroitvr.log'
     $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$Mode.ini"
     $vars['VK_LAYER_PATH']=$bin
@@ -233,6 +236,9 @@ if ($portable) {
     try {$id=Get-HeadsetProfile $start} catch {
         [Console]::Error.WriteLine($_.Exception.Message)
         exit 1
+    }
+    if ($ExpectedProfile -and $ExpectedProfile -cne $id) {
+        throw 'Headset or runtime changed. Detect the headset again before launching.'
     }
     $vars['DETROITVR_PROFILE_ID']=$id
     $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-XR-$id.ini"

@@ -13,6 +13,12 @@ namespace detroitvr {
 struct StockPerformance {
     uint32_t pairs_x10{}, queue_p95_ms{}, gap_ms{}, missed{}, upload_us{};
     bool active{};
+    std::array<uint16_t,36> history{};
+    void append(const StockPerformance& previous) noexcept {
+        if(!active) return;
+        std::copy(previous.history.begin()+1,previous.history.end(),history.begin());
+        history.back()=uint16_t(std::min(pairs_x10,65535u));
+    }
     bool operator==(const StockPerformance&) const = default;
 };
 

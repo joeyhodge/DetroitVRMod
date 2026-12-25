@@ -73,6 +73,29 @@ int main() {
     right_input.renderer_sources[4]=bumped;
     CHECK(stock_plan.prepare(right_input,stock_mapping));
     CHECK(stock_plan.family()->authored.view==left->authored);
+    {
+        auto comfort=tracked;
+        comfort.calibration.damping=3;
+        auto prior=left->authored;
+        prior[12]+=.01f;
+        auto l=StockNativeRenderView::tracked(left->authored,comfort,0,1.f,{},{},prior);
+        auto r=StockNativeRenderView::tracked(bumped,comfort,1,1.f,left->authored,{},prior);
+        CHECK(l && r && l->matches(comfort) && r->matches(comfort) && l->comfort_origin==r->comfort_origin);
+        CHECK(l->comfort_origin && *l->comfort_origin!=left->authored);
+        CHECK(std::abs(glm::length(glm::vec3(world(r->applied)[3]-world(l->applied)[3]))-.064f)<1e-5f);
+        auto checked=right_input;
+        checked.pose=std::make_shared<const CameraRenderPose>(comfort);
+        checked.stock_render_view=r;
+        NativeCameraCullingPlan adjusted;
+        CHECK(adjusted.prepare(checked,stock_mapping));
+        CHECK(adjusted.family()->authored.view==*r->comfort_origin);
+        prior[12]+=2.f;
+        CHECK(!StockNativeRenderView::tracked(left->authored,comfort,0,1.f,{},{},prior));
+        comfort.calibration.horizon=1;
+        const auto tilt=glm::rotate(glm::mat4(1.f),.10f,glm::vec3{0,0,1});
+        const auto level=StockNativeRenderView::steady_rig(tilt,comfort.calibration,1.f,{});
+        CHECK(std::abs(level[1][0])<1e-5f);
+    }
     // A three-metre orbit can move over half a metre per game tick.
     // The renderer must still use exactly one centre for both eyes.
     const auto orbit=[](float degrees,float radius=3.f) {

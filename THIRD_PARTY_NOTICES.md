@@ -3,8 +3,9 @@
 - [Dear ImGui](https://github.com/ocornut/imgui/tree/1ddd7ee13d12cf2663ca175141e38398fab39711),
   v1.93.1, pinned revision `1ddd7ee13d12cf2663ca175141e38398fab39711`.
   The unmodified core and built-in font are included under
-  [the upstream MIT license](dependencies/vendor/imgui/LICENSE.txt). No example,
-  docking, OS input, or Vulkan renderer backend is linked.
+  [the upstream MIT license](dependencies/vendor/imgui/LICENSE.txt). The standalone
+  desktop launcher also uses the unmodified Win32 and DirectX 11 backends at the
+  same revision. Neither backend is linked into the game layer.
 
 Pinned dependencies are either source in `dependencies/vendor` or fetched
 by CMake with the revisions and archive checksums in `cmake/Dependencies.cmake`

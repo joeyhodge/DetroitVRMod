@@ -48,6 +48,7 @@ struct Shot {
 
 struct Shape {
     uint32_t pitch{},stride{},left0{},right0{},width{},height{},dst_width{},reuse{};
+    uint32_t vignette{};
     bool operator==(const Shape&) const = default;
     static Shape make(VkExtent2D src,VkRect2D area,bool packed,uint32_t max_width,bool expand) noexcept {
         if(!src.width || !src.height || src.width>16384 || src.height>16384 ||
@@ -80,6 +81,24 @@ struct History {
     }
 };
 
+// Opt-in. Only shed the history filter, never vary the lens, eye layout,
+// or reconstruction width. Outliers (including one-off cuts) don't count.
+struct ResolveBudget {
+    bool adaptive{},paused{};
+    uint32_t expensive{},light{};
+    void sample(double ms,uint32_t hz_x10) noexcept {
+        if(!adaptive || !(ms>0 && ms<1000)) return;
+        const auto limit=hz_x10>=600 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
+        if(!paused) {
+            expensive=ms>limit ? expensive+1 : 0;
+            if(expensive>=8) {paused=true; light=0;}
+        } else {
+            light=ms<.55*limit ? light+1 : 0;
+            if(light>=180) {paused=false; expensive=0;}
+        }
+    }
+};
+
 struct Resolve {
     // Optics and the engine's private history never touch these allocations.
     // Only a stereo pair acknowledged by xrEndFrame can seed the next pass.
@@ -93,6 +112,7 @@ struct Resolve {
     VkDescriptorSet set{};
     VkPipelineLayout pipeline_layout{};
     VkPipeline pipeline{};
+    PFN_vkUpdateDescriptorSets update{};
     PFN_vkCmdCopyBuffer copy{};
     PFN_vkCmdBindPipeline bind{};
     PFN_vkCmdBindDescriptorSets descriptor{};
@@ -100,11 +120,14 @@ struct Resolve {
     PFN_vkCmdDispatch dispatch{};
     PFN_vkCmdPipelineBarrier barrier{};
     History history{};
+    ResolveBudget budget{};
     bool expand{},temporal{};
 
     template<class T> T fn(const char* name) const {return reinterpret_cast<T>(get(device,name));}
+    bool warm(VkDevice,PFN_vkGetDeviceProcAddr);
+    void release_images();
     bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize);
     void release();
-    void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape);
+    void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,bool direct=false);
 };
 } // namespace detroitvr::gpu
