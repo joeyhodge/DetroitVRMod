@@ -106,6 +106,10 @@ add_test(NAME DetroitVRQuanticUploadSlice COMMAND DetroitVRQuanticUploadSliceTes
 add_executable(DetroitVRCameraRenderIdentityTests tests/CameraRenderIdentityTests.cpp src/runtime/CameraRenderIdentity.cpp)
 target_include_directories(DetroitVRCameraRenderIdentityTests PRIVATE src ${openxr_headers_SOURCE_DIR}/include ${glm_headers_SOURCE_DIR})
 add_test(NAME DetroitVRCameraRenderIdentity COMMAND DetroitVRCameraRenderIdentityTests)
+add_executable(DetroitVRStockMonoTests tests/StockMonoTests.cpp src/runtime/CameraRenderIdentity.cpp)
+target_include_directories(DetroitVRStockMonoTests PRIVATE src ${openxr_headers_SOURCE_DIR}/include
+    ${vulkan_headers_SOURCE_DIR}/include ${glm_headers_SOURCE_DIR})
+add_test(NAME DetroitVRStockMono COMMAND DetroitVRStockMonoTests)
 add_executable(DetroitVRPrivateCameraRecordingOwnerTests tests/PrivateCameraRecordingOwnerTests.cpp
     src/engine/PrivateCameraRecordingOwner.cpp src/engine/PrivateCameraGpuBatch.cpp src/runtime/CameraRenderIdentity.cpp
     src/engine/PrivateCameraTransaction.cpp src/common/QuanticCameraBlocks.cpp

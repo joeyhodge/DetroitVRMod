@@ -34,7 +34,7 @@ checksum beside the archive detects damage, not an untrusted source.
 Use a trusted run and a new writable directory for every upgrade:
 
 ```powershell
-$zip = @(Get-ChildItem -File DetroitVR-r135-win64-*.zip)
+$zip = @(Get-ChildItem -File DetroitVR-r136-win64-*.zip)
 if ($zip.Count -ne 1) { throw 'Choose a directory containing just one build' }
 $zip = $zip[0]
 $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash
@@ -88,7 +88,7 @@ Vulkan GPU, add `-LE hardware` to CTest. To list excluded tests, use
    .\tools\Test-Simulator.ps1 -Build build -SdkBin "$env:VULKAN_SDK\Bin"
    ```
 
-   This runs all six synthetic mode/binding combinations with synchronization
+   This runs all eight synthetic mode/binding combinations with synchronization
    validation and saves per-case output in `build\xr-check-...`. Add `-CpuSync`
    to exercise the simulator's slower compatibility path instead of its shared
    timeline fence. These switches are local to the test processes. This tests

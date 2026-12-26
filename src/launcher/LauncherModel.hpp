@@ -7,7 +7,7 @@
 namespace detroitvr::desktop {
 namespace fs=std::filesystem;
 inline constexpr const char* runtimes[]{"OpenXR","SteamVR","WMR","Simulator"};
-inline constexpr const char* modes[]{"Synced","Native","AFR"};
+inline constexpr const char* modes[]{"Synced","Native","AFR","Mono"};
 inline constexpr const char* transfers[]{"Auto","Host"};
 inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity"};
 inline constexpr const char* sceneScales[]{"Game","110","120","125","150"};
@@ -15,12 +15,13 @@ inline constexpr const char* nativeOutputs[]{"Desktop","1296","1440"};
 
 enum class Task { Check, Detect, Launch };
 struct Options {
-    int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{};
+    int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{}, mono_ui{};
     bool operator==(const Options&) const = default;
     bool portable() const {return runtime<2;}
     bool large_native() const {return stereo==1 && output!=0;}
     bool valid() const {
-        return runtime>=0 && runtime<4 && stereo>=0 && stereo<3 && transfer>=0 &&
+        return runtime>=0 && runtime<4 && stereo>=0 && stereo<int(std::size(modes)) && transfer>=0 &&
+            mono_ui>=0 && mono_ui<=1 &&
             transfer<2 && resolve>=0 && resolve<int(std::size(resolves)) &&
             scene>=0 && scene<int(std::size(sceneScales)) &&
             output>=0 && output<int(std::size(nativeOutputs));
@@ -30,7 +31,10 @@ struct Options {
         std::string tag;
         Options state;
         if(!(in>>tag>>state.runtime>>state.stereo>>state.transfer>>state.resolve)) return {};
-        if(tag=="DetroitVR-Desktop-3") {
+        if(tag!="DetroitVR-Desktop-4" && state.stereo>=3) return {};
+        if(tag=="DetroitVR-Desktop-4") {
+            if(!(in>>state.scene>>state.output>>state.mono_ui)) return {};
+        } else if(tag=="DetroitVR-Desktop-3") {
             if(!(in>>state.scene>>state.output)) return {};
         } else if(tag=="DetroitVR-Desktop-2") {
             if(!(in>>state.scene)) return {};
@@ -44,7 +48,7 @@ struct Options {
         auto tmp=file;
         tmp+=L".new";
         std::ofstream out(tmp);
-        out<<"DetroitVR-Desktop-3 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<'\n';
+        out<<"DetroitVR-Desktop-4 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui<<'\n';
         out.close();
         std::error_code ec;
         if(!out) return false;
@@ -57,6 +61,7 @@ struct Options {
         std::string s=std::string(" -Mode ")+runtimes[runtime]+" -Stereo "+modes[stereo]+
             " -Transfer "+transfers[transfer]+" -Resolve "+resolves[resolve];
         if(task!=Task::Detect) {
+            if(stereo==3 && mono_ui) s+=" -MonoUI Projection";
             if(large_native()) s+=" -NativeOutput "+std::string(nativeOutputs[output]);
             else if(scene) s+=" -SceneScale "+std::string(sceneScales[scene]);
         }

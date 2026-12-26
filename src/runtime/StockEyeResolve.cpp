@@ -123,7 +123,7 @@ void Resolve::release_images() {
 }
 
 void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
-                     const std::array<VkDeviceSize,2>& offsets,bool packed,Shape shape,bool direct) {
+                     const std::array<VkDeviceSize,2>& offsets,bool packed,Shape shape,bool direct,bool mono) {
     const auto order=[&](VkPipelineStageFlags from,VkPipelineStageFlags to,VkAccessFlags before,VkAccessFlags after) {
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         b.srcAccessMask=before;b.dstAccessMask=after;
@@ -139,17 +139,18 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     // The previous XR submission fence has retired before command buffer
     // reset. Update the two input bindings now, never while a pair is pending.
     // Separate views avoid unaligned offsets for odd-sized stereo captures.
+    const bool shared=packed || mono;
     if(!direct) {
-        for(unsigned i=0;i<(packed ? 1u : 2u);++i) {
+        for(unsigned i=0;i<(shared ? 1u : 2u);++i) {
             VkBufferCopy region{offsets[i],i*bytes,bytes};
             copy(cmd,inputs[i],source,1,&region);
         }
         order(transfer,compute,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
-    } else if(!packed) shape.right0-=shape.stride;
+    } else if(!shared) shape.right0-=shape.stride;
     VkDescriptorBufferInfo buffers[2]{};
     VkWriteDescriptorSet writes[2]{};
     for(unsigned i=0;i<2;++i) {
-        buffers[i]=direct ? VkDescriptorBufferInfo{inputs[packed ? 0u : i],0,bytes} :
+        buffers[i]=direct ? VkDescriptorBufferInfo{inputs[shared ? 0u : i],0,bytes} :
                             VkDescriptorBufferInfo{source,0,2*bytes};
         auto& w=writes[i];
         w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -163,7 +164,7 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
     descriptor(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout,0,1,&set,0,nullptr);
     push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);
-    dispatch(cmd,(shape.dst_width+15)/16,(shape.height+7)/8,2);
+    dispatch(cmd,(shape.dst_width+15)/16,(shape.height+7)/8,mono ? 1u : 2u);
     order(compute,transfer,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
 }
 } // namespace detroitvr::gpu

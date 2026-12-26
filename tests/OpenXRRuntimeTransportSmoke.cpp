@@ -1,5 +1,6 @@
 #include "runtime/OpenXRRuntime.hpp"
 #include "runtime/StockAtlasViews.hpp"
+#include "runtime/StockMonoUi.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
 #include "runtime/StockDisplayMode.hpp"
 #include "common/Log.hpp"
@@ -79,6 +80,8 @@ struct OpenXRRuntimeTestHarness {
         if(!r.m_pair_pacing || !r.m_swapchains[0].handle || !r.m_swapchains[1].handle ||
            r.m_swapchains[0].handle==r.m_swapchains[1].handle) return false;
         const bool packed=single_display(stock_display_launch.load());
+        const bool mono=stock_mono();
+        if(mono!=(mode==L"Mono") || (mono && !r.m_mono_project_ui)) return false;
         constexpr uint32_t width=640,height=360;
         const VkExtent2D extent{packed ? width*2 : width,height};
         if(!r.create_scene_upload(extent,VK_FORMAT_B8G8R8A8_UNORM)) return false;
@@ -91,6 +94,7 @@ struct OpenXRRuntimeTestHarness {
             auto& eye=upload.stock[i];
             eye.scene={{},extent};
             eye.paired_atlas=packed;
+            eye.centered_mono=mono;
             eye.schedule=eye.pair=1;
             for(unsigned y=0;y<height;++y)
                 std::fill_n(pixels+y*extent.width+i*width*(packed ? 1 : height),width,i ? 0xff0e3124u : 0xff24310eu);
@@ -150,6 +154,12 @@ struct OpenXRRuntimeTestHarness {
                 std::cerr<<"Incompatible native eye basis.\n";
                 return false;
             }
+            CameraRenderPose center{};
+            std::optional<StockMonoProjection> optics;
+            if(mono) {
+                if(!make_camera_render_pose(1,1,accepted+1,end.displayTime,state.viewStateFlags,views,
+                    {{0,0,0,1},{}},center) || !(optics=StockMonoProjection::prepare(center))) return false;
+            }
             XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             std::array<uint32_t,2> indices{};
             for(unsigned i=0;i<2;++i) {
@@ -160,9 +170,9 @@ struct OpenXRRuntimeTestHarness {
             std::array<XrExtent2Di,2> written{};
             copied=blitted=0;
             const uint64_t sequence=accepted+1;
-            const uint64_t tick=packed ? sequence : 2*sequence-1;
+            const uint64_t tick=(packed || mono) ? sequence : 2*sequence-1;
             if(resolve) for(unsigned eye=0;eye<2;++eye) {
-                const auto source=tick+(packed ? 0 : eye);
+                const auto source=tick+(packed || mono ? 0 : eye);
                 upload.stock[eye].shot={1,1,1,1,1,1,sequence,source,source,frame.predictedDisplayTime};
             }
             if(!r.upload_sequential_scene_to_swapchains(indices,true,written)) return false;
@@ -171,7 +181,7 @@ struct OpenXRRuntimeTestHarness {
             for(unsigned i=0;i<2;++i) {
                 const auto& sc=r.m_swapchains[i];
                 const auto& op=copies[i];
-                const auto offset=resolve ? i*upload.byte_size : i*4ull*width*(packed ? 1 : height);
+                const auto offset=mono ? 0 : resolve ? i*upload.byte_size : i*4ull*width*(packed ? 1 : height);
                 matched &= op.offset==offset && op.source==(resolve ? r.m_resolve.result : upload.buffer) &&
                     op.target==sc.images[indices[i]].image && (blitted || op.pitch==(resolve ? 0u : extent.width)) &&
                     written[i].width==int32_t(blitted ? sc.width : expanded) &&
@@ -184,14 +194,34 @@ struct OpenXRRuntimeTestHarness {
                 view.fov=views[i].fov;
                 view.subImage.swapchain=sc.handle;
                 view.subImage.imageRect.extent=written[i];
+                if(mono) {
+                    view.pose=center.views[i].pose;
+                    matched &= optics->crop(i,written[i],view.subImage.imageRect,view.fov);
+                }
             }
             XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
             layer.space=r.m_local_space;
             layer.viewCount=2;
             layer.views=projections.data();
-            const auto* base=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+            const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer),nullptr};
             end.layerCount=matched ? 1 : 0;
-            end.layers=&base;
+            end.layers=layers;
+            XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+            StockMonoUi panel;
+            if(mono && resolve) {
+                if(!accepted) {
+                    r.m_ui_quad_enabled=true;
+                    r.m_ui_width=1280;r.m_ui_height=720;
+                    r.m_ui_rgba.resize(1280*720*4);
+                }
+                const auto menu=r.m_stock_menu.snapshot();
+                if(!menu || !r.upload_ui_overlay(menu) || !r.make_settings_quad(views,quad)) return false;
+                if(accepted>=30) {
+                    if(!panel.project(quad,views,r.m_local_space,r.m_view_space,r.m_ui_width,r.m_ui_height)) return false;
+                    layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel.layer);
+                } else layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+                if(matched) end.layerCount=2;
+            }
             const auto result=r.m_end_frame(r.m_session,&end);
             if(result!=XR_SUCCESS || !matched) {
                 std::cerr<<"Transfer match="<<matched<<" xrEndFrame="<<result<<"\n";
@@ -212,7 +242,7 @@ struct OpenXRRuntimeTestHarness {
             if(o.resolved!=accepted || !o.blended || o.wide_tiles!=(packed ? accepted : 0)) return false;
         }
         std::cerr<<(resolve ? "Simulator stock: " : "SteamVR null: ")
-                 <<(packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted
+                 <<(mono ? "Mono" : packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted
                  <<" scale="<<scale<<"% "<<(blitted ? "blit" : "direct")<<" cadence_x10="<<r.m_predicted_hz.load()
                  <<" display_x10="<<r.m_refresh_hz.load()<<" headsetPage="<<snapshot<<" gpuTimings="<<timers<<"\n";
         return accepted==60 && r.m_predicted_hz.load()!=0 && snapshot && !r.m_stock_menu.snapshot() &&
@@ -340,7 +370,7 @@ int wmain(int argc,wchar_t** argv) try {
     const bool resolve=argc>option && std::wstring_view(argv[option])==L"--stock-resolve";
     if(argc<2 || ((pair || resolve) && argc!=option+2)) {
         std::cerr<<"usage: DetroitVROpenXRTransportSmoke <portable openxr_simulator.json> "
-                   "[--legacy-rgba] [--stock-resolve Native|Synced|AFR | --pair matrix.pair | [--test-stop] [width-height-bgra.bin ...]]\n";
+                   "[--legacy-rgba] [--stock-resolve Native|Synced|AFR|Mono | --pair matrix.pair | [--test-stop] [width-height-bgra.bin ...]]\n";
         return 2;
     }
     const auto manifest=std::filesystem::canonical(argv[1]);
@@ -350,16 +380,18 @@ int wmain(int argc,wchar_t** argv) try {
     if(legacy) detroitvr::OpenXRRuntimeTestHarness::require_legacy_rgba(r);
     if(resolve) {
         const std::wstring_view mode=argv[option+1];
-        if((mode!=L"Native" && mode!=L"Synced" && mode!=L"AFR") ||
+        if((mode!=L"Native" && mode!=L"Synced" && mode!=L"AFR" && mode!=L"Mono") ||
            !GetEnvironmentVariableW(L"SIMXR_DATA_DIR",nullptr,0) ||
            !SetEnvironmentVariableW(L"SIMXR_AUTOMATION_ONLY",L"1") ||
            !SetEnvironmentVariableW(L"DETROITVR_SIMULATE_WMR_PACING",L"1") ||
            !SetEnvironmentVariableW(L"DETROITVR_GPU_COPY",L"1") ||
            !SetEnvironmentVariableW(L"DETROITVR_STABLE_COLOR",L"1")) return 2;
         if(mode==L"Native" && !SetEnvironmentVariableW(L"DETROITVR_EXPAND_TILES",L"1")) return 2;
+        if(mode==L"Mono" && (!SetEnvironmentVariableW(L"DETROITVR_SIMULATOR_REPEAT",L"mono") ||
+            !SetEnvironmentVariableW(L"DETROITVR_MONO_UI",L"1"))) return 2;
         using Route=detroitvr::StockDisplayLaunch;
         detroitvr::stock_display_launch.store(mode==L"Native" ? Route::NativeFrame :
-            mode==L"Synced" ? Route::Simulator : Route::Off);
+            mode==L"Mono" ? Route::MonoSimulator : mode==L"Synced" ? Route::Simulator : Route::Off);
         detroitvr::stock_synced_sequential.store(mode==L"Synced");
     }
     if(!r.initialize()) return 1;

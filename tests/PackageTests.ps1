@@ -26,7 +26,8 @@ try {
     if ((Get-Content -LiteralPath "$zip.sha256") -notlike "$hash  *") {throw 'Digest mismatch'}
     $archive=[IO.Compression.ZipFile]::OpenRead($zip)
     try {
-        if (!$archive.GetEntry('Build.json') -or !$archive.GetEntry('DetroitVRLauncher.exe')) {throw 'Missing metadata or GUI'}
+        if (!$archive.GetEntry('Build.json') -or !$archive.GetEntry('DetroitVRLauncher.exe') -or
+            !$archive.GetEntry('Start-Mono.cmd')) {throw 'Missing metadata, GUI or Mono entry point'}
         if ($archive.Entries.FullName -match 'other\.|\.ini$|\.log$|\.pdb$|runs/') {throw 'Local file leaked'}
     } finally {$archive.Dispose()}
     Add-Content -LiteralPath "$copy\detroitvr.toml" -Value 'changed'

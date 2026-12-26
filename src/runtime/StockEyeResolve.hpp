@@ -128,6 +128,7 @@ struct Resolve {
     void release_images();
     bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize);
     void release();
-    void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,bool direct=false);
+    void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,
+                bool direct=false,bool mono=false);
 };
 } // namespace detroitvr::gpu

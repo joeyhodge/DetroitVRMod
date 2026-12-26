@@ -17,7 +17,7 @@ $layer=Get-Item -LiteralPath "$SdkBin\VkLayer_khronos_validation.json"
 $root=New-Item -ItemType Directory -Path (Join-Path $Build ('xr-check-'+[Guid]::NewGuid().ToString('N')))
 Write-Host "Simulator validation logs: $($root.FullName)"
 foreach ($binding in 'current','legacy') {
-    foreach ($mode in 'Native','Synced','AFR') {
+    foreach ($mode in 'Native','Synced','AFR','Mono') {
         $dir=New-Item -ItemType Directory -Path (Join-Path $root.FullName "$binding-$mode")
         $start=[Diagnostics.ProcessStartInfo]::new($exe.FullName)
         $start.WorkingDirectory=$exe.DirectoryName
@@ -61,7 +61,7 @@ foreach ($binding in 'current','legacy') {
                 ($CpuSync -and $text -notmatch 'Simulator fence: CPU fallback')) {
                 throw "Transport or validation failed: $($dir.FullName)\transport.log"
             }
-            Write-Host "$binding $mode : 60 accepted pairs; $([regex]::Match($text,'Simulator fence: [^\r\n]+').Value)"
+            Write-Host "$binding $mode : 60 accepted frames; $([regex]::Match($text,'Simulator fence: [^\r\n]+').Value)"
         } finally {$p.Dispose()}
     }
 }
