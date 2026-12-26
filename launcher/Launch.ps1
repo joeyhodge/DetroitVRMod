@@ -6,6 +6,7 @@ param(
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
     [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity')][string]$Resolve='Balanced',
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
+    [ValidateSet('Desktop','1296','1440')][string]$NativeOutput='Desktop',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
@@ -17,6 +18,9 @@ $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
 if ($SampleAtlas -and (!$sim -or $Stereo -ne 'Native')) {throw 'Use -SampleAtlas only with -Mode Simulator -Stereo Native.'}
+if ($NativeOutput -ne 'Desktop' -and ($Stereo -ne 'Native' -or $SceneScale -ne 'Game')) {
+    throw 'High resolution Native output needs Native stereo and Scene scale = Game setting.'
+}
 $portable=$Mode -in 'OpenXR','SteamVR'
 if ($ExpectedProfile -and !$portable) {throw 'Only OpenXR and SteamVR have a hardware profile ID.'}
 if ($ProbeOnly -and ($CheckOnly -or !$portable)) {throw 'Use -ProbeOnly by itself with OpenXR or SteamVR.'}
@@ -233,6 +237,9 @@ function New-DetroitLaunch {
     $vars['SteamGameId']='1222140'
     $vars['DETROITVR_CONFIG']=$profilePath
     if ($SceneScale -and $SceneScale -ne 'Game' -and !$ProbeOnly) {$vars['DETROITVR_SCENE_PERCENT']=$SceneScale}
+    if ($NativeOutput -and $NativeOutput -ne 'Desktop' -and $render -eq 'Native' -and !$ProbeOnly) {
+        $vars['DETROITVR_NATIVE_OUTPUT']=$NativeOutput
+    }
     if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
     if ($Resolve -eq 'Adaptive') {$vars['DETROITVR_ADAPTIVE_COLOR']='1'}
     if ($Resolve -eq 'Clarity') {$vars['DETROITVR_CLARITY']='1'}
@@ -306,6 +313,13 @@ foreach ($render in 'Native','Synced','AFR') {
     if ($Stereo -ne 'Ask' -and $Stereo -ne $render) { continue }
     $start=New-DetroitLaunch $render
     Write-Host "DetroitVR / $Mode / $render"
+}
+if ($NativeOutput -ne 'Desktop' -and !$ProbeOnly) {
+    $scale=Read-DetroitSceneScale $graphics
+    if ($scale.Scale -ne 1) {throw 'For high resolution Native output, set the game resolution scaling to 100% first.'}
+    & "$bin\DetroitVRHeadset.exe" --check-native-output
+    if ($LASTEXITCODE) {throw 'Vulkan desktop scaling is unavailable. Select Desktop output.'}
+    Write-Host "Native render output requested: ${NativeOutput}p. Desktop window and XR targets unchanged."
 }
 if ($CheckOnly) { Write-Host 'Files and launch setup checked. No headset session or game started.'; return }
 $vars=$start.EnvironmentVariables
@@ -505,6 +519,15 @@ try {
         if ($parts.Count -lt 2) {continue}
         $lines=@($parts[0..($parts.Count-2)])
         foreach ($entry in $lines) {
+            if ($entry -match 'Native output: (.+using desktop resolution)') {
+                Write-Warning $Matches[1]
+            } elseif ($entry -match 'Native delivered: pair=\d+ depthEye=([1-9]\d*x[1-9]\d*) colorEye=\1 tile=([1-9]\d*x[1-9]\d*) ') {
+                $observed="Native per eye: $($Matches[1]) rendered, $($Matches[2]) before XR resolve."
+                if ($observed -ne $deliveryState.NativeSize) {
+                    Write-Host $observed
+                    $deliveryState.NativeSize=$observed
+                }
+            }
             if ($entry -match 'OpenXR requires XR_KHR_|OpenXR refused:|OpenXR bridge initialization failed|Native rejected this eye geometry|OpenXR HMD binding:|No compatible OpenXR|Missing or incompatible openxr_loader') {
                 Write-Host $entry
             }

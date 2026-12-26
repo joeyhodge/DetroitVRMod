@@ -49,6 +49,7 @@ struct InstanceState {
     VkInstance instance{};
     PFN_vkGetInstanceProcAddr next_get_instance_proc_addr{};
     uint32_t api_version{};
+    unsigned output_height{};
 };
 
 struct DeviceState {
@@ -70,6 +71,7 @@ struct DeviceState {
     PFN_vkGetSwapchainImagesKHR get_swapchain_images{};
     PFN_vkAcquireNextImageKHR acquire_next_image{};
     PFN_vkQueuePresentKHR queue_present{};
+    bool output_scaling{};
 };
 
 struct QueueState {

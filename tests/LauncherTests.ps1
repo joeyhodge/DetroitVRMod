@@ -73,6 +73,22 @@ foreach ($SceneScale in 'Game','110','120','125','150') {
 $ProbeOnly=$true
 if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SCENE_PERCENT']) {throw 'Probe inherited scene scale'}
 $ProbeOnly=$false
+$SceneScale='Game'
+$env:DETROITVR_NATIVE_OUTPUT='1440'
+foreach($NativeOutput in 'Desktop','1296','1440') {
+    foreach($renderer in 'Native','Synced','AFR') {
+        $e=(New-DetroitLaunch $renderer).EnvironmentVariables
+        if ($renderer -eq 'Native' -and $NativeOutput -ne 'Desktop') {
+            if ($e['DETROITVR_NATIVE_OUTPUT'] -ne $NativeOutput -or $e['DETROITVR_SCENE_PERCENT']) {
+                throw 'Incorrect Native output selection'
+            }
+        } elseif($e['DETROITVR_NATIVE_OUTPUT']) {throw 'Inherited Native output'}
+    }
+}
+$ProbeOnly=$true
+if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_NATIVE_OUTPUT']) {throw 'Probe inherited Native output'}
+$NativeOutput='Desktop'
+$ProbeOnly=$false
 $SampleAtlas=$true
 if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS'] -ne '1' -or
     (New-DetroitLaunch Synced).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS']) {throw 'Incorrect simulator sample scope'}

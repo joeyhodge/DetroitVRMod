@@ -1,4 +1,5 @@
 #include "common/StockAtlasFrame.hpp"
+#include "common/NativeOutput.hpp"
 #include "runtime/StockEyeContinuity.hpp"
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
@@ -19,6 +20,70 @@ static std::vector<uint32_t> read_spv(const fs::path& file) {
     return words;
 }
 int main(int argc,char** argv) {
+    {
+        constexpr auto high=output::size(1440);
+        constexpr VkExtent2D physical{1904,1041};
+        static_assert(output::same(high,{2560,1440}) && output::same(output::size(1296),{2304,1296}));
+        static_assert(output::size(2160).width==0);
+        static_assert(output::eligible(physical,high) && output::eligible({1920,1017},high));
+        static_assert(!output::eligible({0,0},high) && !output::eligible({1024,576},high) &&
+                      !output::eligible({~0u,~0u},high) && !output::eligible({1080,1920},high) &&
+                      !output::eligible({3440,1440},high) && !output::eligible(high,high));
+        VkSurfacePresentScalingCapabilitiesEXT caps{VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_EXT};
+        caps.minScaledImageExtent={32,32}; caps.maxScaledImageExtent=high;
+        caps.supportedPresentGravityX=caps.supportedPresentGravityY=VK_PRESENT_GRAVITY_CENTERED_BIT_EXT;
+        CHECK(!output::supported(high,caps));
+        caps.supportedPresentScaling=VK_PRESENT_SCALING_ASPECT_RATIO_STRETCH_BIT_EXT;
+        CHECK(output::supported(high,caps));
+        CHECK(output::presentation(&caps).pNext==&caps);
+        --caps.maxScaledImageExtent.width;
+        CHECK(!output::supported(high,caps) && output::supported(output::size(1296),caps));
+        caps.supportedPresentGravityY=0;
+        CHECK(!output::supported(output::size(1296),caps));
+        const auto dev=reinterpret_cast<VkDevice>(1);
+        const auto surf=reinterpret_cast<VkSurfaceKHR>(2);
+        const auto swap=reinterpret_cast<VkSwapchainKHR>(3);
+        const auto other=reinterpret_cast<VkSwapchainKHR>(4);
+        output::State session;
+        const output::Display d{dev,surf,{},physical,high};
+        CHECK(!session.advertise(d,2000));
+        session.ready=true;
+        CHECK(session.advertise(d,2000) && !session.current());
+        CHECK(!session.pending().matches(dev,surf,physical));
+        session.created(d,swap);
+        auto selected=session.current();
+        CHECK(!session.pending().surface);
+        CHECK(!session.advertise({dev,reinterpret_cast<VkSurfaceKHR>(5),{},physical,high},2001));
+        CHECK(session.refresh(selected) && session.refresh(selected) && session.refresh(selected));
+        CHECK(!session.refresh(selected));
+        auto request=physical;
+        CHECK(!selected.adjust(other,high,request) && output::same(request,physical));
+        CHECK(!selected.adjust(swap,physical,request));
+        CHECK(selected.adjust(swap,high,request) && output::same(request,high));
+        CHECK(!selected.adjust(swap,high,request));
+        CHECK(selected.world(physical,{1850,1041},1.f,16.f/9.f));
+        CHECK(!selected.world(physical,{1850,1041},1.2f,16.f/9.f));
+        CHECK(!selected.world(physical,{1850,1041},1.f,1.6f));
+        CHECK(!selected.world(physical,{1280,720},1.f,16.f/9.f));
+        CHECK(!selected.world({1920,1080},{1850,1041},1.f,16.f/9.f));
+        session.destroyed(dev,other);
+        CHECK(session.current());
+        session.destroyed(dev,swap);
+        CHECK(!session.current());
+        for(unsigned i=0;i<5;++i) {
+            CHECK(session.advertise(d,5000+20*i));
+            session.created(d,swap);
+            session.destroyed(dev,swap);
+        }
+        CHECK(!session.advertise(d,5200) && !session.advertise(d,8500));
+        output::State rollback;
+        rollback.ready=true;
+        CHECK(rollback.advertise(d,3000));
+        rollback.created(d,other);
+        CHECK(!rollback.withdraw(selected) && rollback.refresh(rollback.current()));
+        CHECK(rollback.withdraw(rollback.current()) && !rollback.current());
+        CHECK(!rollback.advertise(d,9000));
+    }
     stereo::PrivateCameraFamily f{};
     for(int i=0;i<2;++i) {
         auto& e=f.eyes[i];

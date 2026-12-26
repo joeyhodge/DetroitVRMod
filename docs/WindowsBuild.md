@@ -34,7 +34,7 @@ checksum beside the archive detects damage, not an untrusted source.
 Use a trusted run and a new writable directory for every upgrade:
 
 ```powershell
-$zip = @(Get-ChildItem -File DetroitVR-r134-win64-*.zip)
+$zip = @(Get-ChildItem -File DetroitVR-r135-win64-*.zip)
 if ($zip.Count -ne 1) { throw 'Choose a directory containing just one build' }
 $zip = $zip[0]
 $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash

@@ -76,6 +76,45 @@ devices and both inputs support storage reads. Otherwise it uses the
 previous copy path. Check `directResolves` in a 3D interval to distinguish
 these paths. Auto is still a GPU transfer, not a promise of zero copies.
 
+## Native output
+
+With **Native** selected, use **Graphics > Native output** before launch.
+The higher presets keep the larger side-by-side image through the game's
+final color pass. Only desktop presentation scales it to the window. This
+does not enlarge the desktop, change FOV, move the HUD or set the OpenXR
+swapchain resolution. Native still divides the width between two eyes.
+
+| Preset | `-NativeOutput` | Combined surface | Each eye before XR resolve |
+| --- | --- | --- | --- |
+| Balanced (default) | `Desktop` | Desktop client size | Half the active scene width |
+| Quality | `1296` | 2304x1296 | 1152x1296 |
+| Ultra | `1440` | 2560x1440 | 1280x1440 |
+
+Start with 100% in-game resolution scaling and a 16:9 scene in a
+window at 1080p or below. For example, from the release folder:
+
+```powershell
+.\Launch.ps1 -Mode OpenXR -Stereo Native -Resolve Clarity -NativeOutput 1440
+```
+
+Quality and Ultra require **Scene scale = Game setting** and do not
+write the game settings file. The launcher disables the scene-scale
+override for these presets and remembers the previous choice for Balanced,
+Synced and AFR. Do not change resolution scaling during a session.
+For a 1920x1080 source, Quality shades about 44% more pixels and Ultra
+about 78% more. The cost depends on the scene and hardware. Step down if
+motion is less smooth. Keep headset scale fixed for comparisons.
+
+The launcher checks for Vulkan surface scaling support. If preflight
+fails, use Balanced. The feature also depends on the verified Steam
+renderer, device, present modes and client size. It does not shrink
+larger windows. Unsupported configurations can stay at desktop resolution.
+Check **Diagnostics** during 3D gameplay or look for `Native delivered:`
+in the session log. On Ultra, `depthEye=1280x1440 colorEye=1280x1440
+tile=1280x1440` confirms both the world passes and the tile used for
+an accepted projection. `xrLeft` and `xrRight` are the separate headset
+targets. A request or a larger scene viewport alone is not proof.
+
 ## Scene scale
 
 Choose **Graphics > Scene scale** before launch or pass `-SceneScale` to

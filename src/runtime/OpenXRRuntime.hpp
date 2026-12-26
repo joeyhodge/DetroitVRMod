@@ -238,7 +238,7 @@ private:
     struct StockReadback {
         std::shared_ptr<gpu::Lane> lane;
         std::array<std::shared_ptr<gpu::Lane>,2> spares;
-        bool gpu_copy{};
+        bool gpu_copy{},export_atlas{};
 #ifdef DETROITVR_PROFILE
         mutable profile::StockGpuTiming timing;
 #endif
@@ -937,6 +937,7 @@ private:
             gpu::Shot shot{};
             uint64_t schedule{}, pair{};
             VkRect2D scene{};
+            VkExtent2D world_depth{},world_color{};
             StockEyeContinuity::Grid sample{};
             size_t sampled{};
             bool menu_painted{};

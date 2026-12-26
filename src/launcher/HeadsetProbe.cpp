@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include "runtime/HeadsetIdentity.hpp"
 #include "runtime/OpenXRVulkan.hpp"
+#include "common/NativeOutput.hpp"
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #include "runtime/OpenXRVulkanAdapter.hpp"
@@ -26,6 +27,23 @@ int failure(const char* step,XrResult result) {
 // settings have to be known before the game's first Vulkan device is created.
 // No logical devices, sessions, rendered frames or preferences are created.
 int main(int argc,char** argv) {
+    if(argc==2 && std::string_view(argv[1])=="--check-native-output") {
+        // Query outside vkCreateInstance; do not re-enter the loader from a layer.
+        const auto module=LoadLibraryExW(L"vulkan-1.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!module) return 1;
+        const auto enumerate=reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+            GetProcAddress(module,"vkEnumerateInstanceExtensionProperties"));
+        uint32_t count{};
+        if(!enumerate || enumerate(nullptr,&count,nullptr)!=VK_SUCCESS || !count || count>4096) return 1;
+        std::vector<VkExtensionProperties> names(count);
+        if(enumerate(nullptr,&count,names.data())!=VK_SUCCESS) return 1;
+        for(auto e:detroitvr::output::instance_extensions)
+            if(std::none_of(names.begin(),names.begin()+count,[&](const auto& n){
+                return std::string_view(n.extensionName)==e;
+            })) return 1;
+        std::puts("Vulkan desktop presentation scaling: instance extensions available.");
+        return 0;
+    }
     const bool steam=argc==2 && std::string_view(argv[1])=="--steamvr";
     if(argc!=1 && !steam) return 2;
     uint32_t count{};

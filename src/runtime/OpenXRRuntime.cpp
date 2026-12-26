@@ -1494,7 +1494,7 @@ bool OpenXRRuntime::capture_scene_from_game_impl(VkImage source_image,
             lane->game.buffer,1,&copy_region);
         gpu::Lane::transfer(lane->game,capture.cmd_pipeline_barrier,command,false,VK_ACCESS_TRANSFER_WRITE_BIT);
     }
-    if(lane && probes.make(capture.extent,atlas::single()))
+    if(lane && !async->export_atlas && probes.make(capture.extent,atlas::single()))
         capture.cmd_copy_image_to_buffer(command,source_image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             buffer,probes.count,probes.copies.data());
     else if(readback)
@@ -3750,6 +3750,13 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
             if(eye->eye && spectator_can_follow(target,spectator_cut,eye->pair)) mirror=MirrorCopy::RestoreAfterRight;
         }
         slot.gpu_copy=false;
+        // A normal GPU transfer maps only sparse continuity probes on the
+        // host. Request a complete host copy only for simulator exports,
+        // and carry that decision with the exact submitted readback.
+        slot.export_atlas=false;
+        if(eye && !m_simulator_stop_file.empty() && atlas::enabled() &&
+           (eye->pair==180 || eye->pair==630 || eye->pair==1080 || eye->pair==1800 || eye->pair==2880))
+            slot.export_atlas=!atlas::single() || GetEnvironmentVariableW(L"DETROITVR_SAMPLE_ATLAS",nullptr,0);
         if(eye && eye->stock_shared_pose && !slot.uncached && settings_surface_available() &&
            (!atlas::enabled() || atlas::single())) select_stock_transfer(game,slot);
         // The copy waits on the game's exact finished-image waits. For a
@@ -3866,6 +3873,10 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                 if(!r.eye) {
                     eye.paired_atlas=f && f->paired() && f->size.width==r.width && f->size.height==r.height &&
                         f->graphics==r.queue;
+                    if(eye.paired_atlas) {
+                        eye.world_depth=f->depthEye.read();
+                        eye.world_color=f->colorEye.read();
+                    }
                     if(r.pair<12 || r.pair%90==0 || (!eye.paired_atlas && r.pair%7==0)) {
                         std::ostringstream msg;
                         msg<<"Native atlas base: pair="<<r.pair<<" tick="<<r.engine_frame
@@ -3884,9 +3895,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                         log::write(log::Level::Info,msg.str());
                     }
                 }
-                if(!m_simulator_stop_file.empty() &&
-                   (r.pair==180 || r.pair==630 || r.pair==1080 || r.pair==1800 || r.pair==2880) &&
-                   (!single || (eye.paired_atlas && GetEnvironmentVariableW(L"DETROITVR_SAMPLE_ATLAS",nullptr,0)))) try {
+                if(slot.export_atlas && (!single || eye.paired_atlas)) try {
                     const auto file=std::filesystem::path(m_simulator_stop_file).parent_path()/
                         ("atlas-"+std::to_string(r.pair)+"-"+std::to_string(r.eye)+"-"+
                          std::to_string(r.width)+"x"+std::to_string(r.height)+".raw");
@@ -5814,6 +5823,21 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
             }
             record_stock_output(StockFrameKind::World,pair[0].pair,staged,reports);
         }
+        // Report one successful pair end-to-end. A desktop size request,
+        // an intermediate raster or an upscaled XR texture alone is not proof.
+        if(current_output && packed && (resumed || new_cut || packed->pair%90==0)) try {
+            const auto& eye=m_scene_upload.stock[0];
+            const auto& l=projection_views[0].subImage.imageRect.extent;
+            const auto& r=projection_views[1].subImage.imageRect.extent;
+            if(eye.paired_atlas && eye.pair==packed->pair && eye.schedule==packed->pose.schedule) {
+                std::ostringstream msg;
+                msg<<"Native delivered: pair="<<eye.pair<<" depthEye="<<eye.world_depth.width<<'x'<<eye.world_depth.height
+                    <<" colorEye="<<eye.world_color.width<<'x'<<eye.world_color.height
+                    <<" tile="<<eye.scene.extent.width/2<<'x'<<eye.scene.extent.height
+                    <<" xrLeft="<<l.width<<'x'<<l.height<<" xrRight="<<r.width<<'x'<<r.height;
+                log::write(log::Level::Info,msg.str());
+            }
+        } catch(...) {}
         if(current_output && (resumed || new_cut || (!m_logged_followup_pair && pair[0].pair!=m_first_logged_pair))) try {
             std::ostringstream out;
             out<<"OpenXR accepted "<<(packed ? "native atlas" : display_batch ? "stock sync" : pair[0].stock_scene() ? "stock AFR" : "private")

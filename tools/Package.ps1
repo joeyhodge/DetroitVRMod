@@ -40,10 +40,10 @@ $profile=Get-PackageHash "$root\detroitvr.toml"
 if (!(Select-String -LiteralPath "$root\Launch.ps1" -SimpleMatch $profile -Quiet)) {throw 'Base profile does not match launcher'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $dest=[IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)).FullName
-$name='DetroitVR-r134-win64-'+$Revision.Substring(0,12)+'.zip'
+$name='DetroitVR-r135-win64-'+$Revision.Substring(0,12)+'.zip'
 $target=Join-Path $dest $name
 $temp="$target.$([Guid]::NewGuid().ToString('N')).tmp"
-$metadata=[ordered]@{series='r134';revision=$Revision;platform='windows-x64';configuration='Release';vulkanSDK=$SdkVersion;profileSHA256=$profile}
+$metadata=[ordered]@{series='r135';revision=$Revision;platform='windows-x64';configuration='Release';vulkanSDK=$SdkVersion;profileSHA256=$profile}
 try {
     $zip=[IO.Compression.ZipFile]::Open($temp,'Create')
     try {

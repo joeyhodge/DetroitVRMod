@@ -20,8 +20,9 @@ int main() {
     const auto config=dir/L"Desktop.ini";
     for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<3;++mode)
     for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<int(std::size(resolves));++resolve)
-    for(int scene=0;scene<int(std::size(sceneScales));++scene) {
-        Options o{runtime,mode,transfer,resolve,scene};
+    for(int scene=0;scene<int(std::size(sceneScales));++scene)
+    for(int output=0;output<int(std::size(nativeOutputs));++output) {
+        Options o{runtime,mode,transfer,resolve,scene,output};
         CHECK(o.valid() && o.save(config) && Options::read(config)==o);
         CHECK(o.args(Task::Check).ends_with(L"-CheckOnly"));
         CHECK(o.args(Task::Detect).empty()!=o.portable());
@@ -30,9 +31,15 @@ int main() {
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
         CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
         CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
-        CHECK((args.find(L"-SceneScale ")!=args.npos)==bool(scene));
+        const bool high=mode==1 && output!=0;
+        CHECK(o.large_native()==high);
+        CHECK((args.find(L"-NativeOutput ")!=args.npos)==high);
+        CHECK((args.find(L"-NativeOutput 1440")!=args.npos)==(high && output==2));
+        CHECK((o.args(Task::Check).find(L"-NativeOutput 1296")!=args.npos)==(high && output==1));
+        CHECK(o.args(Task::Detect).find(L"-NativeOutput ")==args.npos);
+        CHECK((args.find(L"-SceneScale ")!=args.npos)==(scene && !high));
         CHECK(o.args(Task::Detect).find(L"-SceneScale ")==args.npos);
-        CHECK((args.find(L"-SceneScale 120")!=args.npos)==(scene==2));
+        CHECK((args.find(L"-SceneScale 120")!=args.npos)==(scene==2 && !high));
         CHECK(args.find_first_not_of(L" -0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==args.npos);
     }
     std::ofstream(config)<<"DetroitVR-Desktop-1 0 0 0 0 -File test";
@@ -41,6 +48,12 @@ int main() {
     CHECK((Options::read(config)==Options{0,1,0,5,0}));
     std::ofstream(config)<<"DetroitVR-Desktop-2 0 1 0 5 71";
     CHECK(Options::read(config)==Options{});
+    std::ofstream(config)<<"DetroitVR-Desktop-2 0 1 0 5 2";
+    CHECK((Options::read(config)==Options{0,1,0,5,2,0}));
+    for(auto suffix:{"","-1","3","2 extra"}) {
+        std::ofstream(config)<<"DetroitVR-Desktop-3 0 1 0 5 0 "<<suffix;
+        CHECK(Options::read(config)==Options{});
+    }
     Options invalid;
     invalid.runtime=-1;
     CHECK(invalid.args(Task::Launch,id).empty() && !invalid.save(config));
@@ -80,6 +93,15 @@ int main() {
     CHECK(!SceneRaster::parse("Native atlas base: split=1 conflict=0 depthEye=0x0 colorEye=0x0"));
     CHECK(!SceneRaster::parse("Native atlas base: split=1 conflict=0 depthEye=5x4z colorEye=5x4z"));
     CHECK(!SceneRaster::parse("Native atlas base: split=0 conflict=0 depthEye=10x20 colorEye=10x20"));
+    const std::string delivered="Native delivered: pair=900 depthEye=1280x1440 colorEye=1280x1440 ";
+    const std::string targets=" xrLeft=1280x1400 xrRight=1280x1400\r";
+    const auto full=Delivered::parse(delivered+"tile=1280x1440"+targets);
+    CHECK(full && full->world==full->tile && full->tile.width==1280 && full->tile.height==1440);
+    const auto reduced=Delivered::parse(delivered+"tile=925x1041"+targets);
+    CHECK(reduced && reduced->world!=reduced->tile);
+    CHECK(!Delivered::parse(delivered+"tile=1280x1440 xrLeft=1280x1400"));
+    CHECK(!Delivered::parse(delivered+"tile=0x0"+targets));
+    CHECK(!Delivered::parse("Native delivered: pair=50 depthEye=800x600 colorEye=700x600 tile=700x600"+targets));
     const auto recorded=dir/L"session";
     CHECK(fs::create_directory(recorded));
     const auto log=recorded/L"detroitvr.log";

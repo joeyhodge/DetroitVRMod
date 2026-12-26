@@ -85,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$') {throw 'Expected vMAJOR.MINOR.PATCH'}
-          $zip=Get-Item "dist/DetroitVR-r134-win64-$($env:GITHUB_SHA.Substring(0,12)).zip"
+          $zip=Get-Item "dist/DetroitVR-r135-win64-$($env:GITHUB_SHA.Substring(0,12)).zip"
           $checksum=$zip.FullName+'.sha256'
           if ((Get-Content -LiteralPath $checksum -Raw).Trim() -ne "$( (Get-FileHash $zip).Hash )  $($zip.Name)") {throw 'ZIP checksum mismatch'}
           gh release create $env:GITHUB_REF_NAME $zip.FullName $checksum --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes

@@ -18,6 +18,7 @@
 #include "common/Log.hpp"
 #include "common/StockProfile.hpp"
 #include "common/QuanticExecutableIdentity.hpp"
+#include "common/NativeOutput.hpp"
 
 #include <Windows.h>
 #include <bcrypt.h>
@@ -216,7 +217,64 @@ bool verify(uint64_t base,bool wants_late_eye,bool wants_stock_eye=false) {
     }
     return true;
 }
+// Detroit compares its logical framebuffer against the real client size
+// every frame. Negotiate only that comparison, not the OS window or input.
+void native_output_size(SafetyHookContext& context) noexcept {
+    if(!output::state.ready) return;
+    const auto selected=output::state.current();
+    if(!selected) return;
+    uint64_t owner{};
+    VkSwapchainKHR chain{};
+    VkExtent2D current{},wanted{uint32_t(context.rdx),uint32_t(context.r8)};
+    if(!read(context.rcx+0xd08,&owner,sizeof(owner)) || !owner ||
+       !read(owner+0x30,&chain,sizeof(chain)) || !read(owner+8,&current,sizeof(current)) ||
+       !selected.adjust(chain,current,wanted)) return;
+    context.rdx=wanted.width;
+    context.r8=wanted.height;
+}
+
+// Both callbacks run on Detroit's display-settings owner. A chain is
+// normally created after the initial mode calculation. Ask the original
+// settings path for a single refresh once the driver has accepted it.
+void native_output_scene(uint64_t display,bool refresh) noexcept {
+    if(!output::state.ready) return;
+    const auto selected=output::state.current();
+    if(!selected) return;
+    const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
+    uint64_t owner{};
+    VkExtent2D client{},world{};
+    uint16_t dirty{};
+    float scale{},aspect{};
+    if(!display || !read(base+0x2a10158,&owner,8) || owner!=display ||
+       !read(display+0x1a,&dirty,sizeof(dirty)) || (refresh && dirty) ||
+       !read(display+0x11cc,&world,sizeof(world)) ||
+       !read(display+0x11dc,&client,sizeof(client)) || !read(display+0x1608,&scale,4) ||
+       !read(display+0x11ec,&aspect,4)) return;
+    if(!output::same(client,selected.desktop) ||
+       (output::same(world,selected.render) && scale==1.f && aspect==16.f/9.f)) return;
+    const bool permitted=selected.world(client,world,scale,aspect);
+    static std::atomic_uint notes{};
+    if(notes.load()<10 && notes.fetch_add(1)<10) try {
+        std::ostringstream line;
+        line<<"Native output: "<<(refresh?"refresh":"scene")<<" client="<<client.width<<'x'<<client.height
+            <<" base="<<world.width<<'x'<<world.height<<" scale="<<scale<<" aspect="<<aspect
+            <<" approved="<<permitted;
+        log::write(log::Level::Info,line.str());
+    } catch(...) {}
+    if(permitted && refresh) {
+        const uint16_t dimensions=0x10;
+        if(output::state.refresh(selected) && write_eye_field(display+0x1a,&dimensions,sizeof(dimensions))) return;
+    } else if(permitted) {
+        // The following original block computes the depth, color and
+        // frontend dimensions. Leave window coordinates and input alone.
+        if(write_eye_field(display+0x11cc,&selected.render,sizeof(selected.render))) return;
+    }
+    if(output::state.withdraw(selected))
+        log::write(log::Level::Warning,"Native output: incompatible scene dimensions, using desktop resolution");
+}
+
 struct Observer {
+    safetyhook::MidHook output_size,output_refresh,output_scene;
     safetyhook::InlineHook display_update, display_views;
     safetyhook::InlineHook target_pool_create,target_pool_resize,target_pool_destroy;
     bool target_lab{};
@@ -2798,6 +2856,28 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                 candidate->display_update=std::move(*update);
                 candidate->display_views=std::move(*views);
                 candidate->survey_display=true;
+                if(single_display(launch) && GetEnvironmentVariableW(L"DETROITVR_NATIVE_OUTPUT",nullptr,0)) {
+                    constexpr Region compare{0x65c350,177,"c916cf1d01870ae257bfb240e4a79f137a877fc704603e24e26c1ec00b13354f"};
+                    constexpr Region scene{0x150eb0,704,"dcb02973fcf1d31950137973e7df791f8f96b3d0ceb4bc2a6adc67c8e943608a"};
+                    std::array<std::byte,compare.size> bytes;
+                    std::array<std::byte,scene.size> scene_bytes;
+                    Hash digest,scene_digest;
+                    if(read(base+compare.rva,bytes.data(),bytes.size()) && digest.add(bytes.data(),compare.size) &&
+                       digest.matches(compare.sha) && read(base+scene.rva,scene_bytes.data(),scene.size) &&
+                       scene_digest.add(scene_bytes.data(),scene.size) && scene_digest.matches(scene.sha)) {
+                        auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+compare.rva),
+                            native_output_size,safetyhook::MidHook::StartDisabled);
+                        auto refresh=safetyhook::MidHook::create(reinterpret_cast<void*>(base+0x191e8e),
+                            [](SafetyHookContext& c){native_output_scene(c.rcx,true);},safetyhook::MidHook::StartDisabled);
+                        auto compute=safetyhook::MidHook::create(reinterpret_cast<void*>(base+0x1510f5),
+                            [](SafetyHookContext& c){native_output_scene(c.rsi,false);},safetyhook::MidHook::StartDisabled);
+                        if(hook && refresh && compute) {
+                            candidate->output_size=std::move(*hook);
+                            candidate->output_refresh=std::move(*refresh);
+                            candidate->output_scene=std::move(*compute);
+                        }
+                    }
+                }
                 if(launch==StockDisplayLaunch::Targets && !prepare_target_lab(*candidate,base)) {
                     log::write(log::Level::Warning,"Native targets: renderer not verified; not armed");
                     return;
@@ -2920,6 +3000,9 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                 }
             }
             if (!observer->lifetime.start()) return;
+            if(observer->output_size && observer->output_size.enable() &&
+               observer->output_scene.enable() && observer->output_refresh.enable())
+                output::state.ready.store(true,std::memory_order_release);
             stock_display_launch.store(launch,std::memory_order_release);
             if(observer->survey_display) log::write(log::Level::Info,launch==StockDisplayLaunch::Headset ?
                 "Display loop: OpenXR synced-sequential armed" : launch==StockDisplayLaunch::NativeHeadset ?
@@ -2938,6 +3021,7 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
 }
 
 void stop_private_native_camera_observer() {
+    output::state.ready.store(false,std::memory_order_release);
     if (auto* observer=active.load(std::memory_order_acquire)) {
         auto drained=observer->lifetime.retire();
         observer->sample_pose={};

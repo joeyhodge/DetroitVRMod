@@ -1,4 +1,5 @@
 #include "layer/LayerState.hpp"
+#include "layer/NativeOutput.hpp"
 #include "common/StockProfile.hpp"
 #include "common/StockMappedRead.hpp"
 #include "common/QuanticShaderContract.hpp"
@@ -1054,21 +1055,28 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo* crea
     // launcher preflight extensions; touching OpenVR's own instance is unsafe.
     const bool is_game_instance = config.enabled && !LayerState::instance().has_observed_instance()
         && !LayerState::instance().is_auxiliary_runtime_call();
-    const auto extension_names = is_game_instance && !config.uses_openxr()
-        ? detroitvr::merge_extensions(create_info->enabledExtensionCount, create_info->ppEnabledExtensionNames, config.openvr_instance_extensions)
+    const auto height=is_game_instance && config.uses_openxr() && config.uses_stock_stereo()
+        ? detroitvr::output::request() : 0u;
+    auto required=config.openvr_instance_extensions;
+    if(height) {
+        required.clear();
+        for(auto name:detroitvr::output::instance_extensions) required.emplace_back(name);
+    }
+    const auto extension_names = is_game_instance && (!config.uses_openxr() || height)
+        ? detroitvr::merge_extensions(create_info->enabledExtensionCount, create_info->ppEnabledExtensionNames, required)
         : std::vector<const char*>{};
     VkInstanceCreateInfo adjusted_create_info = *create_info;
     if (!extension_names.empty()) {
         adjusted_create_info.enabledExtensionCount = static_cast<uint32_t>(extension_names.size());
         adjusted_create_info.ppEnabledExtensionNames = extension_names.data();
-        log_extensions("instance", config.openvr_instance_extensions);
+        log_extensions("instance", required);
     }
     // Only the launcher talks to OpenVR before creation. The layer receives
     // the preflight extension list and preserves Detroit's boot ordering.
     const auto result = next_create_instance(&adjusted_create_info, allocator, instance);
     if (result == VK_SUCCESS) {
         LayerState::instance().add_instance(InstanceState{*instance, next_gipa,
-            create_info->pApplicationInfo ? create_info->pApplicationInfo->apiVersion : 0u}, is_game_instance);
+            create_info->pApplicationInfo ? create_info->pApplicationInfo->apiVersion : 0u,height}, is_game_instance);
         if (config.enabled) {
             detroitvr::log::write(
                 detroitvr::log::Level::Info,
@@ -1143,10 +1151,24 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     if (config.enabled && is_game_device && !config.uses_openxr() && config.external_scene_copy) {
         append_scene_copy_extensions(next_gipa, physical_device, requested_device_extensions);
     }
+    // Qualify application fences before the layer requests presentation
+    // scaling. We never add present fences or replace any fence payloads.
+    bool scale_output=false;
+    if(is_game_device) if(auto inst=LayerState::instance().get_instance(game_instance);inst && inst->output_height) {
+        scale_output=ordinary_upload_fences(*create_info) &&
+            detroitvr::output::device_support(*inst,physical_device,*create_info);
+        if(scale_output) requested_device_extensions.emplace_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+        else detroitvr::log::write(detroitvr::log::Level::Warning,
+            "Native output: device scaling unsupported, using desktop resolution");
+    }
     const auto extension_names = config.enabled && is_game_device
         ? detroitvr::merge_extensions(create_info->enabledExtensionCount, create_info->ppEnabledExtensionNames, requested_device_extensions)
         : std::vector<const char*>{};
     VkDeviceCreateInfo adjusted_create_info = *create_info;
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT scaling{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,
+        const_cast<void*>(create_info->pNext),VK_TRUE};
+    if(scale_output) adjusted_create_info.pNext=&scaling;
     if (!extension_names.empty()) {
         adjusted_create_info.enabledExtensionCount = static_cast<uint32_t>(extension_names.size());
         adjusted_create_info.ppEnabledExtensionNames = extension_names.data();
@@ -1162,6 +1184,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     state.device = *device;
     state.physical_device = physical_device;
     state.gpu_access=access;
+    state.output_scaling=scale_output;
     state.precise_coverage_enabled=detroitvr::PrivateReflectionCoverage::enabled(adjusted_create_info);
     if(config.uses_stock_stereo()) {
         bool multiview=false;
@@ -1212,7 +1235,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     }
 #endif
     if (is_primary_device && config.private_camera_resource_tracking) {
-        if(upload_fences_enabled(config) && ordinary_upload_fences(adjusted_create_info))
+        const bool ordinary=scale_output || ordinary_upload_fences(adjusted_create_info);
+        if(upload_fences_enabled(config) && ordinary)
             g_upload_fences.begin_device(*device);
         wchar_t timing_flag[2]{};
         const bool flat_profile=LayerState::instance().scene_zone_tracing() &&
@@ -1233,7 +1257,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
             detroitvr::log::write(detroitvr::log::Level::Info,robust ?
                 "Stock AFR: bounded matrix lanes, device robust buffer access enabled." :
                 "Stock AFR: strict matrix descriptor bounds, robust buffer access not enabled.");
-            if(ordinary_upload_fences(adjusted_create_info)) {
+            if(ordinary) {
                 const auto map=reinterpret_cast<PFN_vkMapMemory>(next_gdpa(*device,"vkMapMemory"));
                 const auto unmap=reinterpret_cast<PFN_vkUnmapMemory>(next_gdpa(*device,"vkUnmapMemory"));
                 if(map && unmap && map!=vkMapMemory && unmap!=vkUnmapMemory) {
@@ -1920,11 +1944,26 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, const VkSwa
             create_info=&with_copy;
         }
     }
+    // Presentation affects the physical desktop only. The recorder still
+    // sees the original chain with the exact render extent and copy usage.
+    VkSwapchainCreateInfoKHR scaled{};
+    auto presentation=detroitvr::output::presentation(create_info ? create_info->pNext : nullptr);
+    const auto* submit=create_info;
+    detroitvr::output::Display offer{};
+    if(state && state->output_scaling && create_info) {
+        offer=detroitvr::output::state.pending();
+        if(offer.matches(device,create_info->surface,create_info->imageExtent)) {
+            scaled=*create_info;
+            scaled.pNext=&presentation;
+            submit=&scaled;
+        }
+    }
     IatForwardScope forward_scope{dispatch.forward_to_iat};
     const auto result = dispatch.function != nullptr
-        ? dispatch.function(device, create_info, allocator, swapchain)
+        ? dispatch.function(device, submit, allocator, swapchain)
         : VK_ERROR_INITIALIZATION_FAILED;
     if (result == VK_SUCCESS && state != nullptr && create_info != nullptr && swapchain != nullptr) {
+        if(submit==&scaled) detroitvr::output::state.created(offer,*swapchain);
         if (private_resources) private_resources->swapchain(*swapchain, *create_info);
         const bool readable=create_info->imageArrayLayers==1 && !(create_info->flags & VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR);
         LayerState::instance().add_swapchain(*swapchain, SwapchainState{device, create_info->imageExtent, create_info->imageFormat, create_info->surface,
@@ -1959,6 +1998,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR
         LayerState::instance().quantic_output_probe().on_destroy_swapchain(
             swapchain);
     }
+    detroitvr::output::state.destroyed(device,swapchain);
     LayerState::instance().remove_swapchain(swapchain);
     if (private_resources) private_resources->destroy_swapchain(swapchain);
     const auto dispatch = required_device_dispatch<PFN_vkDestroySwapchainKHR>(device, "vkDestroySwapchainKHR");
@@ -2011,6 +2051,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchai
         : VK_ERROR_INITIALIZATION_FAILED;
     if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) && image_index != nullptr) {
         LayerState::instance().acquired_swapchain_image(swapchain, *image_index, result);
+    }
+    if(result!=VK_SUCCESS && detroitvr::output::state.ready && detroitvr::output::state.current().swapchain==swapchain) {
+        static std::atomic_uint count{};
+        if(count.fetch_add(1)<4) detroitvr::log::write(detroitvr::log::Level::Info,
+            "Native output: acquire result="+std::to_string(result));
     }
     return result;
 }
@@ -5830,6 +5875,9 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
     if (std::strcmp(name, "vkDestroyInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkDestroyInstance);
     if (std::strcmp(name, "vkCreateDevice") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkCreateDevice);
     const auto state = LayerState::instance().get_instance(instance);
+    if(state && state->output_height && std::strcmp(name,"vkGetPhysicalDeviceSurfaceCapabilitiesKHR")==0 &&
+       state->next_get_instance_proc_addr(instance,name))
+        return reinterpret_cast<PFN_vkVoidFunction>(detroitvr::output::surface_caps);
     if (state && LayerState::instance().config().enabled && LayerState::instance().config().private_camera_resource_tracking) {
         const auto track_sync=track_camera_sync_calls(LayerState::instance().config());
         if(upload_fences_enabled(LayerState::instance().config()))

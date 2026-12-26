@@ -3,6 +3,7 @@
 #include "layer/StockAtlasMarker.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
+#include "common/NativeOutput.hpp"
 
 #include <cstring>
 #include <sstream>
@@ -346,8 +347,9 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     auto tiles=split_scene(*r.viewport,*r.scissor,f->size,state.scenePercent);
     if(!tiles) {
         const auto& v=*r.viewport;
-        if(state.scenePercent>100 && state.missNotes<4 && r.p.depth &&
-           std::abs(v.height)>f->size.height && std::abs(v.width/std::abs(v.height)-16.f/9.f)<.04f) {
+        if(state.missNotes<4 && r.p.depth &&
+           ((state.scenePercent>100 && std::abs(v.height)>f->size.height) ||
+            (v.width>=1280 && output::state.ready)) && std::abs(v.width/std::abs(v.height)-16.f/9.f)<.04f) {
             ++state.missNotes;
             std::ostringstream msg;
             msg<<"Native atlas skipped depth viewport "<<v.x<<':'<<v.y<<' '<<v.width<<'x'<<v.height

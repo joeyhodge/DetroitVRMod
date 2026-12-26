@@ -93,7 +93,7 @@ then **Launch VR**. Quit Detroit before switching renderers.
 
 [![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
 
-The launcher remembers the runtime, renderer, transfer, resolve and scene scale in
+The launcher remembers the runtime, renderer, transfer, resolve, scene scale and Native output in
 `Desktop.ini` beside the executable. **Profiles** can export and import
 headset settings, including the three preset slots. **Diagnostics** reads
 the latest local session log. No launcher service or account is required.
@@ -181,6 +181,13 @@ accepts two independent, process-local switches, for example:
   **Reading > Choices + prompts** in the headset instead of raising XR scale.
   This enlarges recognized prompts before rasterization, independently of
   subtitles and the camera. See [marker adjustments](docs/DetroitVRStockProfiles.md#pages).
+- **Native only: Graphics > Native output** keeps more rendered detail
+  through the handoff to OpenXR without resizing the desktop window.
+  With Detroit at 100% resolution scaling, try **Quality** (1152x1296
+  per eye) or **Ultra** (1280x1440 per eye). **Balanced** retains
+  desktop-sized output. These are source tiles, not headset resolutions.
+  See [Native output](docs/DetroitVRStockProfiles.md#native-output) for
+  requirements, cost, CLI flags and how to confirm delivery.
 - **Graphics > Scene scale** (default **Game setting**) controls how much
   detail Detroit renders *before* the final image is resized. Try
   `-SceneScale 120` for distant edges: 20% more samples per axis, about 44%

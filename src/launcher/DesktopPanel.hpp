@@ -102,7 +102,7 @@ struct Panel {
             at(24,height/u-117);label("INSERT",14,sea);
             at(24,height/u-95);label("In-headset settings",15);
             dl->AddLine(pt(24,height/u-58),pt(182,height/u-58),rule);
-            at(24,height/u-40);label("R134   /   WINDOWS X64",12);
+            at(24,height/u-40);label("R135   /   WINDOWS X64",12);
         }
     }
     void launch() {
@@ -166,7 +166,9 @@ struct Panel {
         label("OUTPUT");
         ui::Text("%s transfer     /     %s resolve     /     %u%% XR scale",transfers[c.transfer],resolves[c.resolve],
             unsigned(app.profile.value.rendering.eye_scale));
-        if(c.scene) ui::TextColored({1.f,.75f,.42f,1.f},"Temporary scene scale: %s%%   /   Keep launch console open",sceneScales[c.scene]);
+        if(c.large_native()) ui::Text("Native output request: %sp   /   %s per eye",nativeOutputs[c.output],
+            c.output==1 ? "1152 x 1296" : "1280 x 1440");
+        else if(c.scene) ui::TextColored({1.f,.75f,.42f,1.f},"Temporary scene scale: %s%%   /   Keep launch console open",sceneScales[c.scene]);
         if(ui::Button("Adjust graphics")) page=1;
         ui::SameLine();
         if(ui::Button("Check files only")) app.start(Task::Check);
@@ -192,10 +194,23 @@ struct Panel {
     void graphics() {
         auto& c=app.choice;
         label("SCENE DETAIL");
+        if(c.stereo==1) {
+            constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440"};
+            static_assert(std::size(outputs)==std::size(nativeOutputs));
+            ui::SetNextItemWidth(260*u);ui::Combo("Native output",&c.output,outputs,int(std::size(outputs)));
+            if(c.large_native()) {
+                hint(c.output==1 ? "1152 x 1296 per eye before XR. Try this first for more distant detail." :
+                    "1280 x 1440 per eye before XR. Higher GPU cost; try Quality if motion stutters.");
+                hint("Needs 100% resolution scaling in Detroit. Desktop size stays the same. Check Diagnostics for actual resolution.");
+            }
+        }
+        ui::BeginDisabled(c.large_native());
         constexpr const char* scales[]{"Game setting","110%","120%","125%","150%  /  Heavy"};
         static_assert(std::size(scales)==std::size(sceneScales));
-        ui::SetNextItemWidth(200*u);ui::Combo("Scene scale",&c.scene,scales,int(std::size(scales)));
-        hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
+        int game=0;
+        ui::SetNextItemWidth(200*u);ui::Combo("Scene scale",c.large_native()?&game:&c.scene,scales,int(std::size(scales)));
+        ui::EndDisabled();
+        if(!c.large_native()) hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
         space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
@@ -373,7 +388,13 @@ struct Panel {
             const auto& s=report.samples.back();
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
-            if(report.raster) ui::Text("Native scene per eye: %d x %d   /   Last matching depth and color",
+            if(report.delivered) {
+                const auto& d=*report.delivered;
+                ui::Text("Native per eye: %d x %d rendered  /  %d x %d sent to XR resolve",
+                    d.world.width,d.world.height,d.tile.width,d.tile.height);
+                if(d.tile.width<d.world.width || d.tile.height<d.world.height)
+                    hint("The game reduced the scene before the XR copy.");
+            } else if(report.raster) ui::Text("Native scene per eye: %d x %d   /   Last matching depth and color",
                 report.raster->width,report.raster->height);
             if(report.areaColor) ui::TextUnformatted("Current-frame area filter observed on the GPU queue.");
             if(s.upload_us) ui::Text("Upload: %.2f ms",s.upload_us*.001);
