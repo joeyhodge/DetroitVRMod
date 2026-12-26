@@ -102,7 +102,7 @@ struct Panel {
             at(24,height/u-117);label("INSERT",14,sea);
             at(24,height/u-95);label("In-headset settings",15);
             dl->AddLine(pt(24,height/u-58),pt(182,height/u-58),rule);
-            at(24,height/u-40);label("R132   /   WINDOWS X64",12);
+            at(24,height/u-40);label("R133   /   WINDOWS X64",12);
         }
     }
     void launch() {
@@ -199,6 +199,7 @@ struct Panel {
             c.resolve==1 ? "Native width reconstruction only. No effect on Synced or AFR." :
             c.resolve==2 ? "Same-eye stabilization only. History resets at camera cuts." :
             c.resolve==4 ? "Adaptive suspends temporal filtering under sustained XR upload pressure. Tile width stays fixed." :
+            c.resolve==5 ? "Balanced plus eye-local detail enhancement for distant scenery. Does not change the game resolution." :
             "No filtering or vignette. Use for a comparison.");
         space();ui::Separator();space();
         label("HEADSET QUALITY");
@@ -247,7 +248,7 @@ struct Panel {
         if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0")) cam.horizon=int8_t(axis);
         slider("Game camera damping",cam.damping,0,3);
         slider("Vignette",cam.vignette,0,3);
-        hint("Assist reduces small banks only. Damping never filters headset motion. Vignette needs Balanced, Adaptive or Temporal resolve.");
+        hint("Assist reduces small banks only. Damping never filters headset motion. Vignette needs Balanced, Adaptive, Clarity or Temporal.");
         if(ui::Button("Reset camera")) cam={};
     }
     void hud() {
@@ -288,7 +289,11 @@ struct Panel {
         slider("HUD scale",h.hud_scale,-2,2,100,10,"%d%%%%");
         slider("HUD inset",h.inset,0,3);
         slider("Hint lift",h.hint_lift,0,3);
-        slider("Marker depth relief",h.marker_relief,0,3);
+        slider("Marker depth: near / far",h.marker_relief,-3,3,0,1,"%+d");
+        slider("Choices + prompts",h.marker_zoom,0,StockHudTuning::zoom_limit,100,20,"%d%%%%");
+        bool shared=h.shared_markers!=0;
+        if(ui::Checkbox("Shared marker input (Synced / AFR)",&shared)) h.shared_markers=int8_t(shared);
+        hint("For doubled prompts drawn at the same position in both eyes. Leave off for correctly projected markers.");
         int8_t boost=int8_t(p.boost);
         slider("LB / right-click boost",boost,0,2,0,10,"+%d%%%%");
         p.boost=uint8_t(boost);

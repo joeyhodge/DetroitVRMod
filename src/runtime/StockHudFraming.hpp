@@ -41,9 +41,10 @@ inline StockHudLens stock_hud_lens(const CameraRenderPose& pose,uint64_t pair,ui
         const auto& q=p.orientation;
         return glm::normalize(glm::quat{q.w,q.x,q.y,q.z});
     };
-    const auto point=pos(center)+rot(center)*glm::vec3{0,0,-2};
+    const auto forward=rot(center)*glm::vec3{0,0,-2};
+    const auto point=pos(center)+forward;
     StockHudLens selected{};
-    float fit=1;
+    float fit=1,common_x{},common_y{};
     for(unsigned i{};i<2;++i) {
         const auto& v=pose.views[i];
         const auto local=glm::conjugate(rot(v.pose))*(point-pos(v.pose));
@@ -51,6 +52,8 @@ inline StockHudLens stock_hud_lens(const CameraRenderPose& pose,uint64_t pair,ui
         const float left=std::tan(f.angleLeft),top=std::tan(f.angleUp);
         const float width=std::tan(f.angleRight)-left,height=top-std::tan(f.angleDown);
         if(!(local.z < -1.5f && width>0 && height>0)) return {};
+        common_x=i ? std::min(common_x,width) : width;
+        common_y=i ? std::min(common_y,height) : height;
         StockHudLens lens{pair,i,(local.x/-local.z-left)/width,(top-local.y/-local.z)/height,width,height};
         // Use the intersection of the two lenses, not a different text size
         // per eye. Reserve the full adjustment range so lifting a subtitle
@@ -58,10 +61,19 @@ inline StockHudLens stock_hud_lens(const CameraRenderPose& pose,uint64_t pair,ui
         if(!(lens.center_x>0 && lens.center_x<1 && lens.center_y>0 && lens.center_y<1)) return {};
         fit=std::min({fit,width*std::min(lens.center_x,1-lens.center_x)/.94f,
             height*lens.center_y/.84f,height*(1-lens.center_y)/.44f});
-        if(i==eye) selected=lens;
+        if(i==eye) {
+            selected=lens;
+            const auto ray=glm::conjugate(rot(v.pose))*forward;
+            if(ray.z<-.01f) {
+                selected.axis_x=(ray.x/-ray.z-left)/width;
+                selected.axis_y=(top-ray.y/-ray.z)/height;
+            }
+        }
     }
     if(!(fit>=.5f)) return {};
     selected.fit=fit;
+    selected.common_x=common_x;
+    selected.common_y=common_y;
     selected.tuning=tuning;
     const auto delta=glm::conjugate(rot(center))*(pos(pose.views[1].pose)-pos(pose.views[0].pose));
     if(std::abs(delta.y)<.01f && std::abs(delta.z)<.01f) selected.ipd=delta.x;

@@ -229,11 +229,12 @@ void PrivateCameraResources::reset() {
     m_stock_post_sets->reset();
     m_stock_strip={};
     m_stock_sample_filter=m_stock_robust_buffers=false;m_stock_viewport_slots=1;
+    m_stock_marker_limits={};
     m_stock_read_device=VK_NULL_HANDLE;m_stock_read_map=nullptr;m_stock_read_unmap=nullptr;
     m_failed = m_generation == std::numeric_limits<uint64_t>::max();
     // Never recycle a token retained by a caller across device recreation.
 }
-void PrivateCameraResources::enable_stock_sample_filter(uint32_t viewport_slots,bool robust_buffers) OBSERVE
+void PrivateCameraResources::enable_stock_sample_filter(uint32_t viewport_slots,bool robust_buffers,StockMarkerLimits limits) OBSERVE
     if(m_sets.empty() && m_commands.empty()) {
         if(!m_bind_slots) m_bind_slots=std::make_unique<BindSlots>();
 #if defined(_WIN32)
@@ -243,6 +244,7 @@ void PrivateCameraResources::enable_stock_sample_filter(uint32_t viewport_slots,
 #endif
         m_stock_sample_filter=true;m_stock_viewport_slots=std::clamp(viewport_slots,1u,2u);
         m_stock_robust_buffers=robust_buffers;
+        m_stock_marker_limits=limits;
     }
 OBSERVED
 void PrivateCameraResources::configure_stock_selector_read(VkDevice device,PFN_vkMapMemory map,PFN_vkUnmapMemory unmap) OBSERVE
@@ -559,9 +561,7 @@ void PrivateCameraResources::graphics_raster(VkPipeline handle, const VkGraphics
             p->second.graphics_pass=info.renderPass;p->second.graphics_pass_generation=pass->second.generation;
             if(m_stock_sample_filter && p->second.valid && stock_hud_pipeline(info)) {
                 const auto& shader=p->second.shader_digest_prefixes;
-                const auto mode=stock_display_launch.load(std::memory_order_relaxed);
-                p->second.stock_hud_kind=stock_hud_kind(shader[0],shader[4],
-                    mode==StockDisplayLaunch::Atlas || single_display(mode));
+                p->second.stock_hud_kind=stock_hud_kind(shader[0],shader[4]);
             }
         }
         auto& reflection=p->second;
@@ -4138,7 +4138,7 @@ PrivateCameraResources::StockRasterHint PrivateCameraResources::raster_hint(
             stock_display_launch.load(std::memory_order_relaxed)==StockDisplayLaunch::Geometry;
         local={pipeline,m_descriptor_instance,epoch,publish->generation,
             publish->indexed_matrix_reader || cloth || geometry_candidate(*publish),
-            publish->scene_zone_writer_slots!=0,stock_hud_kind(shader[0],shader[4],true)};
+            publish->scene_zone_writer_slots!=0,stock_hud_kind(shader[0],shader[4])};
         if(!slot.busy.test_and_set(std::memory_order_acquire)) {
             if(!matches(slot.current)) slot.previous=slot.current;
             slot.current=local;
@@ -4205,7 +4205,7 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
         if(!sample && hint.handle && hint.hud_candidate!=(indexed ? StockHudKind::Screen : StockHudKind::Strip) &&
             !(!indexed && hint.hud_candidate==StockHudKind::CachedStrip && recording->hud.lens.eye==1) &&
             !(indexed && hint.hud_candidate==StockHudKind::Marker &&
-                (packed || recording->hud.lens.tuning.marker_relief))) return {};
+                (packed || recording->hud.lens.tuning.adjust_markers()))) return {};
     }
     const auto guard=lock();
     if(!recording) {
@@ -4226,7 +4226,8 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     const bool cached=kind==StockHudKind::CachedStrip;
     if((kind==StockHudKind::Strip || cached) && (indexed || count!=6 || !h.strip)) return {};
     if((kind==StockHudKind::Screen || kind==StockHudKind::Marker) && !indexed) return {};
-    auto draw=stock_hud_draw(h.lens,cached ? StockHudKind::Strip : kind,h.area,*h.raster.viewport,*h.raster.scissor,packed);
+    auto draw=stock_hud_draw(h.lens,cached ? StockHudKind::Strip : kind,h.area,*h.raster.viewport,
+        *h.raster.scissor,packed,m_stock_marker_limits);
     if(draw && !draw->clip && !draw->eye && packed)
         draw->clip=StockHudDraw::Clip{*h.raster.scissor,*h.raster.scissor};
     if(!draw || draw->kind!=StockHudKind::Strip) return draw;

@@ -243,8 +243,28 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
     emit(SpvOpLoad,{vec,a,xrow});
     emit(SpvOpLoad,{vec,b,yrow});
     emit(SpvOpDot,{scalar,rightX,a,coord});
-    emit(SpvOpDot,{scalar,rightY,b,marker ? position : coord});
-    emit(SpvOpCompositeConstruct,{vec,result,rightX,rightY,z,w});
+    if(marker) {
+        // yrow.x is unused by the projection. It holds 1/zoom - 1, zero
+        // for the left eye and for unchanged size. Keep cpos at the original
+        // projected location for the depth test, independent of text size.
+        const U yz=next++,gain=next++,dz=next++;
+        emit(SpvOpCompositeConstruct,{vec,yz,zero,y,z,w});
+        emit(SpvOpDot,{scalar,rightY,b,yz});
+        emit(SpvOpCompositeExtract,{scalar,gain,b,0});
+        emit(SpvOpFMul,{scalar,dz,gain,z});
+        const auto raster=[&](U row,U projected) {
+            const U t=next++,shift=next++,pixel=next++;
+            emit(SpvOpCompositeExtract,{scalar,t,row,2});
+            emit(SpvOpFMul,{scalar,shift,t,dz});
+            emit(SpvOpFAdd,{scalar,pixel,projected,shift});
+            return pixel;
+        };
+        const U px=raster(a,rightX),py=raster(b,rightY);
+        emit(SpvOpCompositeConstruct,{vec,result,px,py,z,w});
+    } else {
+        emit(SpvOpDot,{scalar,rightY,b,coord});
+        emit(SpvOpCompositeConstruct,{vec,result,rightX,rightY,z,w});
+    }
     emit(SpvOpStore,{positionPtr,result});
     if(marker) {
         // Raster X stays local to the eye's viewport. Only cpos.x, consumed

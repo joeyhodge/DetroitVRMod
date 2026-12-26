@@ -26,13 +26,14 @@ struct StockCameraTuning {
 struct StockHudTuning {
     int8_t subtitle_lift{}, hud_scale{}, hint_lift{}, marker_relief{}, inset{}, subtitle_fit{};
     // Published as a single lock-free word with the current pair.
-    uint8_t reserved[2]{};
-    static constexpr int lift_limit=3, scale_limit=2, relief_limit=3;
+    int8_t marker_zoom{}, shared_markers{};
+    static constexpr int lift_limit=3, scale_limit=2, relief_limit=3, zoom_limit=5;
     constexpr bool valid() const noexcept {
         return subtitle_lift>=-lift_limit && subtitle_lift<=lift_limit &&
             hud_scale>=-scale_limit && hud_scale<=scale_limit &&
-            hint_lift>=0 && hint_lift<=lift_limit && marker_relief>=0 && marker_relief<=relief_limit &&
-            inset>=0 && inset<=3 && subtitle_fit>=0 && subtitle_fit<=3 && !reserved[0] && !reserved[1];
+            hint_lift>=0 && hint_lift<=lift_limit && marker_relief>=-relief_limit && marker_relief<=relief_limit &&
+            inset>=0 && inset<=3 && subtitle_fit>=0 && subtitle_fit<=3 &&
+            marker_zoom>=0 && marker_zoom<=zoom_limit && shared_markers>=0 && shared_markers<=1;
     }
     constexpr StockHudTuning reading(bool held,unsigned boost) const noexcept {
         auto effective=*this;
@@ -41,6 +42,8 @@ struct StockHudTuning {
         return effective;
     }
     constexpr int scale_percent() const noexcept {return 100+10*hud_scale;}
+    constexpr int marker_percent() const noexcept {return 100+20*marker_zoom;}
+    constexpr bool adjust_markers() const noexcept {return marker_relief || marker_zoom || shared_markers;}
     bool operator==(const StockHudTuning&) const = default;
 };
 

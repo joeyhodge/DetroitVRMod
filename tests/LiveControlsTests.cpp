@@ -151,6 +151,18 @@ void rendering_controls() {
     require(encoded.starts_with("DetroitVR-4 ") && preferences::decode(encoded)==advanced,"v4 saved slot");
     encoded.replace(encoded.find(" 1 1 1 1 1\n"),10," 3 1 1 1 1");
     require(!preferences::decode(encoded),"invalid up axis");
+    auto& h=advanced.saved[0].hud;
+    h.marker_relief=-2;
+    h.marker_zoom=3;
+    h.shared_markers=1;
+    encoded=preferences::encode(advanced);
+    require(encoded.starts_with("DetroitVR-5 ") && preferences::decode(encoded)==advanced,"v5 prompt preset roundtrip");
+    auto invalid=encoded;
+    invalid.replace(invalid.rfind(" 3 1\n"),4," 6 1");
+    require(!preferences::decode(invalid),"oversized prompt zoom rejected");
+    invalid=encoded;
+    invalid.replace(invalid.rfind(" 3 1\n"),4," 3 257");
+    require(!preferences::decode(invalid),"invalid shared marker flag rejected before narrowing");
     press(C::Down);
     require(press(C::Select).camera==StockCameraTuning{},"comfort reset");
     require(press(C::NextPage).page==C::Page::Quick,"comfort page wraps to quick");
@@ -354,6 +366,15 @@ int main() {
         require(tap(C::Right).hud.hint_lift==1,"lift is independent");
         tap(C::Down);
         require(tap(C::Right).hud.marker_relief==1,"marker relief opt-in");
+        tap(C::Select);
+        require(tap(C::Left).hud.marker_relief==-1,"inverse marker shift available");
+        tap(C::Down);
+        require(tap(C::Right).hud.marker_percent()==120,"choice text size");
+        for(int i=0;i<4;++i) tap(C::Right);
+        require(tap(C::Right).hud.marker_percent()==200 && tap(C::Select).hud.marker_percent()==100,
+                "choice zoom bounded and reset without changing depth");
+        tap(C::Down);
+        require(tap(C::Right).hud.shared_markers==1,"shared marker input opt-in");
         tap(C::Down);
         auto x=tap(C::Right);
         require(x.read_boost==1 && x.hud.hud_scale==0 && x.hud.reading(true,x.read_boost).hud_scale==1 &&

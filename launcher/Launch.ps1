@@ -4,7 +4,7 @@ param(
     [ValidateSet('OpenXR','SteamVR','WMR','Simulator')][string]$Mode='OpenXR',
     [ValidateSet('Ask','Native','Synced','AFR')][string]$Stereo='Ask',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
-    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive')][string]$Resolve='Balanced',
+    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity')][string]$Resolve='Balanced',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
@@ -160,8 +160,9 @@ function New-DetroitLaunch {
     $vars['DETROITVR_CONFIG']=$profilePath
     if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
     if ($Resolve -eq 'Adaptive') {$vars['DETROITVR_ADAPTIVE_COLOR']='1'}
-    if ($Resolve -in 'Balanced','Adaptive','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
-    if ($Resolve -in 'Balanced','Adaptive','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
+    if ($Resolve -eq 'Clarity') {$vars['DETROITVR_CLARITY']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
     $vars['DETROITVR_LOG_PATH']=Join-Path $run 'detroitvr.log'
     $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$Mode.ini"
     $vars['VK_LAYER_PATH']=$bin

@@ -216,8 +216,12 @@ void draw_panel(const Model& model) {
         row(Row::ReadingPage,"  Settings page","< Reading >");
         std::snprintf(value,sizeof value,"< +%d >",int(model.hud.hint_lift));
         row(Row::Hints,"  Hint lift",model.hud.hint_lift ? value : "< Default >");
-        std::snprintf(value,sizeof value,"< %d / 3 >",int(model.hud.marker_relief));
-        row(Row::Relief,"  Marker depth relief",model.hud.marker_relief ? value : "< Original >");
+        std::snprintf(value,sizeof value,"< %s %d >",model.hud.marker_relief<0 ? "Near" : "Far",
+            model.hud.marker_relief<0 ? -model.hud.marker_relief : model.hud.marker_relief);
+        row(Row::Relief,"  Marker depth",model.hud.marker_relief ? value : "< Original >");
+        std::snprintf(value,sizeof value,"< %d%% >",model.hud.marker_percent());
+        row(Row::MarkerZoom,"  Choices + prompts",value);
+        row(Row::MarkerInput,"  Sync / AFR marker input",model.hud.shared_markers ? "< Shared >" : "< Per eye >");
         std::snprintf(value,sizeof value,"< +%d%% >",model.boost*10);
         row(Row::Boost,model.held ? "  LB / RMB boost (held)" : "  LB / RMB HUD boost",model.boost ? value : "< Off >");
         row(Row::Stats,"  Pair stats (F9)",model.performance ? "< On >" : "< Off >");
@@ -246,6 +250,10 @@ void draw_panel(const Model& model) {
     }
     list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
     const char* help="Arrows / D-pad: move up/down, adjust left/right";
+    if(model.row==Row::MarkerZoom) help="Zoom around view centre. Enter resets.";
+    if(model.row==Row::Relief) help="Left: nearer. Right: farther. Enter resets.";
+    if(model.row==Row::MarkerInput) help=native ? "Native always uses its own depth projection." :
+        "Try Shared only for doubled prompts.";
     if(model.page==Page::Comfort) help=model.row==Row::Vignette ?
         "Needs GPU resolve. Not applied to menus." : "Enter to reset. Head pose is not filtered.";
     if(model.page==Page::Headset) help=model.requested.eye_scale!=model.headset.scale ?

@@ -1255,9 +1255,12 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
     if(m_compute_available && (stable || expand)) {
         if(m_resolve.prepare(m_vk_device,m_vk_get_device_proc_addr,properties,byte_size)) {
             m_resolve.temporal=stable;
+            m_resolve.clarity=stable && GetEnvironmentVariableW(L"DETROITVR_CLARITY",nullptr,0)!=0;
             m_resolve.budget.adaptive=stable &&
                 GetEnvironmentVariableW(L"DETROITVR_ADAPTIVE_COLOR",nullptr,0)!=0;
             m_resolve.expand=expand;
+            if(m_resolve.clarity)
+                log::write(log::Level::Info,"OpenXR Clarity: eye-local detail filter enabled before temporal resolve");
             log::write(log::Level::Info,expand ?
                 (stable ? "OpenXR stereo color resolve prepared: temporal + Native width" :
                           "OpenXR stereo color resolve prepared: Native width") :
@@ -4771,6 +4774,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         auto shot=m_scene_upload.stock[0].shot;
         shot.last=m_scene_upload.stock[1].shot.last;
         shape.vignette=vignette ? uint32_t(shot.tuning.vignette) : 0;
+        shape.clarity=m_resolve.clarity;
         shape.reuse=temporal && m_resolve.history.begin(shot,shape);
         std::array<VkBuffer,2> inputs{};
         std::array<VkDeviceSize,2> offsets{};

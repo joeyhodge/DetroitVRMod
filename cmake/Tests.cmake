@@ -12,12 +12,16 @@ add_test(NAME DetroitVRStockAtlas COMMAND DetroitVRStockAtlasTests)
 
 find_library(DVR_TEST_VULKAN NAMES vulkan-1 HINTS "${DETROITVR_SDK_BIN}/../Lib" "$ENV{VULKAN_SDK}/Lib")
 if(DVR_TEST_VULKAN)
-    add_executable(DetroitVRStockGpuTransferTests tests/StockGpuTransferTests.cpp src/runtime/StockEyeResolve.cpp)
-    target_include_directories(DetroitVRStockGpuTransferTests PRIVATE src ${vulkan_headers_SOURCE_DIR}/include)
+    add_executable(DetroitVRStockGpuTransferTests tests/StockGpuTransferTests.cpp tests/StockMarkerGpu.cpp
+        src/runtime/StockEyeResolve.cpp)
+    target_include_directories(DetroitVRStockGpuTransferTests PRIVATE src ${vulkan_headers_SOURCE_DIR}/include ${glm_headers_SOURCE_DIR})
     target_compile_definitions(DetroitVRStockGpuTransferTests PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(DetroitVRStockGpuTransferTests PRIVATE "${DVR_TEST_VULKAN}")
+    target_link_libraries(DetroitVRStockGpuTransferTests PRIVATE "${DVR_TEST_VULKAN}" DetroitVRSpirvReflect)
     add_test(NAME DetroitVRStockGpuTransfer COMMAND DetroitVRStockGpuTransferTests)
-    set_tests_properties(DetroitVRStockGpuTransfer PROPERTIES LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
+    add_test(NAME DetroitVRStockMarkerGpu COMMAND DetroitVRStockGpuTransferTests
+        "${CMAKE_BINARY_DIR}/fixtures/StockMarker.vert.spv" "${CMAKE_BINARY_DIR}/fixtures/StockMarker.frag.spv")
+    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu PROPERTIES
+        LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
 endif()
 add_executable(DetroitVRStockLogTests tests/StockLogTests.cpp src/common/Log.cpp)
 target_include_directories(DetroitVRStockLogTests PRIVATE src)

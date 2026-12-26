@@ -3012,6 +3012,50 @@ void stock_rotated_window() {
         stock_hud_kind(0xc548fb16ffcad58bULL,0x7e80b2ba18f48b3aULL)==StockHudKind::Screen &&
         stock_hud_kind(0xc548fb16ffcad58bULL,0x50f4277d81062b5aULL)==StockHudKind::None,
         "match complete screen programs, not a shared shader stage");
+    {
+        // WMR Zen Garden: raw 68 mm IPD, asymmetric lens centres, both eyes
+        // seeing the same marker input. Compare rays, not viewport pixels.
+        auto wmr=raw;
+        wmr.views[0].fov={-.858143f,.78226f,.811794f,-.81283f};
+        wmr.views[1].fov={-.78205f,.861411f,.815369f,-.808761f};
+        for(unsigned i=0;i<2;++i)
+            wmr.views[i].pose={{0,0,0,1},{i ? .034f : -.034f,0,0}};
+        StockHudTuning settings{};
+        settings.shared_markers=1;settings.marker_zoom=2;
+        const auto a=stock_hud_lens(wmr,81,0,settings),b=stock_hud_lens(wmr,81,1,settings);
+        const auto left=stock_hud_draw(a,StockHudKind::Marker,viewport,original,viewport);
+        const auto right=stock_hud_draw(b,StockHudKind::Marker,viewport,original,viewport);
+        require(left && right && left->eye==0 && right->eye==1,"adjust both marker viewports");
+        for(float pos:{.27f,.50f,.68f}) {
+            auto ray=[&](const auto& lens,const auto& v) {
+                const auto& view=wmr.views[lens.eye];
+                const float x=(v.x+pos*v.width)/original.width;
+                const float y=1-(v.y+pos*v.height)/original.height;
+                return glm::vec2{view.pose.position.x+2*(std::tan(view.fov.angleLeft)+x*lens.span_x),
+                    2*(std::tan(view.fov.angleUp)-y*lens.span_y)};
+            };
+            require(glm::length(ray(a,left->adjusted)-ray(b,right->adjusted))<.00001f,
+                "shared marker edges coincide at the reading plane even off centre");
+        }
+        settings.shared_markers=0;
+        for(unsigned i=0;i<2;++i) {
+            const auto lens=stock_hud_lens(wmr,82,i,settings);
+            const auto plain=stock_hud_lens(wmr,82,i);
+            const auto zoomed=stock_marker_viewport(lens,original,false);
+            require(std::abs(zoomed.width-1.4f*original.width)<.001f &&
+                std::abs(zoomed.x+lens.axis_x*(zoomed.width-original.width))<.001f &&
+                std::abs(zoomed.y+(1-lens.axis_y)*(zoomed.height-original.height))<.001f &&
+                std::abs(lens.axis_x*lens.span_x+std::tan(wmr.views[i].fov.angleLeft))<.00001f,
+                "separate-eye marker zoom keeps distant parallel rays parallel");
+            for(auto kind:{StockHudKind::Screen,StockHudKind::Strip}) {
+                const auto p=stock_hud_draw(plain,kind,viewport,original,viewport);
+                const auto q=stock_hud_draw(lens,kind,viewport,original,viewport);
+                require(p && q && p->adjusted.x==q->adjusted.x && p->adjusted.y==q->adjusted.y &&
+                    p->adjusted.width==q->adjusted.width && p->adjusted.height==q->adjusted.height,
+                    "prompt size never moves the hints or subtitle strip");
+            }
+        }
+    }
     for(unsigned eye=0;eye<2;++eye) {
         const auto lens=stock_hud_lens(raw,73,eye);
         const auto strip=stock_hud_draw(lens,StockHudKind::Strip,viewport,original,viewport);

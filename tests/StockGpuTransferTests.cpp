@@ -160,6 +160,9 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(!history.begin(next,shape));
     history.begin(stamp,shape);history.delivered(stamp.schedule,stamp.first,true);
     CHECK(!history.begin(next,full));
+    auto detail=shape;detail.clarity=1;
+    history.begin(stamp,shape);history.delivered(stamp.schedule,stamp.first,true);
+    CHECK(!history.begin(next,detail));
     gpu::ResolveBudget adaptive{true};
     for(int i=0;i<8;++i) {adaptive.sample(4,900);adaptive.sample(.4,900);}
     CHECK(!adaptive.paused);
@@ -173,8 +176,9 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(resolve.warm(xr.d,vkGetDeviceProcAddr));
     const auto pipeline=resolve.pipeline;
     CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,bytes*2));
+    resolve.clarity=true;
     resolve.release_images();
-    CHECK(!resolve.bytes && resolve.pipeline==pipeline && !resolve.history.accepted);
+    CHECK(!resolve.bytes && resolve.pipeline==pipeline && !resolve.history.accepted && !resolve.clarity);
     CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,bytes));
     // Host buffer is also a transfer source for this test only.
     for(unsigned pass=0;pass<6;++pass) {
@@ -215,12 +219,74 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         resolve.history.delivered(stamp.schedule,stamp.first,pass!=3);
         ++stamp.first;++stamp.last;++stamp.schedule;stamp.display+=16'000'000;
     }
+    // Soft steps against hostile padding and different alpha/channel values
+    // per eye. Compare the actual shader with and without clarity, on both
+    // packed reconstruction and separate-eye input.
+    for(bool packed:{false,true}) {
+        constexpr uint32_t rows=h-2;
+        auto job=gpu::Shape::make({w,h},{{4,1},{128,rows}},packed,128,true);
+        const uint32_t count=job.dst_width*rows;
+        std::vector<uint32_t> pattern(2*w*h,0xff00ff00u);
+        for(unsigned eye=0;eye<2;++eye) {
+            auto base=eye ? job.right0 : job.left0;
+            for(unsigned y=0;y<rows;++y) for(unsigned x=0;x<job.width;++x) {
+                const auto pos=eye ? y : x;
+                const uint32_t value=pos<16 ? 80 : pos==16 ? 92 : pos==17 ? 128 : 140;
+                pattern[base+y*w+x]=(eye ? 0xc8642400u : 0x57984100u)|value;
+            }
+        }
+        std::vector<uint32_t> reference;
+        for(unsigned pass=0;pass<3;++pass) {
+            job.clarity=pass!=0;
+            job.reuse=pass==2;
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            VK(vkBeginCommandBuffer(xr.cb,&begin));
+            vkCmdUpdateBuffer(xr.cb,host,0,2*bytes,pattern.data());
+            VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
+            resolve.record(xr.cb,{host,host},{0,bytes},packed,job,packed && pass==1);
+            VkBufferCopy out{0,0,2*bytes};
+            vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&out);
+            bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&bar,0,nullptr,0,nullptr);
+            VK(vkEndCommandBuffer(xr.cb));
+            VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            s.commandBufferCount=1;s.pCommandBuffers=&xr.cb;
+            VK(vkQueueSubmit(xr.q,1,&s,{}));VK(vkQueueWaitIdle(xr.q));
+            const auto* pixels=static_cast<const uint32_t*>(ptr);
+            for(unsigned eye=0;eye<2;++eye) {
+                bool darker=false,lighter=false;
+                for(unsigned k=eye*job.stride;k<eye*job.stride+count;++k) {
+                    CHECK((pixels[k]&0xffffff00u)==(eye ? 0xc8642400u : 0x57984100u));
+                    CHECK((pixels[k]&255)>=80 && (pixels[k]&255)<=140);
+                    if(pass==1) {
+                        const int delta=int(pixels[k]&255)-int(reference[k]&255);
+                        CHECK(std::abs(delta)<=11);
+                        darker|=delta<0;lighter|=delta>0;
+                    }
+                    if(pass==2) CHECK(pixels[k]==reference[k]);
+                }
+                if(pass==1) CHECK(darker && lighter);
+            }
+            reference.assign(pixels,pixels+2*w*h);
+        }
+    }
     resolve.release();
+    std::puts("Clarity: soft edges, alpha, crop, eye separation and stable history passed");
     std::puts("Native: separated tiles, bounded temporal reuse, camera cut, rejection and failed delivery passed");
     return 0;
 }
 
-int main() {
+int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
+
+int main(int argc,char** argv) {
+    if(argc==3) {
+        Driver gpu;
+        if(int ret=gpu.init()) return ret;
+        return check_marker_gpu(gpu.d,gpu.q,gpu.cb,gpu.props,argv[1],argv[2]);
+    }
+    CHECK(argc==1);
     {
         std::shared_ptr<gpu::Lane> lane=std::make_shared<gpu::Lane>();
         std::array<std::shared_ptr<gpu::Lane>,2> spares;
@@ -308,7 +374,9 @@ int main() {
         // Alternate the raw transfer and the two independent inputs through
         // the production resolve. Both must retain all four bytes per pixel.
         if(pass%2) {
-            resolve.record(xr.cb,{lanes[0]->xr.buffer,lanes[1]->xr.buffer},{},false,shape,direct);
+            auto job=shape;
+            job.clarity=pass>=24;
+            resolve.record(xr.cb,{lanes[0]->xr.buffer,lanes[1]->xr.buffer},{},false,job,direct);
             VkBufferCopy pair{0,0,2*bytes};
             vkCmdCopyBuffer(xr.cb,resolve.result,buffer,1,&pair);
         } else for(unsigned n=0;n<2;++n) {

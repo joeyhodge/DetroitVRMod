@@ -9,7 +9,7 @@ namespace fs=std::filesystem;
 inline constexpr const char* runtimes[]{"OpenXR","SteamVR","WMR","Simulator"};
 inline constexpr const char* modes[]{"Synced","Native","AFR"};
 inline constexpr const char* transfers[]{"Auto","Host"};
-inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive"};
+inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity"};
 
 enum class Task { Check, Detect, Launch };
 struct Options {
@@ -18,7 +18,7 @@ struct Options {
     bool portable() const {return runtime<2;}
     bool valid() const {
         return runtime>=0 && runtime<4 && stereo>=0 && stereo<3 && transfer>=0 &&
-            transfer<2 && resolve>=0 && resolve<5;
+            transfer<2 && resolve>=0 && resolve<int(std::size(resolves));
     }
     static Options read(const fs::path& file) {
         std::ifstream in(file);

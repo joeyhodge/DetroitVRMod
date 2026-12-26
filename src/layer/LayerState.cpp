@@ -2228,13 +2228,16 @@ void LayerState::apply_openxr_live_controls() {
             <<" framing="<<int(update.framing)<<" worldPct="<<update.camera.world_percent()
             <<" travelPct="<<update.camera.travel_percent()<<" heightCm="<<int(update.camera.height)
             <<" forwardCm="<<int(update.camera.forward)<<" hintLift="<<int(update.hud.hint_lift)
-            <<" relief="<<int(update.hud.marker_relief)<<" boost="<<int(update.read_boost)
+            <<" relief="<<int(update.hud.marker_relief)<<" markerPct="<<update.hud.marker_percent()
+            <<" sharedMarkers="<<int(update.hud.shared_markers)<<" boost="<<int(update.read_boost)
             <<" stats="<<update.performance;
         log::write(log::Level::Info,message.str());
     }
     if (menu && update.hud_changed) {
         log::write(log::Level::Info, "Next Full lens pair: subtitleLift="+
-            std::to_string(update.hud.subtitle_lift)+" hudScalePct="+std::to_string(update.hud.scale_percent()));
+            std::to_string(update.hud.subtitle_lift)+" hudScalePct="+std::to_string(update.hud.scale_percent())+
+            " markerPct="+std::to_string(update.hud.marker_percent())+" relief="+std::to_string(update.hud.marker_relief)+
+            " sharedMarkers="+std::to_string(update.hud.shared_markers));
     }
     runtime->configure_ui_quad(settings.openxr_ui_quad,settings.openxr_ui_quad_head_locked,
         layout.safe_fraction,layout.distance,layout.width,layout.vertical_offset,settings.uses_stock_stereo());

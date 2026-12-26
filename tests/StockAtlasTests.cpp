@@ -46,10 +46,10 @@ int main(int argc,char** argv) {
                 // the marker projection and packed depth UV must be invariant.
                 const auto marker=marker_rows(f,*rows);
                 CHECK(marker && marker->x[1]==1);
-                const glm::vec4 pos=glm::vec4{a.x,-a.y,a.z,a.w}*.13f;
+                const glm::vec4 pos=a*.13f; // already at the cpos store
                 const float mx=glm::dot(glm::make_vec4(marker->x.data()),glm::vec4{pos.x,0,pos.z,pos.w});
                 const float my=glm::dot(glm::make_vec4(marker->y.data()),pos);
-                CHECK(std::abs(mx/pos.w-b.x/b.w)<1.e-5f && std::abs(my/pos.w+b.y/b.w)<1.e-5f);
+                CHECK(std::abs(mx/pos.w-b.x/b.w)<1.e-5f && std::abs(my/pos.w-b.y/b.w)<1.e-5f);
                 const float uv=(.5f*(mx+pos.w)/pos.w+1)*.5f;
                 CHECK(std::abs(uv-(.75f+.25f*b.x/b.w))<1.e-5f);
                 // The right-hand view ray is local to the second lens.
@@ -67,6 +67,23 @@ int main(int argc,char** argv) {
         }
     }
     auto bad=f;bad.eyes[0].projection[14]=0;CHECK(!marker_rows(bad,*other_eye(f,0)));
+    {
+        // Zen Garden 904x1017 per eye. The measured dialogue went from
+        // y=542.5 to 538.5; every surrounding surface moved DOWN by 4 px.
+        // Use actual lens angles, not a fixed correction for this headset.
+        auto garden=f;
+        for(unsigned i=0;i<2;++i) {
+            const float u=std::tan(i ? .815369f : .811794f);
+            const float d=std::tan(i ? -.808761f : -.81283f);
+            auto& p=garden.eyes[i].projection;
+            p[5]=2.f/(u-d);p[9]=(u+d)/(u-d);
+        }
+        auto marker=marker_rows(garden,*other_eye(garden,0));
+        CHECK(marker);
+        const float y=1-2*543.f/1017.f;
+        const float right=marker->y[1]*y+marker->y[3];
+        CHECK(std::abs(.5f*(y-right)*1017-3.91f)<.05f);
+    }
     bad=f;bad.eyes[0].view_delta[14]=.01f;CHECK(!other_eye(bad,1));
     bad=f;bad.eyes[1].view_delta[4]=.1f;CHECK(!other_eye(bad,0));
     bad=f;bad.eyes[0].projection[5]=NAN;CHECK(!other_eye(bad,1));
@@ -118,9 +135,88 @@ int main(int argc,char** argv) {
         CHECK(m && m->adjusted.x==0);
         m->clip=StockHudDraw::Clip{area,area};
         CHECK(!pack_hud(frame,*m)); // Never duplicate a marker as an ordinary screen draw.
-        CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xe7b640a029214777ULL,true)==StockHudKind::Marker);
-        CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xa811efadd5240e65ULL,true)==StockHudKind::None);
-        CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xe7b640a029214777ULL)==StockHudKind::None);
+        CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xe7b640a029214777ULL)==StockHudKind::Marker);
+        CHECK(stock_hud_kind(0x88f62a3735e712bcULL,0xa811efadd5240e65ULL)==StockHudKind::Marker);
+        CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xa811efadd5240e65ULL)==StockHudKind::None);
+        auto divided=split_viewport(v,area,frame.size);
+        CHECK(divided);
+        const auto src=*divided;
+        auto before=frame.lenses;
+        auto& l=frame.lenses[0];
+        auto& r=frame.lenses[1];
+        l.span_x=2.15f;r.span_x=2.17f;
+        l.center_y=.53f;r.center_y=.48f;
+        l.ipd=r.ipd=.068f;
+        l.tuning.marker_zoom=r.tuning.marker_zoom=2;
+        l.tuning.shared_markers=r.tuning.shared_markers=1; // must not override Native
+        const ClipRows original{{1,1,-1.12f,-.4f},{0,1,.02f,.1f}};
+        auto adjusted=original;
+        adjust_marker_tiles(frame,*divided,adjusted);
+        for(unsigned i=0;i<2;++i) {
+            const auto& lens=frame.lenses[i];
+            const auto& a=src[i].viewport;
+            const auto& t=(*divided)[i];
+            const auto& b=t.viewport;
+            CHECK(std::abs(b.width-1.4f*a.width)<.001f && std::abs(b.height-1.4f*a.height)<.001f);
+            CHECK(std::abs(b.x+lens.center_x*b.width-a.x-lens.center_x*a.width)<.001f);
+            CHECK(std::abs(b.y+(1-lens.center_y)*b.height-a.y-(1-lens.center_y)*a.height)<.001f);
+            CHECK(t.scissor.offset.x==int(925*i) && t.scissor.extent.width==925);
+        }
+        const auto zoomed=*divided;
+        VkPhysicalDeviceLimits hw{};
+        hw.maxViewportDimensions[0]=hw.maxViewportDimensions[1]=16384;
+        hw.viewportBoundsRange[0]=-32768;hw.viewportBoundsRange[1]=32767;
+        const auto limits=StockMarkerLimits::from(hw);
+        const VkViewport uhd{0,0,3840,2160,0,1};
+        auto full=l;
+        full.tuning.marker_zoom=3;
+        full.tuning.shared_markers=0;
+        CHECK(std::abs(stock_marker_viewport(full,uhd,false,limits).width-6144)<.001f);
+        CHECK(stock_marker_viewport(full,uhd,false).width<=4096);
+        auto limited=src;
+        auto restricted=original;
+        adjust_marker_tiles(frame,limited,restricted,{1110,4096});
+        CHECK(limited[0].viewport.width==1110 && limited[1].viewport.width==1110);
+        CHECK(std::abs(restricted.y[0]-(1.f/1.2f-1.f))<1.e-6f);
+        // The right raster and occlusion locations are different at nonzero
+        // zoom. Reconstruct both axes for unequal lenses and several depths.
+        for(int step=0;step<=StockHudTuning::zoom_limit;++step) {
+            l.tuning.marker_zoom=r.tuning.marker_zoom=int8_t(step);
+            auto pair=src;
+            const ClipRows proj{{.98f,1,-1.12f,-.16f},{0,1.003f,.02f,-.008f}};
+            auto data=proj;
+            adjust_marker_tiles(frame,pair,data);
+            CHECK(data.x==proj.x && data.y[1]==proj.y[1] && data.y[2]==proj.y[2] && data.y[3]==proj.y[3]);
+            for(float z:{.00001f,.012f,.035f,.2f}) for(int axis=0;axis<2;++axis) {
+                const auto& row=axis ? proj.y : proj.x;
+                const auto raster=[&](unsigned i,float ndc) {
+                    const auto& a=src[i].viewport;
+                    const auto& b=pair[i].viewport;
+                    return axis ? ((b.y-a.y)*2+(1+ndc)*b.height)/a.height-1 :
+                                  ((b.x-a.x)*2+(1+ndc)*b.width)/a.width-1;
+                };
+                const float base=.056f;
+                const float right=row[axis]*base+row[2]*z+row[3];
+                const float rx=raster(1,right+data.y[0]*row[2]*z);
+                CHECK(std::abs(rx-row[axis]*raster(0,base)-(row[2]*z+row[3]))<1.e-5f);
+            }
+        }
+        l.tuning.marker_zoom=r.tuning.marker_zoom=2;
+        for(int direction:{-1,1}) {
+            *divided=src;
+            l.tuning.marker_relief=r.tuning.marker_relief=int8_t(direction);
+            adjusted=original;
+            adjust_marker_tiles(frame,*divided,adjusted);
+            const float dx0=((*divided)[0].viewport.x-zoomed[0].viewport.x)*l.span_x;
+            const float dx1=((*divided)[1].viewport.x-zoomed[1].viewport.x)*r.span_x;
+            CHECK(dx0*direction<0 && dx1*direction>0 && std::abs(dx0+dx1)<.001f);
+        }
+        *divided=src;
+        r.pair++;
+        adjusted=original;
+        adjust_marker_tiles(frame,*divided,adjusted);
+        CHECK((*divided)[0].viewport.width==925 && (*divided)[1].viewport.width==925);
+        frame.lenses=before;
     }
     for(auto kind:{StockHudKind::Screen,StockHudKind::Strip}) {
         VkViewport viewport{0,0,1850,1041,0,1};

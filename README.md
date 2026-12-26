@@ -176,6 +176,11 @@ accepts two independent, process-local switches, for example:
   comparison and in-game graphics settings are unchanged. Optional
   `Adaptive` starts like Balanced and pauses temporal filtering during
   sustained high XR upload times without resizing the scene.
+- `-Resolve Clarity` adds mild, eye-local sharpening to Balanced. It cannot
+  restore detail that the game never rendered. For tiny dialogue, use
+  **Reading > Choices + prompts** in the headset instead of raising XR scale.
+  This enlarges recognized prompts before rasterization, independently of
+  subtitles and the camera. See [marker adjustments](docs/DetroitVRStockProfiles.md#pages).
 - Native reconstructs up to twice the tile width, bounded by the smaller
   eye swapchain. There are still two half-width geometry renders; use Synced
   if preserving the original horizontal detail matters more than cadence.

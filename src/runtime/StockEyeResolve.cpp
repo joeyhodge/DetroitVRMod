@@ -38,7 +38,7 @@ bool Resolve::warm(VkDevice d,PFN_vkGetDeviceProcAddr proc) {
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool=pool;ai.descriptorSetCount=1;ai.pSetLayouts=&layout;
     if(vkAllocateDescriptorSets(device,&ai,&set)!=VK_SUCCESS) return false;
-    static_assert(sizeof(Shape)==36);
+    static_assert(sizeof(Shape)==40);
     VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Shape)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount=1;pl.pSetLayouts=&layout;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
@@ -119,7 +119,7 @@ void Resolve::release_images() {
     history={};
     budget={};
     bytes=0;
-    temporal=expand=false;
+    temporal=expand=clarity=false;
 }
 
 void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,

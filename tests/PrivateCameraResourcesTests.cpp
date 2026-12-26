@@ -3196,6 +3196,28 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
             r.end_render_pass(cb);
         }
         r.end(cb,VK_SUCCESS);r.begin(cb,VK_SUCCESS,&begin);
+        // Neither zoom nor shared input needs a non-zero relief to pass
+        // the command-buffer shortcut. Exercise all real objective pairs.
+        for(bool synced:{false,true}) for(bool shared:{false,true}) {
+            stock_synced_sequential=synced;
+            StockHudLens lens{80,eye,eye ? .46f:.54f,.5f,2,2};
+            lens.tuning.shared_markers=int8_t(shared);
+            lens.tuning.marker_zoom=shared ? 0:3;
+            lens.common_x=lens.common_y=2;
+            dispatch();r.stock_hud_place(cb,lens);
+            for(auto p:objectives) {
+                enter(scene,p);
+                const auto draw=r.stock_hud_raster(cb,true,66);
+                const float scale=shared ? 1.f:1.6f;
+                const float center=draw ? draw->adjusted.x+draw->adjusted.width*(shared ? .5f:lens.center_x):0.f;
+                check(draw && draw->eye==eye && draw->kind==StockHudKind::Marker &&
+                    std::abs(draw->adjusted.width-scale*1920)<.001f &&
+                    std::abs(center-1920*lens.center_x)<.001f,"separate-eye prompt resize and alignment with relief off");
+                r.end_render_pass(cb);
+            }
+            r.end(cb,VK_SUCCESS);r.begin(cb,VK_SUCCESS,&begin);
+        }
+        stock_synced_sequential=false;
     }
     const auto original_route=stock_display_launch.load();
     for(auto route:{StockDisplayLaunch::NativeFrame,StockDisplayLaunch::NativeHeadset}) {

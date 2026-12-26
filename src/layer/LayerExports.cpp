@@ -1221,11 +1221,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
         detroitvr::flat_recorder::enabled.store(LayerState::instance().recorder_profiling_requested() || flat_profile,
             std::memory_order_relaxed);
         LayerState::instance().private_camera_resources().reset();
+        VkPhysicalDeviceProperties device_properties{};
+        if(game_instance) if(const auto properties=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+            next_gipa(game_instance,"vkGetPhysicalDeviceProperties")))
+            properties(physical_device,&device_properties);
         if(config.uses_stock_stereo()) {
             auto& resources=LayerState::instance().private_camera_resources();
             const bool robust=detroitvr::private_camera_device_feature(adjusted_create_info,
                 &VkPhysicalDeviceFeatures::robustBufferAccess);
-            resources.enable_stock_sample_filter(2,robust);
+            resources.enable_stock_sample_filter(2,robust,detroitvr::StockMarkerLimits::from(device_properties.limits));
             detroitvr::log::write(detroitvr::log::Level::Info,robust ?
                 "Stock AFR: bounded matrix lanes, device robust buffer access enabled." :
                 "Stock AFR: strict matrix descriptor bounds, robust buffer access not enabled.");
@@ -1244,10 +1248,6 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
         if(config.stock_eye_gpu_audit ||
             (GetEnvironmentVariableW(L"DETROITVR_VIEWPORT_TRACE",viewport_trace_flag,2)==1 && viewport_trace_flag[0]==L'1'))
             LayerState::instance().private_camera_resources().enable_viewport_trace();
-        VkPhysicalDeviceProperties device_properties{};
-        if(game_instance) if(const auto properties=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
-            next_gipa(game_instance,"vkGetPhysicalDeviceProperties")))
-            properties(physical_device,&device_properties);
         LayerState::instance().private_camera_resources().configure_image_aliasing(adjusted_create_info,
             device_properties.limits.bufferImageGranularity);
         LayerState::instance().reset_private_image_dependencies();

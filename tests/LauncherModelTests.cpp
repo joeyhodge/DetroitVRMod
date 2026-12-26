@@ -19,7 +19,7 @@ int main() {
     CHECK(fs::create_directory(dir));
     const auto config=dir/L"Desktop.ini";
     for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<3;++mode)
-    for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<5;++resolve) {
+    for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<int(std::size(resolves));++resolve) {
         Options o{runtime,mode,transfer,resolve};
         CHECK(o.valid() && o.save(config) && Options::read(config)==o);
         CHECK(o.args(Task::Check).ends_with(L"-CheckOnly"));
@@ -28,6 +28,7 @@ int main() {
         auto args=o.args(Task::Launch,id);
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
         CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
+        CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
         CHECK(args.find_first_not_of(L" -0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==args.npos);
     }
     std::ofstream(config)<<"DetroitVR-Desktop-1 0 0 0 0 -File test";

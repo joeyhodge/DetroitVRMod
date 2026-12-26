@@ -57,6 +57,13 @@ don't change stored preferences. Other resolve presets are `Spatial`
 Color stabilization filters small variations in the final image, not
 individual materials. Use Off if text or motion looks softer than you want.
 
+`Clarity` adds a contrast-limited detail filter to Balanced before temporal
+blending. It uses only this eye's part of the current image. Choose it in
+the desktop launcher before starting the game, or use `-Resolve Clarity`.
+It requires compute resolve, not a particular headset or a higher XR scale.
+It does not create additional geometry samples. If foliage shimmers more,
+switch back to Balanced.
+
 `Adaptive` starts with Balanced. With GPU timing available, it pauses
 temporal filtering after eight consecutive measured uploads exceed 18% of
 one display period (2 ms at 90 Hz). It restores filtering after 180 samples
@@ -100,9 +107,17 @@ even if you disable both stick shortcuts.
   The two reading-window modes deliberately show more of the desktop frame
   within a smaller angular area. Reset 2D panel affects only panel geometry.
 - **Reading:** With Full lens, raise the hints independently of subtitles.
-  Try marker depth relief at 1 for doubled close objectives. It adjusts the
-  horizontal separation of recognized depth-tested markers, *not* the target,
-  click coordinates or game camera. Leave at Original if distant labels drift.
+  **Choices + prompts** sizes recognized depth-tested labels in 20% steps
+  (100-200%). Try 140-160% for small dialogue. It magnifies the group about
+  the viewing direction, so reduce it if peripheral labels move too far or
+  clip. It does not change click targets, game camera or subtitle placement.
+  **Marker depth** adjusts horizontal separation only. Start at Original;
+  try one step Near or Far and undo it if the label is harder to fuse.
+  **Sync / AFR marker input** defaults to Per eye. Try Shared if a prompt is
+  doubled but looks clear through either eye alone. It places identical input
+  on a common two-metre plane. Switch back to Per eye if the game is already
+  supplying different positions. Native ignores this switch and projects
+  from depth for each eye. Enter / A restores a row's default.
   LB or right mouse boost adds 10% or 20% to recognized screen HUD size only
   while held (120% total cap). It does not activate investigation for you or
   enlarge arbitrary scene geometry. Reset reading / text also resets the two
@@ -144,7 +159,7 @@ even if you disable both stick shortcuts.
   banks about the chosen up axis (Y or Z); leave it off if the shot tilts the
   wrong way. Damping reduces small game-camera movements, tapering out by
   6 cm or 3 degrees. It does not smooth your tracked head pose. Vignette
-  dims the edges only with Balanced, Adaptive or Temporal resolve. In Full lens,
+  dims the edges only with Balanced, Clarity, Adaptive or Temporal resolve. In Full lens,
   try one step of HUD or subtitle inset if the outer edges are hard to see.
   Each step shrinks that screen-space group by 5% of its starting width;
   it does not move world markers or affect the game controls.

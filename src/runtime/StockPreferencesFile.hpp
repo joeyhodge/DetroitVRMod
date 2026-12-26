@@ -20,8 +20,10 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     std::string version;
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
-    if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats) ||
-        (version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3" && version!="DetroitVR-4") ||
+    if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
+    const bool v5=version=="DetroitVR-5";
+    const bool v4=v5 || version=="DetroitVR-4";
+    if((version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3" && !v4) ||
         tap<0 || tap>=int(StickAction::Count) || hold<0 || hold>=int(StickAction::Count) ||
         tenths<5 || tenths>15 || selected<0 || selected>2 || occupied<0 || occupied>=8 ||
         (stats!=0 && stats!=1)) return {};
@@ -34,7 +36,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
         int mask{};
         if(!(in>>tag>>mask) || tag!="render" || mask<0 || mask>7) return {};
         p.rendering={bool(mask&1),bool(mask&2),bool(mask&4)};
-        if(version=="DetroitVR-3" || version=="DetroitVR-4") {
+        if(version=="DetroitVR-3" || v4) {
             int percent{};
             if(!(in>>tag>>percent) || tag!="eyeScale" || !valid_eye_scale(percent)) return {};
             p.rendering.eye_scale=uint8_t(percent);
@@ -53,12 +55,19 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             if(!(in>>field) || field<-127 || field>127) return false;
             *value=int8_t(field);
         }
-        if(version=="DetroitVR-4") {
+        if(!v5 && s.hud.marker_relief<0) return false;
+        if(v4) {
             for(auto* value:{&s.camera.horizon,&s.camera.damping,&s.camera.vignette,&s.hud.inset,&s.hud.subtitle_fit}) {
                 int field;
                 if(!(in>>field) || field<0 || field>3) return false;
                 *value=int8_t(field);
             }
+        }
+        if(v5) {
+            int zoom,shared;
+            if(!(in>>zoom>>shared) || zoom<0 || zoom>StockHudTuning::zoom_limit || shared<0 || shared>1) return false;
+            s.hud.marker_zoom=int8_t(zoom);
+            s.hud.shared_markers=int8_t(shared);
         }
         return s.valid();
     };
@@ -78,10 +87,15 @@ inline std::string encode(const StockPreferences& p) {
     const auto extended=[](const StockPreset& s) {
         return s.camera.horizon || s.camera.damping || s.camera.vignette || s.hud.inset || s.hud.subtitle_fit;
     };
-    const bool v4=extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
+    const auto markers=[](const StockPreset& s) {
+        return s.hud.marker_zoom || s.hud.shared_markers || s.hud.marker_relief<0;
+    };
+    const bool v5=markers(p.current) || std::any_of(p.saved.begin(),p.saved.end(),markers);
+    const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")<<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
+       <<(v5 ? "DetroitVR-5 " : v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
+       <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
     if(mask || scaled) out<<"render "<<mask<<'\n';
     if(scaled) out<<"eyeScale "<<int(r.eye_scale)<<'\n';
@@ -94,6 +108,7 @@ inline std::string encode(const StockPreferences& p) {
            <<' '<<int(s.camera.forward);
         if(v4) out<<' '<<int(s.camera.horizon)<<' '<<int(s.camera.damping)<<' '<<int(s.camera.vignette)
                   <<' '<<int(s.hud.inset)<<' '<<int(s.hud.subtitle_fit);
+        if(v5) out<<' '<<int(s.hud.marker_zoom)<<' '<<int(s.hud.shared_markers);
         out<<'\n';
     };
     write(p.current);

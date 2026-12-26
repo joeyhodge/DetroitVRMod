@@ -205,7 +205,10 @@ struct OpenXRRuntimeTestHarness {
         input(LiveControls::Back);
         if(resolve) {
             const auto& o=r.m_stock_outcomes;
-            std::cerr<<"Simulator stock: resolved="<<o.resolved<<" temporal="<<o.blended<<" reconstructed="<<o.wide_tiles<<"\n";
+            const bool clarity=GetEnvironmentVariableW(L"DETROITVR_CLARITY",nullptr,0)!=0;
+            std::cerr<<"Simulator stock: resolved="<<o.resolved<<" temporal="<<o.blended<<" reconstructed="<<o.wide_tiles
+                <<" clarity="<<r.m_resolve.history.layout.clarity<<"\n";
+            if(r.m_resolve.history.layout.clarity!=uint32_t(clarity)) return false;
             if(o.resolved!=accepted || !o.blended || o.wide_tiles!=(packed ? accepted : 0)) return false;
         }
         std::cerr<<(resolve ? "Simulator stock: " : "SteamVR null: ")

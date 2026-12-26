@@ -48,7 +48,7 @@ struct Shot {
 
 struct Shape {
     uint32_t pitch{},stride{},left0{},right0{},width{},height{},dst_width{},reuse{};
-    uint32_t vignette{};
+    uint32_t vignette{},clarity{};
     bool operator==(const Shape&) const = default;
     static Shape make(VkExtent2D src,VkRect2D area,bool packed,uint32_t max_width,bool expand) noexcept {
         if(!src.width || !src.height || src.width>16384 || src.height>16384 ||
@@ -121,7 +121,7 @@ struct Resolve {
     PFN_vkCmdPipelineBarrier barrier{};
     History history{};
     ResolveBudget budget{};
-    bool expand{},temporal{};
+    bool expand{},temporal{},clarity{};
 
     template<class T> T fn(const char* name) const {return reinterpret_cast<T>(get(device,name));}
     bool warm(VkDevice,PFN_vkGetDeviceProcAddr);

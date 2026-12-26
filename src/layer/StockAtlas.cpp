@@ -344,11 +344,7 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         left=state.row({{1,-1,0,0},{0,1,0,0}});
         if(!left) {++f->missed;return {};}
         rows=*f->marker;
-        const float relief=(marker->adjusted.x-marker->original.x)/marker->original.width;
-        for(unsigned side=0;side<2;++side) {
-            auto& v=(*tiles)[side].viewport;
-            v.x+=(side ? -relief : relief)*v.width;
-        }
+        adjust_marker_tiles(*f,*tiles,rows,marker->limits);
     } else if(fullscreen) {
         // IBL samples both halves in the original fullscreen pass. Do not
         // repeat the draw or translate its depth/normal texture coordinates.

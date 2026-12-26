@@ -53,16 +53,18 @@ struct Tile { VkViewport viewport; VkRect2D scissor; };
 
 // Scaleform projects using its own MVP, so clip W need not be in game
 // units. Recover the view translation from the same Z/W as the depth test:
-// z_ndc = P[10]/P[11] + P[14]/distance. Its vertex shader also inverts Y.
+// z_ndc = P[10]/P[11] + P[14]/distance. The source is the shader's
+// *output*, already in the same raster orientation as the graded world.
+// Negating the Y bias again flips the two lenses' vertical separation.
 // Element x[1] selects the depth tile and is never multiplied by vertex Y.
 inline std::optional<ClipRows> marker_rows(const stereo::PrivateCameraFamily& family,
                                            const ClipRows& clip) noexcept {
     const auto& p=family.eyes[0].projection;
     if(!(std::abs(p[14])>1.e-7f && std::abs(p[11])>.99f)) return {};
     const float bias=p[10]/p[11];
-    const float tx=clip.x[3]/p[14],ty=-clip.y[3]/p[14];
+    const float tx=clip.x[3]/p[14],ty=clip.y[3]/p[14];
     ClipRows out{{clip.x[0],1,tx,clip.x[2]-tx*bias},
-                 {0,clip.y[1],ty,-clip.y[2]-ty*bias}};
+                 {0,clip.y[1],ty,clip.y[2]-ty*bias}};
     for(unsigned i=0;i<4;++i)
         if(!std::isfinite(out.x[i]) || !std::isfinite(out.y[i])) return {};
     return out;

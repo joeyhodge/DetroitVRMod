@@ -14,15 +14,16 @@ namespace detroitvr {
 // Markers never take the screen-space resize or subtitle path.
 enum class StockHudKind : uint8_t { None, Screen, Strip, Marker, CachedStrip };
 
-inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs, bool packed=false) noexcept {
+inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
     if(vs==0x684ded5403a9d805ULL && fs==0x50f4277d81062b5aULL) return StockHudKind::Strip;
     // GFXReconstruct 45385, sh23222 + sh23503. This single-sampler
     // composite needs an independent glyph and same-pair check at draw time.
     if(vs==0x684ded5403a9d805ULL && fs==0x5c64fa4ad3a43674ULL) return StockHudKind::CachedStrip;
     // The cutscene capture also uses unmodulated texture and solid-colour
     // variants of the depth-tested Scaleform program (126797/126802).
-    if(packed && ((vs==0x2ec882adc667363fULL && fs==0xe7b640a029214777ULL) ||
-                  (vs==0x88f62a3735e712bcULL && fs==0xa811efadd5240e65ULL)))
+    // Include the backplates when adjusting separate-eye text as well.
+    if((vs==0x2ec882adc667363fULL && fs==0xe7b640a029214777ULL) ||
+       (vs==0x88f62a3735e712bcULL && fs==0xa811efadd5240e65ULL))
         return StockHudKind::Marker;
     if((fs==0x41cc8a48b6524096ULL && (vs==0x04475d06f03601fbULL || vs==0x85a956f2588475abULL)) ||
        (fs==0x073260b4288a68c7ULL && vs==0x758a0c02bd1b4b5dULL) ||
@@ -68,6 +69,24 @@ struct StockHudLens {
     float fit{1};
     StockHudTuning tuning{};
     float ipd{};
+    float common_x{},common_y{};
+    float axis_x{},axis_y{};
+};
+
+struct StockMarkerLimits {
+    uint32_t width{4096},height{4096};
+    float lower{-8192},upper{8191};
+
+    static StockMarkerLimits from(const VkPhysicalDeviceLimits& limits) noexcept {
+        const auto* dims=limits.maxViewportDimensions;
+        const auto* bounds=limits.viewportBoundsRange;
+        if(!dims[0] || !dims[1] || !(bounds[0]<0 && bounds[1]>0)) return {};
+        return {dims[0],dims[1],bounds[0],bounds[1]};
+    }
+    bool contains(VkViewport v) const noexcept {
+        return v.width>0 && v.height>0 && v.width<=width && v.height<=height &&
+            v.x>=lower && v.y>=lower && v.x+v.width<=upper && v.y+v.height<=upper;
+    }
 };
 
 struct StockHudDraw {
@@ -77,12 +96,49 @@ struct StockHudDraw {
     uint32_t eye{};
     struct Clip { VkRect2D original{},adjusted{}; };
     std::optional<Clip> clip;
+    StockMarkerLimits limits{};
 };
+
+// Work in the actual eye viewport, not the desktop or a whole packed atlas.
+// Shared coordinates land on the common 2 m reading plane. For separate
+// projections zoom around parallel rays, not around the two image centres.
+// Scaleform cpos (occlusion), the scene camera and input stay untouched.
+inline VkViewport stock_marker_viewport(const StockHudLens& lens,VkViewport v,bool packed,
+                                         StockMarkerLimits limits={}) noexcept {
+    const bool shared=!packed && lens.tuning.shared_markers;
+    if(!lens.pair || lens.eye>1 || !lens.tuning.valid() || !(lens.span_x>0 && lens.span_y>0) ||
+       !limits.contains(v)) return v;
+    if(shared && !(lens.common_x>0 && lens.common_x<=lens.span_x &&
+                   lens.common_y>0 && lens.common_y<=lens.span_y)) return v;
+    auto out=v;
+    if(shared || lens.tuning.marker_zoom) {
+        if(!(lens.center_x>0 && lens.center_x<1 && lens.center_y>0 && lens.center_y<1)) return v;
+        // Cap both views by the same device dimensions before applying the
+        // lens ratios. A fixed 4096 cap would disable a 160% zoom at 4K.
+        const float zoom=std::min({lens.tuning.marker_percent()*.01f,
+            limits.width/v.width,limits.height/v.height});
+        out.width=v.width*zoom*(shared ? lens.common_x/lens.span_x : 1.f);
+        out.height=v.height*zoom*(shared ? lens.common_y/lens.span_y : 1.f);
+        // The display pass flips Y. Shared inputs have a single image centre;
+        // already projected inputs, including Native, have one per lens.
+        const bool axial=!shared && !packed && lens.axis_x>0 && lens.axis_x<1 && lens.axis_y>0 && lens.axis_y<1;
+        const float cx=axial ? lens.axis_x : lens.center_x;
+        const float cy=1.f-(axial ? lens.axis_y : lens.center_y);
+        out.x+=cx*v.width-(shared ? .5f : cx)*out.width;
+        out.y+=cy*v.height-(shared ? .5f : cy)*out.height;
+    }
+    if(lens.tuning.marker_relief && lens.ipd>.02f && lens.ipd<.11f && lens.span_x<10) {
+        const float cap=.008f*(lens.common_x>0 ? lens.common_x : lens.span_x);
+        const float offset=std::clamp(.5f*lens.ipd*.15f*lens.tuning.marker_relief,-cap,cap);
+        out.x+=(lens.eye ? v.width : -v.width)*offset/lens.span_x;
+    }
+    return limits.contains(out) ? out : v;
+}
 
 // Draw in angular space, not a fixed percentage of Detroit's 16:9 pixels.
 // The separate text strip gets more resolution than a whole screen of hints.
 inline std::optional<StockHudDraw> stock_hud_draw(const StockHudLens& lens, StockHudKind kind,
-    VkRect2D area, VkViewport v, VkRect2D clip, bool packed=false) noexcept {
+    VkRect2D area, VkViewport v, VkRect2D clip, bool packed=false,StockMarkerLimits limits={}) noexcept {
     const float w=v.width,h=v.height;
     if(!lens.pair || lens.eye>1 || !lens.tuning.valid() ||
         (kind!=StockHudKind::Screen && kind!=StockHudKind::Strip && kind!=StockHudKind::Marker) ||
@@ -97,16 +153,14 @@ inline std::optional<StockHudDraw> stock_hud_draw(const StockHudLens& lens, Stoc
     if(kind==StockHudKind::Marker) {
         // Separate images already contain the game's marker at relief zero.
         // Packed images still need two draws and two different depth lookups.
-        if(!packed && (!lens.tuning.marker_relief || !covers(clip) || v.x!=0 || v.y!=0 ||
+        if(!packed && (!lens.tuning.adjust_markers() || !covers(clip) || v.x!=0 || v.y!=0 ||
             area.extent.width!=w || area.extent.height!=h)) return {};
-        if(w>8192 || (lens.tuning.marker_relief &&
+        if(w>8192 || (!packed && lens.tuning.marker_relief &&
             !(lens.ipd>.02f && lens.ipd<.11f && lens.span_x<10))) return {};
-        // Ease only horizontal disparity. Keep cpos/depth sampling, the marker's
-        // centre between the eyes, scissor, and the game's targeting untouched.
-        auto offset=v;
-        const float fraction=std::min(.008f,.5f*lens.ipd*.15f*lens.tuning.marker_relief/lens.span_x);
-        offset.x+=(lens.eye ? w : -w)*fraction;
-        return StockHudDraw{v,offset,kind,lens.pair,lens.eye,{}};
+        // Packed viewports are adjusted after splitting so the right eye can
+        // use its own FOV and no primitive can escape its original scissor.
+        const auto adjusted=packed ? v : stock_marker_viewport(lens,v,false,limits);
+        return StockHudDraw{v,adjusted,kind,lens.pair,lens.eye,{},limits};
     }
     const bool strip=kind==StockHudKind::Strip;
     const bool clipped=!covers(clip);

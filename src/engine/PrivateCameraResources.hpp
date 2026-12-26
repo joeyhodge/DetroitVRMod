@@ -165,7 +165,7 @@ public:
     void reset();
     // Stock AFR follows the original GPU writes and final display fetch, not
     // the contents of the game's bindless material textures.
-    void enable_stock_sample_filter(uint32_t viewport_slots=1,bool robust_buffers=false);
+    void enable_stock_sample_filter(uint32_t viewport_slots=1,bool robust_buffers=false,StockMarkerLimits limits={});
     void configure_stock_selector_read(VkDevice device,PFN_vkMapMemory map,PFN_vkUnmapMemory unmap);
     void retire_stock_viewport_uploads(uint64_t frame_scope=0);
     static constexpr bool stock_sample_filter(VkDescriptorType type,uint32_t binding) noexcept {
@@ -2043,6 +2043,7 @@ private:
     mutable size_t m_image_access_cache_bytes{};
     bool m_stock_sample_filter{},m_stock_robust_buffers{};
     uint32_t m_stock_viewport_slots{1};
+    StockMarkerLimits m_stock_marker_limits{};
     VkDevice m_stock_read_device{};
     PFN_vkMapMemory m_stock_read_map{};
     PFN_vkUnmapMemory m_stock_read_unmap{};

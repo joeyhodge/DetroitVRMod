@@ -152,11 +152,29 @@ int main(int argc, char** argv) {
         "reading controls, held state");
     for(size_t y=88;y<650;++y)
         for(size_t x=884;x<896;++x) require(flat[y*extent.width+x]==0xff22160a,"reading right edge");
+    input.row=LiveControls::Row::MarkerZoom;
+    input.read_boost=0;
+    input.hud.marker_zoom=3;
+    input.hud.shared_markers=1;
+    input.inspect=false;
+    panel.update(input,StockFraming::Full);
+    const auto zoomed=wait_image(panel,reading);
+    require(panel.paint(zoomed,mono,1,VK_FORMAT_B8G8R8A8_UNORM,extent,scene) &&
+        flat[330*extent.width+160]==0xff65e3eb,"marker size row selected");
+    if(argc==3 && std::string_view(argv[1])=="--reading-preview") preview(argv[2]);
+    input.row=LiveControls::Row::MarkerInput;
+    input.hud.marker_relief=-3;
+    panel.update(input,StockFraming::Full);
+    const auto shared=wait_image(panel,zoomed);
+    require(panel.paint(shared,mono,1,VK_FORMAT_R8G8B8A8_UNORM,extent,scene) &&
+        flat[370*extent.width+160]==0xffebe365,"marker input row selected");
+    for(size_t y=88;y<650;++y)
+        for(size_t x=884;x<896;++x) require(flat[y*extent.width+x]==0xff22160a,"marker help right edge");
     input.page=LiveControls::Page::Camera;
     input.row=LiveControls::Row::Travel;
     input.camera={-4,-5,-10,10};
     panel.update(input,StockFraming::Full);
-    const auto camera=wait_image(panel,reading);
+    const auto camera=wait_image(panel,shared);
     require(panel.paint(camera,mono,1,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),"camera controls");
     input.page=LiveControls::Page::Profiles;
     input.row=LiveControls::Row::Duration;

@@ -9,7 +9,7 @@ layout(set=0,binding=1,std430) buffer Result { uint color[]; };
 layout(push_constant) uniform Shape {
     uint pitch, stride, left0, right0;
     uint width, height, dstWidth, reuse;
-    uint vignette;
+    uint vignette, clarity;
 } s;
 
 vec4 fetch(uint base, int x) {
@@ -17,14 +17,32 @@ vec4 fetch(uint base, int x) {
     return unpackUnorm4x8(gl_GlobalInvocationID.z==0 ? source[index] : rightSource[index]);
 }
 
+// Work only on this eye's current source. Never sharpen the history or
+// sample adjacent invocations' output. The weights are invariant to RGBA/BGRA.
+vec3 detail(vec3 p, vec3 west, vec3 east, vec3 north, vec3 south) {
+    vec3 lo=min(p,min(min(west,east),min(north,south)));
+    vec3 hi=max(p,max(max(west,east),max(north,south)));
+    vec3 range=hi-lo;
+    float contrast=max(range.r,max(range.g,range.b));
+    float gain=0.8*smoothstep(0.008,0.045,contrast)*(1.0-smoothstep(0.3,0.8,contrast));
+    vec3 edge=p-0.25*(west+east+north+south);
+    return clamp(p+clamp(edge*gain,vec3(-0.04),vec3(0.04)),lo,hi);
+}
+
 void main() {
     uvec3 t=gl_GlobalInvocationID;
     if(t.x>=s.dstWidth || t.y>=s.height || t.z>=2) return;
     uint row=(t.z==0 ? s.left0:s.right0)+t.y*s.pitch;
+    uint above=t.y==0 ? row : row-s.pitch;
+    uint below=t.y+1==s.height ? row : row+s.pitch;
     uint dst=t.z*s.stride+t.y*s.dstWidth+t.x;
     vec4 now;
     if(s.width==s.dstWidth) {
-        now=fetch(row,int(t.x));
+        int x=int(t.x);
+        now=fetch(row,x);
+        if(s.clarity!=0)
+            now.rgb=detail(now.rgb,fetch(row,x-1).rgb,fetch(row,x+1).rgb,
+                           fetch(above,x).rgb,fetch(below,x).rgb);
     } else {
         // Reconstruct only the dimension compressed by the packed viewport.
         // Clamp every tap to this eye and limit cubic overshoot on small text.
@@ -35,6 +53,12 @@ void main() {
         vec4 slope=mix(b-a,c-d,f);
         vec4 cubic=mix(b,c,f*f*(3.0-2.0*f)) + 0.5*f*(1.0-f)*(slope + (c-b)*(1.0-2.0*f));
         now=clamp(cubic,min(b,c),max(b,c));
+        if(s.clarity!=0) {
+            // The radius is one source pixel, not one expanded pixel.
+            vec3 north=mix(fetch(above,x).rgb,fetch(above,x+1).rgb,f);
+            vec3 south=mix(fetch(below,x).rgb,fetch(below,x+1).rgb,f);
+            now.rgb=detail(now.rgb,mix(a,b,f).rgb,mix(c,d,f).rgb,north,south);
+        }
     }
     // Grade once, prior to the history comparison. Re-blending a mask
     // after history would progressively darken the corners.

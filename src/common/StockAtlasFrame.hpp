@@ -38,6 +38,30 @@ struct PairedHud {
     std::array<Tile,2> tiles;
 };
 
+inline void adjust_marker_tiles(const Frame& f,std::array<Tile,2>& tiles,ClipRows& rows,
+                                StockMarkerLimits limits={}) noexcept {
+    const auto& a=f.lenses[0];
+    const auto& b=f.lenses[1];
+    if(!f.pair || a.pair!=f.pair || b.pair!=f.pair || a.eye || b.eye!=1 ||
+       a.tuning!=b.tuning || (!a.tuning.marker_zoom && !a.tuning.marker_relief)) return;
+    auto right=b;
+    if(a.tuning.marker_zoom) {
+        // R = A*L + B + T*z/w. Map the left zoom pivot by A and B.
+        // The marker variant divides T by zoom only for raster position,
+        // so the viewport enlarges the label, never the binocular disparity.
+        right.center_x=.5f*(1.f+rows.x[0]*(2*a.center_x-1.f)+rows.x[3]);
+        right.center_y=.5f*(1.f-rows.y[1]*(1.f-2*a.center_y)-rows.y[3]);
+    }
+    const auto l=stock_marker_viewport(a,tiles[0].viewport,true,limits);
+    const auto r=stock_marker_viewport(right,tiles[1].viewport,true,limits);
+    if(a.tuning.marker_zoom) {
+        if(l.width<=tiles[0].viewport.width || r.width<=tiles[1].viewport.width) return;
+        rows.y[0]=tiles[0].viewport.width/l.width-1.f;
+    }
+    tiles[0].viewport=l;
+    tiles[1].viewport=r;
+}
+
 // The game's screen, hint and subtitle vertices are in a single 16:9
 // coordinate system. First frame each lens, then pack into its own tile.
 inline std::optional<PairedHud> pack_hud(const Frame& f,const StockHudDraw& left) noexcept {

@@ -46,12 +46,14 @@ foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
         } elseif ($v['DETROITVR_OPENXR_MODE']) {throw "Leaked renderer: $Mode"}
     }
 }
-foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive') {
+$env:DETROITVR_CLARITY='1'
+foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive','Clarity') {
     foreach($renderer in 'Native','Synced','AFR') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
         if (($e['DETROITVR_ADAPTIVE_COLOR'] -eq '1') -ne ($Resolve -eq 'Adaptive') -or
-            ($e['DETROITVR_STABLE_COLOR'] -eq '1') -ne ($Resolve -in 'Adaptive','Balanced','Temporal') -or
-            ($e['DETROITVR_EXPAND_TILES'] -eq '1') -ne ($renderer -eq 'Native' -and $Resolve -in 'Adaptive','Balanced','Spatial')) {
+            ($e['DETROITVR_CLARITY'] -eq '1') -ne ($Resolve -eq 'Clarity') -or
+            ($e['DETROITVR_STABLE_COLOR'] -eq '1') -ne ($Resolve -in 'Adaptive','Balanced','Clarity','Temporal') -or
+            ($e['DETROITVR_EXPAND_TILES'] -eq '1') -ne ($renderer -eq 'Native' -and $Resolve -in 'Adaptive','Balanced','Clarity','Spatial')) {
             throw "Incorrect color profile: $Resolve / $renderer"
         }
     }

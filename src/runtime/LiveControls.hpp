@@ -21,7 +21,7 @@ public:
     };
     enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
-        ReadingPage, Hints, Relief, Boost, Stats, ResetHud, ReadingClose,
+        ReadingPage, Hints, Relief, MarkerZoom, MarkerInput, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
         ProfilesPage, Slot, Save, Load, Tap, Hold, Duration, KeysReset, ProfilesClose,
         RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose,
@@ -206,8 +206,10 @@ public:
                         m_hud.hint_lift=int8_t(activate ? 0 : std::clamp(m_hud.hint_lift+step,0,StockHudTuning::lift_limit));
                         break;
                     case Row::Relief:
-                        m_hud.marker_relief=int8_t(activate ? 0 : std::clamp(m_hud.marker_relief+step,0,StockHudTuning::relief_limit));
+                        change(m_hud.marker_relief,-StockHudTuning::relief_limit,StockHudTuning::relief_limit);
                         break;
+                    case Row::MarkerZoom: change(m_hud.marker_zoom,0,StockHudTuning::zoom_limit); break;
+                    case Row::MarkerInput: change(m_hud.shared_markers,0,1); break;
                     case Row::Boost:
                         m_boost=uint8_t(activate ? 0 : std::clamp(m_boost+step,0,StockHudTuning::scale_limit));
                         break;
