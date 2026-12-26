@@ -76,6 +76,48 @@ devices and both inputs support storage reads. Otherwise it uses the
 previous copy path. Check `directResolves` in a 3D interval to distinguish
 these paths. Auto is still a GPU transfer, not a promise of zero copies.
 
+## Scene scale
+
+Choose **Graphics > Scene scale** before launch or pass `-SceneScale` to
+`Launch.ps1`. **Game setting** (`Game`, the default) leaves Detroit's file
+alone. The optional values are `110`, `120`, `125` and `150` (percent per
+axis). They apply to the next launch, not to a headset profile. The desktop
+launcher remembers the choice across renderers. Use **Game setting** to
+stop overriding it. The command-line shortcuts ignore `Desktop.ini`.
+
+This is source supersampling, not extra XR pixels or a change to lens FOV.
+Detroit renders the scene at the higher resolution and reduces it to the
+usual output size. On the recognized downsample pass the mod averages this
+frame's covered texels instead of mixing the previous frame's RGB. Clarity
+and same-eye stabilization run later. Native still shares the width of one
+frame between two eyes. Use Synced if you prefer full-width eyes to higher
+pair rates. Keep marker and subtitle size controls independent of this test.
+
+Try 110% first if GPU time is tight. 120% shades roughly 1.44 times as
+many pixels, 150% about 2.25 times. Compare the same view and motion with
+the same renderer. In **Diagnostics**, refresh after playing. Native's
+reported scene size is the last matched depth and color viewport per eye,
+not a requested size, measured acuity, or a guarantee about every pass.
+In the log, compare `depthEye` and `colorEye` on `Native atlas base` lines.
+A positive `areaColor` in a submitted TAA window means the current-frame
+area program was submitted; shader creation alone is not sufficient.
+
+**Restoration:** An override backs up the existing Steam game settings in
+`runs/<session>/GraphicOptions.before.json` before changing only the numeric
+`GRAPHIC_OPTIONS.VIDEO_OPTIONS.RESOLUTION_SCALING` field. Leave the launch
+console open until Detroit exits. On normal exit the launcher puts the
+original number back unless you changed the scale during play. It preserves
+other settings. A forced launcher exit or power loss may prevent cleanup.
+If that happens, close Detroit, compare the backup with `GraphicOptions.JSON`
+in the game folder and restore just that number, not the whole file. A
+file check or headset probe never writes graphics settings.
+
+For local comparisons only, `-Mode Simulator -Stereo Native -SampleAtlas`
+requests up to five raw packed image samples in the run's simulator
+directory. These show the game output before XR resolve, not the headset
+view. Sampling can affect timing and saves local gameplay images. Do not
+use it for normal play. The switch is rejected on real headsets.
+
 ## Shortcuts
 
 Focus the Detroit window. Hold keyboard shortcuts briefly, then release.

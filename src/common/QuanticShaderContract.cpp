@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <new>
 #include <unordered_map>
 #include <unordered_set>
@@ -383,6 +384,65 @@ std::unique_ptr<StockTaaColorModule> stock_taa_current_color(std::span<const uin
     return out;
 }
 
+static bool current_area_taa(std::span<const uint32_t> words) {
+    return words.size_bytes()==sizeof(StockTaaAreaModule) && program_hash(words,{
+        0x72,0xef,0xc5,0x81,0x90,0xee,0x11,0x25,0xc6,0x0b,0xef,0xc3,0xb2,0x06,0x72,0xa6,
+        0x94,0xe7,0xd0,0x09,0xde,0x5a,0x57,0xa5,0xe3,0xdb,0x53,0xf2,0x87,0xde,0x8a,0x4e});
+}
+
+std::unique_ptr<StockTaaAreaModule> stock_taa_area_color(std::span<const uint32_t> original) noexcept {
+    // Capture 497, not the 1:1 or upsampling program. Keep the engine's exact
+    // pixel coverage (up to 3x3 texels) rather than picking one source texel.
+    if(original.size_bytes()!=kStockTaaDownsampleBytes || !program_hash(original,{
+        0xb8,0x31,0xd3,0x45,0x14,0x57,0xf6,0xa3,0xf8,0xb6,0x02,0x9d,0x10,0x53,0x7f,0x15,
+        0x76,0x38,0x78,0x70,0x71,0x90,0x54,0xcd,0x31,0x86,0x26,0x1d,0xa9,0xb8,0x0a,0x68})) return {};
+    constexpr size_t select=0x70c0/4, area=0x70dc/4, mix=0x76f0/4, pack=0x976c/4;
+    constexpr uint32_t average[]={ (5u<<16)|SpvOpFDiv,30,4715,6582,4714 };
+    if(original[3]!=6815 || original[select]!=((3u<<16)|SpvOpSelectionMerge) ||
+       original[area+1]!=2324 || original[pack]!=((9u<<16)|SpvOpVectorShuffle) ||
+       original[pack+4]!=5789 || !std::ranges::equal(average,original.subspan(mix-5,5))) return {};
+    auto out=std::unique_ptr<StockTaaAreaModule>(new(std::nothrow) StockTaaAreaModule);
+    if(!out) return {};
+    auto dest=out->begin();
+    size_t cursor=0;
+    const auto copy_to=[&](size_t end) {
+        dest=std::ranges::copy(original.subspan(cursor,end-cursor),dest).out;
+        cursor=end;
+    };
+    // The archived compiler reuses three inner merge blocks as outer loop
+    // continue targets. Split each before its increment, preserving Phi edges.
+    const auto split=[&](size_t end,uint32_t id,uint32_t fresh,std::initializer_list<size_t> edges) {
+        auto first=dest;
+        const auto start=cursor;
+        copy_to(end);
+        for(const auto i:edges) {
+            if(i<start || i>=end || original[i]!=id) return false;
+            first[i-start]=fresh;
+        }
+        const uint32_t jump[]={ (2u<<16)|SpvOpBranch,id,(2u<<16)|SpvOpLabel,id };
+        dest=std::ranges::copy(jump,dest).out;
+        return true;
+    };
+    if(!split(0x5874/4,2848,6815,{0x5694/4,0x56a8/4,0x57fc/4,0x5804/4})) return {};
+    (*out)[3]=6818;
+    copy_to(select);
+    *dest++=(2u<<16)|SpvOpBranch;
+    *dest++=2324;
+    cursor=area;
+    if(!split(0x7350/4,4727,6816,{0x71e4/4,0x71fc/4,0x734c/4}) ||
+       !split(0x7618/4,4668,6817,{0x7474/4,0x748c/4,0x7614/4})) return {};
+    copy_to(mix);
+    // %4715 is the current linear HDR average. Skip the history blend, soft
+    // fallback and inverse tone map. Leave all four storage writes intact.
+    static_assert(kStockTaaDownsampleBytes/4+3*4+2-(area-select)-(pack-mix)==std::tuple_size_v<StockTaaAreaModule>);
+    auto hdr=dest;
+    cursor=pack;
+    copy_to(original.size());
+    hdr[4]=4715;
+    if(!current_area_taa(*out)) return {};
+    return out;
+}
+
 static bool stock_dof_finish(std::span<const uint32_t> words) {
     return words.size_bytes()==8004 && program_hash(words, {
         0x61,0xf1,0x10,0xa7,0xb0,0x27,0xe5,0x45,0xf1,0xc6,0x0c,0x1d,0x37,0x55,0x5f,0x05,
@@ -660,6 +720,7 @@ QuanticShaderContract reflect_quantic_camera_contract(std::span<const uint32_t> 
         if(native_taa(spirv)) result.temporal_shader=QuanticTemporalShader::MonoTaa;
         else if(current_color_taa(spirv)) result.temporal_shader=QuanticTemporalShader::StockTaaCurrentColor;
         else if(current_depth_taa(spirv)) result.temporal_shader=QuanticTemporalShader::StockTaaCurrentColorDepth;
+        else if(current_area_taa(spirv)) result.temporal_shader=QuanticTemporalShader::StockTaaAreaColor;
     }
     return result;
 }

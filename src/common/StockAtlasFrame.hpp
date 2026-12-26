@@ -24,6 +24,19 @@ struct Frame {
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{};
     std::atomic_uint32_t markers{};
+    // A submitted draw's actual per-eye raster, not the XR image or the
+    // requested scale. Draws are serialized by the atlas recording gate.
+    struct RasterSize {
+        std::atomic_uint32_t packed{};
+        void observe(const VkViewport& tile) noexcept {
+            const auto value=(uint32_t(tile.width)<<16)|uint32_t(std::abs(tile.height));
+            if(value>packed.load(std::memory_order_relaxed)) packed.store(value,std::memory_order_relaxed);
+        }
+        VkExtent2D read() const noexcept {
+            const auto value=packed.load(std::memory_order_relaxed);
+            return {value>>16,value&0xffffu};
+        }
+    } depthEye,colorEye;
     std::atomic_uintptr_t graphics{};
     std::atomic_bool conflict{};
     bool valid() const noexcept {return Clock::now()<until && !conflict.load(std::memory_order_relaxed);}

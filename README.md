@@ -93,7 +93,7 @@ then **Launch VR**. Quit Detroit before switching renderers.
 
 [![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
 
-The launcher remembers the runtime, renderer, transfer and resolve in
+The launcher remembers the runtime, renderer, transfer, resolve and scene scale in
 `Desktop.ini` beside the executable. **Profiles** can export and import
 headset settings, including the three preset slots. **Diagnostics** reads
 the latest local session log. No launcher service or account is required.
@@ -172,8 +172,8 @@ accepts two independent, process-local switches, for example:
   large color changes and resets on camera cuts, head motion over 5 mm
   or 0.5 degrees per pair, missed deadlines and continuity changes. This is
   not engine motion-vector TAA, a reflection fix, or a replacement for
-  separate engine simulation histories. The original current-color
-  comparison and in-game graphics settings are unchanged. Optional
+  separate engine simulation histories. These resolve presets alone
+  do not change in-game graphics settings. Optional
   `Adaptive` starts like Balanced and pauses temporal filtering during
   sustained high XR upload times without resizing the scene.
 - `-Resolve Clarity` adds mild, eye-local sharpening to Balanced. It cannot
@@ -181,6 +181,12 @@ accepts two independent, process-local switches, for example:
   **Reading > Choices + prompts** in the headset instead of raising XR scale.
   This enlarges recognized prompts before rasterization, independently of
   subtitles and the camera. See [marker adjustments](docs/DetroitVRStockProfiles.md#pages).
+- **Graphics > Scene scale** (default **Game setting**) controls how much
+  detail Detroit renders *before* the final image is resized. Try
+  `-SceneScale 120` for distant edges: 20% more samples per axis, about 44%
+  more pixels for resolution-dependent passes. This can cost frame rate.
+  Unlike XR scale, it temporarily edits `GraphicOptions.JSON`. Keep the
+  launch console open until Detroit exits. See [restoration and diagnostics](docs/DetroitVRStockProfiles.md#scene-scale).
 - Native reconstructs up to twice the tile width, bounded by the smaller
   eye swapchain. There are still two half-width geometry renders; use Synced
   if preserving the original horizontal detail matters more than cadence.

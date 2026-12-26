@@ -102,7 +102,7 @@ struct Panel {
             at(24,height/u-117);label("INSERT",14,sea);
             at(24,height/u-95);label("In-headset settings",15);
             dl->AddLine(pt(24,height/u-58),pt(182,height/u-58),rule);
-            at(24,height/u-40);label("R133   /   WINDOWS X64",12);
+            at(24,height/u-40);label("R134   /   WINDOWS X64",12);
         }
     }
     void launch() {
@@ -166,6 +166,7 @@ struct Panel {
         label("OUTPUT");
         ui::Text("%s transfer     /     %s resolve     /     %u%% XR scale",transfers[c.transfer],resolves[c.resolve],
             unsigned(app.profile.value.rendering.eye_scale));
+        if(c.scene) ui::TextColored({1.f,.75f,.42f,1.f},"Temporary scene scale: %s%%   /   Keep launch console open",sceneScales[c.scene]);
         if(ui::Button("Adjust graphics")) page=1;
         ui::SameLine();
         if(ui::Button("Check files only")) app.start(Task::Check);
@@ -190,6 +191,13 @@ struct Panel {
     }
     void graphics() {
         auto& c=app.choice;
+        label("SCENE DETAIL");
+        constexpr const char* scales[]{"Game setting","110%","120%","125%","150%  /  Heavy"};
+        static_assert(std::size(scales)==std::size(sceneScales));
+        ui::SetNextItemWidth(200*u);ui::Combo("Scene scale",&c.scene,scales,int(std::size(scales)));
+        hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
+            "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
+        space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
         ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,int(std::size(resolves)));
@@ -365,6 +373,9 @@ struct Panel {
             const auto& s=report.samples.back();
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
+            if(report.raster) ui::Text("Native scene per eye: %d x %d   /   Last matching depth and color",
+                report.raster->width,report.raster->height);
+            if(report.areaColor) ui::TextUnformatted("Current-frame area filter observed on the GPU queue.");
             if(s.upload_us) ui::Text("Upload: %.2f ms",s.upload_us*.001);
             hint("Up to 90 recent world intervals. Pauses and panels excluded. Not a headset refresh measurement.");
         }

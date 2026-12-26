@@ -2959,9 +2959,11 @@ static void stock_taa_window(const char* path) {
     using R=PrivateCameraResources;
     const auto native=shader_words(path);
     const auto current=stock_taa_current_color(native);
-    check(bool(current),"known stock TAA comparison");
-    for(unsigned mode=0;mode<3;++mode) {
-        const bool replacement=mode!=0;
+    const auto area=stock_taa_area_color(native);
+    check(bool(current)!=bool(area),"one known stock TAA comparison");
+    // Keep the private 1:1 path distinct from the scaled stock-only program.
+    for(unsigned mode=0;mode<(area ? 1u : 3u);++mode) {
+        const bool replacement=area || mode!=0;
         if(mode==2) check(stock_taa_center_depth(*current),"known center-depth comparison");
         ImageFixture f(0,true,true,false);
         auto& r=f.r;
@@ -2971,8 +2973,8 @@ static void stock_taa_window(const char* path) {
         const auto layout=h<VkPipelineLayout>(28);
         const auto module=h<VkShaderModule>(29);
         const auto pipe=h<VkPipeline>(30);
-        const std::span<const uint32_t> code=replacement ? std::span<const uint32_t>(*current) :
-            std::span<const uint32_t>(native);
+        const std::span<const uint32_t> code=area ? std::span<const uint32_t>(*area) :
+            replacement ? std::span<const uint32_t>(*current) : std::span<const uint32_t>(native);
         std::vector<VkDescriptorSetLayoutBinding> bindings;
         for(const auto& res:reflect_quantic_camera_contract(code).resources) {
             check(!res.set && res.count==1,"single-set TAA program");
@@ -3005,7 +3007,8 @@ static void stock_taa_window(const char* path) {
         r.shader_command(f.cmd,R::ShaderCommand::Dispatch,false,true,{},std::array{0u,135u,1u});
         r.end(f.cmd,VK_SUCCESS);
         const auto recorded=r.finish_draw_window(queue,&target);
-        check(!recorded.stock_taa_native && !recorded.stock_taa_current,"recording is not submission");
+        check(!recorded.stock_taa_native && !recorded.stock_taa_current && !recorded.stock_taa_area,
+            "recording is not submission");
         VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};info.commandBufferCount=1;info.pCommandBuffers=&f.cmd;
         for(auto result:{VK_SUCCESS,VK_ERROR_DEVICE_LOST}) {
             auto s=r.prepare_submission(queue,0,{&info,1},{});
@@ -3014,6 +3017,7 @@ static void stock_taa_window(const char* path) {
             r.complete_submission(s,result);
             const auto window=r.finish_draw_window(queue,&target);
             check(window.stock_taa_current==(replacement && result==VK_SUCCESS) &&
+                window.stock_taa_area==(bool(area) && result==VK_SUCCESS) &&
                 window.stock_taa_depth==(mode==2 && result==VK_SUCCESS) &&
                 window.stock_taa_native==(!replacement && result==VK_SUCCESS),"only the submitted TAA variant counted");
         }

@@ -3335,6 +3335,7 @@ void PrivateCameraResources::complete_submission(std::shared_ptr<Submission> sub
                 window.stock_taa_native+=draw.temporal_program==QuanticTemporalShader::MonoTaa;
                 window.stock_taa_current+=stock_current_taa(draw.temporal_program);
                 window.stock_taa_depth+=draw.temporal_program==QuanticTemporalShader::StockTaaCurrentColorDepth;
+                window.stock_taa_area+=draw.temporal_program==QuanticTemporalShader::StockTaaAreaColor;
                 auto& t=window.taa;
                 if(stock_current_taa(draw.temporal_program) ||
                    draw.temporal_program==QuanticTemporalShader::MonoTaa) {

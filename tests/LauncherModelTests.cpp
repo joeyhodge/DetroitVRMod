@@ -19,8 +19,9 @@ int main() {
     CHECK(fs::create_directory(dir));
     const auto config=dir/L"Desktop.ini";
     for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<3;++mode)
-    for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<int(std::size(resolves));++resolve) {
-        Options o{runtime,mode,transfer,resolve};
+    for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<int(std::size(resolves));++resolve)
+    for(int scene=0;scene<int(std::size(sceneScales));++scene) {
+        Options o{runtime,mode,transfer,resolve,scene};
         CHECK(o.valid() && o.save(config) && Options::read(config)==o);
         CHECK(o.args(Task::Check).ends_with(L"-CheckOnly"));
         CHECK(o.args(Task::Detect).empty()!=o.portable());
@@ -29,9 +30,16 @@ int main() {
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
         CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
         CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
+        CHECK((args.find(L"-SceneScale ")!=args.npos)==bool(scene));
+        CHECK(o.args(Task::Detect).find(L"-SceneScale ")==args.npos);
+        CHECK((args.find(L"-SceneScale 120")!=args.npos)==(scene==2));
         CHECK(args.find_first_not_of(L" -0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==args.npos);
     }
     std::ofstream(config)<<"DetroitVR-Desktop-1 0 0 0 0 -File test";
+    CHECK(Options::read(config)==Options{});
+    std::ofstream(config)<<"DetroitVR-Desktop-1 0 1 0 5";
+    CHECK((Options::read(config)==Options{0,1,0,5,0}));
+    std::ofstream(config)<<"DetroitVR-Desktop-2 0 1 0 5 71";
     CHECK(Options::read(config)==Options{});
     Options invalid;
     invalid.runtime=-1;
@@ -65,6 +73,25 @@ int main() {
     CHECK(!Interval::parse("Stock XR interval ms=1000 panels=1 newAfrPairs=43"));
     CHECK(!Interval::parse("Stock XR interval ms=0 newAfrPairs=99"));
     CHECK(!Interval::parse("Stock XR interval ms=5 newAfrPairs=4294967296"));
+    const std::string base="Native atlas base: pair=122 split=1 conflict=0 depthEye=1110x1250 ";
+    const auto raster=SceneRaster::parse(base+"colorEye=1110x1250\r");
+    CHECK(raster && raster->width==1110 && raster->height==1250);
+    CHECK(!SceneRaster::parse(base+"colorEye=925x1041"));
+    CHECK(!SceneRaster::parse("Native atlas base: split=1 conflict=0 depthEye=0x0 colorEye=0x0"));
+    CHECK(!SceneRaster::parse("Native atlas base: split=1 conflict=0 depthEye=5x4z colorEye=5x4z"));
+    CHECK(!SceneRaster::parse("Native atlas base: split=0 conflict=0 depthEye=10x20 colorEye=10x20"));
+    const auto recorded=dir/L"session";
+    CHECK(fs::create_directory(recorded));
+    const auto log=recorded/L"detroitvr.log";
+    std::ofstream(log)<<"Stock AFR TAA submitted window=1 areaColor=0 \n"
+        <<"Stock AFR TAA submitted window=2 areaColor=2bad\n";
+    Report report;
+    report.refresh(dir);
+    CHECK(!report.raster && !report.areaColor);
+    std::ofstream(log)<<base<<"colorEye=1110x1250\nStock AFR TAA submitted window=3 areaColor=1 schedule=1\n";
+    report.refresh(dir);
+    CHECK(report.raster && report.raster->width==1110 && report.areaColor);
+    CHECK(fs::remove(log) && fs::remove(recorded));
     StockPerformance before{600,10,15,1,80,true},after{200,10,40,1,53,true};
     before.append({});
     after.append(before);

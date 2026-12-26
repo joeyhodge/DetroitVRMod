@@ -5,15 +5,18 @@ param(
     [ValidateSet('Ask','Native','Synced','AFR')][string]$Stereo='Ask',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
     [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity')][string]$Resolve='Balanced',
+    [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
+    [switch]$SampleAtlas,
     [switch]$CheckOnly,
     [switch]$ProbeOnly
 )
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+if ($SampleAtlas -and (!$sim -or $Stereo -ne 'Native')) {throw 'Use -SampleAtlas only with -Mode Simulator -Stereo Native.'}
 $portable=$Mode -in 'OpenXR','SteamVR'
 if ($ExpectedProfile -and !$portable) {throw 'Only OpenXR and SteamVR have a hardware profile ID.'}
 if ($ProbeOnly -and ($CheckOnly -or !$portable)) {throw 'Use -ProbeOnly by itself with OpenXR or SteamVR.'}
@@ -84,6 +87,72 @@ function Get-Sha256([string]$Path) {
     } finally { $stream.Dispose() }
 }
 
+# Detroit reads this value before creating its world attachments. Preserve
+# every byte outside the one numeric token, including the BOM and line ends.
+function Read-DetroitSceneScale {
+    param([string]$path)
+    $file=Get-Item -LiteralPath $path
+    if ($file.PSIsContainer -or $file.Length -gt 65536 -or
+        ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw "Unexpected settings file: $path"}
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $text=$utf8.GetString([IO.File]::ReadAllBytes($file.FullName))
+    $settings=ConvertFrom-Json -InputObject $text.TrimStart([char]0xfeff)
+    $scale=$settings.GRAPHIC_OPTIONS.VIDEO_OPTIONS.RESOLUTION_SCALING
+    $hits=[regex]::Matches($text,'(?i)"RESOLUTION_SCALING"\s*:\s*(\d+(?:\.\d+)?)\s*(?=[,}])')
+    if ($hits.Count -ne 1 -or $scale -is [string] -or $scale -is [array] -or
+        [regex]::Matches($text,'(?i)"RESOLUTION_SCALING"\s*:').Count -ne 1 -or
+        !($scale -ge 0.7 -and $scale -le 2.0)) {throw "Cannot identify one valid scene scale in $path"}
+    $token=$hits[0].Groups[1]
+    if ([double]::Parse($token.Value,[Globalization.CultureInfo]::InvariantCulture) -ne $scale) {
+        throw "Unexpected scene scale in $path"
+    }
+    return @{Path=$file.FullName;Text=$text;Token=$token;Scale=[double]$scale}
+}
+
+function Write-DetroitSceneScale {
+    param($source,[string]$number)
+    $path=$source.Path
+    $token=$source.Token
+    $text=$source.Text.Remove($token.Index,$token.Length).Insert($token.Index,$number)
+    $temp="$path.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($temp,$text,[Text.UTF8Encoding]::new($false,$true))
+        if (![string]::Equals((Read-DetroitSceneScale $path).Text,$source.Text,[StringComparison]::Ordinal)) {
+            throw "Settings changed while preparing $path"
+        }
+        [IO.File]::Replace($temp,$path,[Management.Automation.Language.NullString]::Value)
+    } finally {
+        if ([IO.File]::Exists($temp)) {Remove-Item -LiteralPath $temp}
+    }
+}
+
+function Start-DetroitSceneScale {
+    param([string]$path,[string]$choice,[string]$directory)
+    if ($choice -eq 'Game') {return}
+    if ($choice -notin '110','120','125','150') {throw 'Unsupported scene scale'}
+    $source=Read-DetroitSceneScale $path
+    $requested=[double]$choice/100
+    if ($source.Scale -eq $requested) {return}
+    $backup=Join-Path $directory 'GraphicOptions.before.json'
+    [IO.File]::Copy($path,$backup,$false)
+    $change=@{Path=$source.Path;Original=$source.Token.Value;Requested=$requested;Backup=$backup}
+    Write-Host "Temporary scene scale: $choice%. Keep this console open. Backup: $backup"
+    Write-DetroitSceneScale $source ($requested.ToString('0.00',[Globalization.CultureInfo]::InvariantCulture))
+    return $change
+}
+
+function Restore-DetroitSceneScale {
+    param($change)
+    if (!$change) {return}
+    $current=Read-DetroitSceneScale $change.Path
+    if ($current.Scale -ne $change.Requested) {
+        Write-Warning "Scene scale changed during play. Keeping it. Original: $($change.Backup)"
+        return
+    }
+    Write-DetroitSceneScale $current $change.Original
+    Write-Host "Restored Detroit's original scene scale: $($change.Original)"
+}
+
 $exe=Find-Detroit
 $expected='ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF'
 if ((Get-Sha256 $exe) -ne $expected) {
@@ -126,6 +195,11 @@ if (![IO.Path]::IsPathRooted($library)) {$library=Join-Path (Split-Path -Parent 
 if (!(Test-Path -LiteralPath $library -PathType Leaf)) {throw "Missing runtime: $library"}
 Write-Host "Steam: $exe"
 Write-Host "OpenXR: $runtime"
+$graphics=Join-Path (Split-Path -Parent $exe) 'GraphicOptions.JSON'
+if (!$ProbeOnly -and $SceneScale -ne 'Game') {
+    $before=Read-DetroitSceneScale $graphics
+    Write-Host "Scene scale: $($before.Scale) -> $SceneScale% at launch only"
+}
 if (!$CheckOnly -and !$ProbeOnly -and $Stereo -eq 'Ask') {
     Write-Host '1  Native (experimental)   Two tiles in one frame'
     Write-Host '2  Synced Sequential       Two render passes on one game update'
@@ -158,6 +232,7 @@ function New-DetroitLaunch {
     $vars['SteamAppId']='1222140'
     $vars['SteamGameId']='1222140'
     $vars['DETROITVR_CONFIG']=$profilePath
+    if ($SceneScale -and $SceneScale -ne 'Game' -and !$ProbeOnly) {$vars['DETROITVR_SCENE_PERCENT']=$SceneScale}
     if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
     if ($Resolve -eq 'Adaptive') {$vars['DETROITVR_ADAPTIVE_COLOR']='1'}
     if ($Resolve -eq 'Clarity') {$vars['DETROITVR_CLARITY']='1'}
@@ -176,6 +251,7 @@ function New-DetroitLaunch {
         $vars['DETROITVR_SIMULATOR_STOP']='1'
         $vars['DETROITVR_SIMULATE_WMR_PACING']='1'
         if ($render -eq 'Native') {
+            if ($SampleAtlas) {$vars['DETROITVR_SAMPLE_ATLAS']='1'}
             $vars['DETROITVR_SIMULATOR_TARGETS']='atlas'
             $vars['DETROITVR_SIMULATOR_REPEAT']='single'
         } elseif ($render -eq 'Synced') {$vars['DETROITVR_SIMULATOR_REPEAT']='locked'}
@@ -386,8 +462,17 @@ if ($sim) { [IO.Directory]::CreateDirectory($data) | Out-Null }
 else { [IO.Directory]::CreateDirectory($run) | Out-Null }
 Write-Host "Log: $log"
 if ($sim) { Write-Host 'To finish: press S in THIS console. Wait for the stopped message, then quit Detroit.' }
-$game=[Diagnostics.Process]::Start($start)
+$game=$null
+$change=$null
 try {
+    if ($SceneScale -eq 'Game' -and $native -and [IO.File]::Exists($graphics)) {
+        try {
+            $existing=(Read-DetroitSceneScale $graphics).Scale
+            if ($existing -gt 1) {$vars['DETROITVR_SCENE_PERCENT']=[string][Math]::Round(100*$existing)}
+        } catch {Write-Warning 'Could not read Detroit scene scale. Using standard atlas bounds.'}
+    }
+    $change=Start-DetroitSceneScale $graphics $SceneScale $run
+    $game=[Diagnostics.Process]::Start($start)
     $seen=$false; $pair=$false; $taa=$false; $eyes=0; $paced=$false; $notice=$false; $checked=$false; $warnFrame=$false; $offset=0L; $partial=""; $stopping=$false; $stopped=$false; $warned=$false
     $deliveryState=@{}; $terminalStereoLoss=$false; $framing=""; $watch=[Diagnostics.Stopwatch]::StartNew()
     while (!$game.WaitForExit(750)) {
@@ -509,4 +594,10 @@ try {
         }
     }
     if (!$seen) { throw "Detroit exited before a runtime was confirmed. Check $log" }
-} finally { $game.Dispose() }
+} finally {
+    if ($game) {$game.Dispose()}
+    if ($change) {
+        try {Restore-DetroitSceneScale $change}
+        catch {Write-Warning "Could not restore scene scale: $_ Original: $($change.Backup)"}
+    }
+}

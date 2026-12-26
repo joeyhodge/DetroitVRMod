@@ -3877,11 +3877,16 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                             <<" particles="<<f->billboards<<" halo="<<f->flares
                             <<" ibl="<<f->reflections<<" sameQueue="<<(f->graphics==r.queue)<<" conflict="<<f->conflict
                             <<" rows="<<f->rows.x[0]<<':'<<f->rows.x[2]<<':'<<f->rows.x[3];
+                        if(f) {
+                            const auto z=f->depthEye.read(),rgb=f->colorEye.read();
+                            msg<<" depthEye="<<z.width<<'x'<<z.height<<" colorEye="<<rgb.width<<'x'<<rgb.height;
+                        }
                         log::write(log::Level::Info,msg.str());
                     }
                 }
-                if(!single && !m_simulator_stop_file.empty() &&
-                   (r.pair==180 || r.pair==630 || r.pair==1080 || r.pair==1800 || r.pair==2880)) try {
+                if(!m_simulator_stop_file.empty() &&
+                   (r.pair==180 || r.pair==630 || r.pair==1080 || r.pair==1800 || r.pair==2880) &&
+                   (!single || (eye.paired_atlas && GetEnvironmentVariableW(L"DETROITVR_SAMPLE_ATLAS",nullptr,0)))) try {
                     const auto file=std::filesystem::path(m_simulator_stop_file).parent_path()/
                         ("atlas-"+std::to_string(r.pair)+"-"+std::to_string(r.eye)+"-"+
                          std::to_string(r.width)+"x"+std::to_string(r.height)+".raw");

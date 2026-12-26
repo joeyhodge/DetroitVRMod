@@ -10,22 +10,27 @@ inline constexpr const char* runtimes[]{"OpenXR","SteamVR","WMR","Simulator"};
 inline constexpr const char* modes[]{"Synced","Native","AFR"};
 inline constexpr const char* transfers[]{"Auto","Host"};
 inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity"};
+inline constexpr const char* sceneScales[]{"Game","110","120","125","150"};
 
 enum class Task { Check, Detect, Launch };
 struct Options {
-    int runtime{}, stereo{}, transfer{}, resolve{};
+    int runtime{}, stereo{}, transfer{}, resolve{}, scene{};
     bool operator==(const Options&) const = default;
     bool portable() const {return runtime<2;}
     bool valid() const {
         return runtime>=0 && runtime<4 && stereo>=0 && stereo<3 && transfer>=0 &&
-            transfer<2 && resolve>=0 && resolve<int(std::size(resolves));
+            transfer<2 && resolve>=0 && resolve<int(std::size(resolves)) &&
+            scene>=0 && scene<int(std::size(sceneScales));
     }
     static Options read(const fs::path& file) {
         std::ifstream in(file);
         std::string tag;
         Options state;
-        if(!(in>>tag>>state.runtime>>state.stereo>>state.transfer>>state.resolve) ||
-           tag!="DetroitVR-Desktop-1" || !state.valid()) return {};
+        if(!(in>>tag>>state.runtime>>state.stereo>>state.transfer>>state.resolve)) return {};
+        if(tag=="DetroitVR-Desktop-2") {
+            if(!(in>>state.scene)) return {};
+        } else if(tag!="DetroitVR-Desktop-1") return {};
+        if(!state.valid()) return {};
         in>>std::ws;
         return in.eof() ? state : Options{};
     }
@@ -34,7 +39,7 @@ struct Options {
         auto tmp=file;
         tmp+=L".new";
         std::ofstream out(tmp);
-        out<<"DetroitVR-Desktop-1 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<'\n';
+        out<<"DetroitVR-Desktop-2 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<'\n';
         out.close();
         std::error_code ec;
         if(!out) return false;
@@ -46,6 +51,7 @@ struct Options {
            (task==Task::Launch && portable() && !valid_headset_id(profile))) return {};
         std::string s=std::string(" -Mode ")+runtimes[runtime]+" -Stereo "+modes[stereo]+
             " -Transfer "+transfers[transfer]+" -Resolve "+resolves[resolve];
+        if(scene && task!=Task::Detect) s+=" -SceneScale "+std::string(sceneScales[scene]);
         if(task==Task::Detect) s+=" -ProbeOnly";
         if(task==Task::Check) s+=" -CheckOnly";
         std::wstring out(s.begin(),s.end());
@@ -141,9 +147,36 @@ struct Interval {
         return i;
     }
 };
+struct SceneRaster {
+    int width{},height{};
+    // Report an observed size, never the requested percentage or the XR
+    // texture extent. Older logs can have stereo but lack these fields.
+    static std::optional<SceneRaster> parse(std::string_view line) {
+        if(line.find("Native atlas base:")==line.npos || line.find(" split=1 ")==line.npos ||
+           line.find(" conflict=0 ")==line.npos) return {};
+        const auto token=[&](std::string_view key) -> std::string_view {
+            const auto at=line.find(key);
+            if(at==line.npos) return {};
+            const auto tail=line.substr(at+key.size());
+            return tail.substr(0,tail.find_first_of(" \r\n"));
+        };
+        const auto color=token(" colorEye=");
+        if(color.empty() || color!=token(" depthEye=")) return {};
+        SceneRaster value{};
+        const auto end=color.data()+color.size();
+        const auto w=std::from_chars(color.data(),end,value.width);
+        if(w.ec!=std::errc{} || w.ptr==end || *w.ptr!='x') return {};
+        const auto h=std::from_chars(w.ptr+1,end,value.height);
+        if(h.ec!=std::errc{} || h.ptr!=end || value.width<1 || value.width>8192 ||
+           value.height<1 || value.height>16384) return {};
+        return value;
+    }
+};
 struct Report {
     fs::path log;
     std::vector<Interval> samples;
+    std::optional<SceneRaster> raster;
+    bool areaColor{};
     void refresh(const fs::path& dir) {
         *this={};
         std::error_code ec;
@@ -162,6 +195,14 @@ struct Report {
         if(start) std::getline(in,line);
         while(std::getline(in,line)) if(!in.eof()) {
             if(auto i=Interval::parse(line)) samples.push_back(*i);
+            if(auto r=SceneRaster::parse(line)) raster=r;
+            constexpr std::string_view key=" areaColor=";
+            if(const auto at=line.find(key);at!=line.npos && line.find("Stock AFR TAA submitted window=")!=line.npos) {
+                unsigned count{};
+                const auto end=line.data()+line.size();
+                const auto n=std::from_chars(line.data()+at+key.size(),end,count);
+                if(n.ec==std::errc{} && (n.ptr==end || *n.ptr==' ' || *n.ptr=='\r') && count) areaColor=true;
+            }
         }
         if(samples.size()>90) samples.erase(samples.begin(),samples.end()-90);
     }

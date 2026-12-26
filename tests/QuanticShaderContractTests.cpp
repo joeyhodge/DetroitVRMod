@@ -23,6 +23,37 @@ template<class Fn> std::vector<uint32_t> change(std::vector<uint32_t> words, Fn 
 }
 int run(int argc, char** argv) {
     using Color=QuanticSceneColorShader;
+    if(argc==4 && std::string_view(argv[1])=="--stock-taa-area") {
+        std::ifstream in{argv[2],std::ios::binary|std::ios::ate};
+        require(in.tellg()==std::streamoff(kStockTaaDownsampleBytes),"expected captured downsample module");
+        std::vector<uint32_t> words(kStockTaaDownsampleBytes/4);
+        in.seekg(0);
+        require(bool(in.read(reinterpret_cast<char*>(words.data()),kStockTaaDownsampleBytes)),"read area module");
+        const auto before=words;
+        auto current=stock_taa_area_color(words);
+        require(current && words==before && !stock_taa_current_color(words),"only replace the area program privately");
+        const auto a=reflect_quantic_camera_contract(words),b=reflect_quantic_camera_contract(*current);
+        require(!stock_current_taa(a.temporal_shader) && stock_current_taa(b.temporal_shader) &&
+            b.temporal_shader==QuanticTemporalShader::StockTaaAreaColor,"area program has its own identity");
+        require(a.access_complete && b.access_complete && a.entry==b.entry && a.stage==b.stage &&
+            a.resources==b.resources && !b.resources.empty(),"unchanged area program resource ABI");
+        const auto& code=*current;
+        constexpr auto pack=0x76f0/4+12+2-7;
+        require(code[pack-5]==((5u<<16)|SpvOpFDiv) && code[pack-3]==4715 &&
+            code[pack]==((9u<<16)|SpvOpVectorShuffle) && code[pack+4]==4715,
+            "pack the current linear area average, not the previous color");
+        require(std::equal(words.begin()+0x976c/4+5,words.end(),code.begin()+pack+5,code.end()),
+            "preserve the HDR pack, flags, contour writes and output gates");
+        require(!stock_taa_area_color(code) && !stock_taa_area_color(std::span(words).first(words.size()-1)),
+            "reject repeated or truncated area input");
+        words[2]^=1;
+        require(!stock_taa_area_color(words),"reject other downsamplers of the same size");
+        std::ofstream out{argv[3],std::ios::binary};
+        require(bool(out.write(reinterpret_cast<const char*>(code.data()),sizeof(code))),"write area validation module");
+        return 0;
+    }
+    require(!stock_taa_area_color(std::vector<uint32_t>(kStockTaaDownsampleBytes/4)),
+        "never replace by module size alone");
     if((argc==3 || argc==4) && (std::string_view(argv[1])=="--stock-taa-current" ||
                                std::string_view(argv[1])=="--stock-taa-depth")) {
         std::ifstream in{argv[2],std::ios::binary|std::ios::ate};

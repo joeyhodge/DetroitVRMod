@@ -1452,6 +1452,7 @@ std::optional<PrivateCameraCopySource> LayerState::observe_private_display_prese
                             msg<<"Stock AFR TAA submitted window="<<m_stock_taa_windows<<" eye="<<receipt.eye
                                <<" current="<<journal.stock_taa_current<<" native="<<journal.stock_taa_native
                                <<" centerDepth="<<journal.stock_taa_depth
+                               <<" areaColor="<<journal.stock_taa_area
                                <<" schedule="<<receipt.pose.schedule<<" tick="<<receipt.engine_frame
                                <<" world="<<s.matrix_draw.submit<<" taa="<<t.submit<<':'<<t.execution
                                <<" queueMatch="<<(t.queue==queue)<<" grade="<<t.grade_submit<<':'<<t.grade

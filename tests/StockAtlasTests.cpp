@@ -94,6 +94,34 @@ int main(int argc,char** argv) {
     sc={{300,12},{800,550}};tiles=split_viewport(vp,sc,{1904,1041});
     CHECK(tiles && (*tiles)[1].scissor.offset.x==1075 && (*tiles)[1].scissor.extent.width==400);
     vp.width=vp.height=1024;CHECK(!split_viewport(vp,sc,{1904,1041}));
+    {
+        const VkExtent2D display{1920,1017};
+        const VkViewport scene{0,1220,2170,-1220,0,1};
+        const VkRect2D full{{0,0},{2170,1220}};
+        CHECK(!split_scene(scene,full,display,100));
+        CHECK(!split_scene(scene,full,display,110));
+        CHECK(!split_scene(scene,full,display,150));
+        auto scaled=split_scene(scene,full,display,120);
+        CHECK(scaled && (*scaled)[0].viewport.width==1085 && (*scaled)[1].viewport.x==1085);
+        CHECK((*scaled)[0].scissor.extent.width==1085 && (*scaled)[1].scissor.offset.x==1085);
+        CHECK((*scaled)[1].viewport.height==-1220);
+        auto centred=split_scene({67,0,2170,1220,0,1},{{0,0},{2304,1220}},display,120);
+        CHECK(centred && (*centred)[0].viewport.x==67 && (*centred)[1].viewport.x==1152);
+        auto standard=split_scene({56,0,1808,1017,0,1},{{0,0},display},display,120);
+        CHECK(standard && (*standard)[0].viewport.width==904 && (*standard)[1].viewport.x==960);
+        CHECK(!split_scene({0,0,2048,2048,0,1},full,display,120));
+        CHECK(!split_scene({0,0,2560,1440,0,1},full,display,120));
+        CHECK(!split_scene({180,0,2170,1220,0,1},full,display,120));
+        CHECK(!split_scene({0,0,NAN,1220,0,1},full,display,120));
+        CHECK(!split_scene(scene,full,{},120));
+        CHECK(!split_scene(scene,{},display,120));
+        CHECK(!split_scene(scene,full,display,201));
+        Frame raster;
+        raster.depthEye.observe((*scaled)[0].viewport);
+        raster.depthEye.observe((*standard)[1].viewport);
+        CHECK(raster.depthEye.read().width==1085 && raster.depthEye.read().height==1220 &&
+              !raster.colorEye.read().width);
+    }
     CHECK(!vertex_variant({}));
     CHECK(!marker_coverage_variant({}));
     CHECK(!marker_coverage_variant(std::vector<uint32_t>(2288/4,0)));

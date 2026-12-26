@@ -57,6 +57,7 @@ struct State {
     // or resubmitted secondary can never see a rewritten camera value.
     std::array<ClipRows,capacity> rows{};
     unsigned used{};
+    unsigned scenePercent{100};
     std::optional<VkDeviceSize> row(const ClipRows& in) {
         for(unsigned i=0;i<used;++i) if(rows[i].same(in)) return i*sizeof(ClipRows);
         if(used==capacity) return {};
@@ -85,6 +86,13 @@ bool setup(const DeviceState& dev) {
     auto& s=state;
     if(!s.api.load(dev)) return false;
     s.device=dev.device;
+    wchar_t scale[4]{};
+    if(GetEnvironmentVariableW(L"DETROITVR_SCENE_PERCENT",scale,4)==3 &&
+       scale[0]>=L'1' && scale[0]<=L'2' && scale[1]>=L'0' && scale[1]<=L'9' &&
+       scale[2]>=L'0' && scale[2]<=L'9') {
+        const unsigned value=(scale[0]-L'0')*100+(scale[1]-L'0')*10+(scale[2]-L'0');
+        if(value>100 && value<=200) s.scenePercent=value;
+    }
     VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     b.size=capacity*sizeof(ClipRows);b.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     if(s.api.CreateBuffer(s.device,&b,nullptr,&s.stream)!=VK_SUCCESS) return false;
@@ -175,7 +183,7 @@ void open(const DeviceState& dev) noexcept try {
     if(!setup(dev)) {
         clear();
         log::write(log::Level::Warning,"Native atlas: no compatible vertex stream; stock only");
-    } else log::write(log::Level::Info,"Native atlas: private vertex stream ready");
+    } else log::write(log::Level::Info,"Native atlas: private vertex stream ready; scenePercent="+std::to_string(state.scenePercent));
 } catch(...) {}
 void shutdown(VkDevice d) noexcept {
     std::scoped_lock guard(gate);
@@ -335,8 +343,19 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     if(marker && (marker->pair!=f->pair || marker->eye || marker->kind!=StockHudKind::Marker ||
                   !f->color || !f->marker)) return {};
     if(!r.p.original || !r.viewport || !r.scissor) return {};
-    auto tiles=split_viewport(*r.viewport,*r.scissor,f->size);
-    if(!tiles) return {};
+    auto tiles=split_scene(*r.viewport,*r.scissor,f->size,state.scenePercent);
+    if(!tiles) {
+        const auto& v=*r.viewport;
+        if(state.scenePercent>100 && state.missNotes<4 && r.p.depth &&
+           std::abs(v.height)>f->size.height && std::abs(v.width/std::abs(v.height)-16.f/9.f)<.04f) {
+            ++state.missNotes;
+            std::ostringstream msg;
+            msg<<"Native atlas skipped depth viewport "<<v.x<<':'<<v.y<<' '<<v.width<<'x'<<v.height
+               <<" display="<<f->size.width<<'x'<<f->size.height<<" scenePercent="<<state.scenePercent;
+            log::write(log::Level::Warning,msg.str());
+        }
+        return {};
+    }
     auto rows=f->rows;
     std::optional<VkDeviceSize> left;
     const bool fullscreen=r.p.light==LightProgram::Reflection;
@@ -368,6 +387,10 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     if(marker) ++f->markers;
     if(r.p.color) ++f->color;
     if(r.p.depth) ++f->depth;
+    if(r.p.light==LightProgram::None) {
+        if(r.p.depth) f->depthEye.observe(tiles->front().viewport);
+        if(r.p.color) f->colorEye.observe(tiles->front().viewport);
+    }
     if(r.p.blend) ++f->alpha;
     if(r.p.cloth) ++f->cloth;
     return Raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};

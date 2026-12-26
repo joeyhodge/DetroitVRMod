@@ -34,7 +34,7 @@ checksum beside the archive detects damage, not an untrusted source.
 Use a trusted run and a new writable directory for every upgrade:
 
 ```powershell
-$zip = @(Get-ChildItem -File DetroitVR-r133-win64-*.zip)
+$zip = @(Get-ChildItem -File DetroitVR-r134-win64-*.zip)
 if ($zip.Count -ne 1) { throw 'Choose a directory containing just one build' }
 $zip = $zip[0]
 $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash
@@ -99,3 +99,28 @@ Vulkan GPU, add `-LE hardware` to CTest. To list excluded tests, use
    scale and eye alignment are comfortable before trying optional effects.
    Record the renderer, runtime, `Build.json` revision and relevant interval
    from `runs`. Stop if either eye flashes, stays dark or loses alignment.
+
+### Optional scene-scale regression
+
+With the November walking capture shader index available locally, set
+`$shaders` to its `shaders` directory. The capture is not required for a
+build. Neither input nor output modules belong in a source backup or package.
+
+```powershell
+$src = Join-Path $shaders 'VkShaderModule_uid_497.spv'
+$dst = 'build/area-color.spv'
+& .\build\Release\DetroitVRQuanticShaderContractTests.exe --stock-taa-area $src $dst
+if ($LASTEXITCODE) { throw 'Unrecognized shader or changed binding contract' }
+spirv-val --target-env vulkan1.1 $dst
+if ($LASTEXITCODE) { throw 'Invalid downsample module' }
+& .\build\Release\DetroitVRPrivateCameraResourcesTests.exe --stock-taa-window $src
+if ($LASTEXITCODE) { throw 'Dispatch accounting failed' }
+```
+
+For a game comparison, run the same no-save checkpoint with Game setting
+(100%) and 120%, keeping renderer, resolve, window bounds and camera still.
+Use the [scene-scale checks](DetroitVRStockProfiles.md#scene-scale) and
+verify the settings file after exit. For image comparisons use the optional
+simulator samples. For timing, disable sampling and compare world-only
+intervals after loading. A reduction in isolated pixels isn't by itself
+proof of better detail; also check distant edges, contrast, motion and text.

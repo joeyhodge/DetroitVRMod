@@ -105,4 +105,26 @@ inline std::optional<std::array<Tile,2>> split_viewport(const VkViewport& v,cons
     }
     return out;
 }
+
+// Detroit may draw the world into a supersampled 16:9 attachment and
+// downsample before presentation. Never enlarge the presentation bounds or
+// use a larger shadow map as evidence of a larger scene.
+inline std::optional<std::array<Tile,2>> split_scene(const VkViewport& v,const VkRect2D& c,
+                                                    VkExtent2D display,unsigned percent) noexcept {
+    if(auto base=split_viewport(v,c,display)) return base;
+    if(percent<=100 || percent>200 || !display.width || !display.height ||
+       display.width>16384 || display.height>16384) return {};
+    const float w=float(display.width)*percent*.01f,h=float(display.height)*percent*.01f;
+    const float sceneW=std::min(w,h*16.f/9.f),sceneH=std::min(h,w*9.f/16.f);
+    const float y=std::min(v.y,v.y+v.height);
+    // Render targets may align to a compute group. Allow either a standalone
+    // scene (origin zero) or a centred viewport in a scaled window.
+    constexpr float tolerance=8.f;
+    if(!(std::abs(v.width-sceneW)<=tolerance && std::abs(std::abs(v.height)-sceneH)<=tolerance &&
+         (v.x<=tolerance || std::abs(v.x-(w-sceneW)*.5f)<=tolerance) &&
+         (y<=tolerance || std::abs(y-(h-sceneH)*.5f)<=tolerance) &&
+         v.x>=0 && y>=0 && v.x+v.width<=16384 && y+std::abs(v.height)<=16384)) return {};
+    const VkExtent2D target{uint32_t(std::ceil(v.x+v.width)),uint32_t(std::ceil(y+std::abs(v.height)))};
+    return split_viewport(v,c,target);
+}
 } // namespace detroitvr::atlas

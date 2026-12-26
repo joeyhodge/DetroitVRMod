@@ -21,9 +21,10 @@ enum class QuanticSceneColorShader { Unknown, BloomComposite, ViewportGrade, Mot
 // CurrentOnlyReset is OUR separately owned pipeline, never inferred from a
 // native shader's layout or supplied as the identity of the original TAA.
 enum class QuanticTemporalShader { Unknown, MonoTaa, CurrentOnlyReset, NativeSsrResolve, SsrCurrentOnly, NativeSsrRays,
-    NativeSsrMip0, NativeSsrDownsample, StockTaaCurrentColor, StockTaaCurrentColorDepth };
+    NativeSsrMip0, NativeSsrDownsample, StockTaaCurrentColor, StockTaaCurrentColorDepth, StockTaaAreaColor };
 constexpr bool stock_current_taa(QuanticTemporalShader s) noexcept {
-    return s==QuanticTemporalShader::StockTaaCurrentColor || s==QuanticTemporalShader::StockTaaCurrentColorDepth;
+    return s==QuanticTemporalShader::StockTaaCurrentColor || s==QuanticTemporalShader::StockTaaCurrentColorDepth ||
+           s==QuanticTemporalShader::StockTaaAreaColor;
 }
 enum class QuanticMotionShader { Unknown, ScreenTriangle, VelocityReprojection, RawDepthCopy, AoReduceVertex, AoReduceFragment, SsrDepthFragment };
 
@@ -101,6 +102,10 @@ bool stock_sharp_focus(std::span<const uint32_t> original,std::span<uint32_t> sh
 inline constexpr size_t kStockTaaBytes=37236;
 using StockTaaColorModule=std::array<uint32_t,37028/sizeof(uint32_t)>;
 std::unique_ptr<StockTaaColorModule> stock_taa_current_color(std::span<const uint32_t> original) noexcept;
+// Supersampled scenes use a separate compute program with a fractional box filter.
+inline constexpr size_t kStockTaaDownsampleBytes=40316;
+using StockTaaAreaModule=std::array<uint32_t,32028/sizeof(uint32_t)>;
+std::unique_ptr<StockTaaAreaModule> stock_taa_area_color(std::span<const uint32_t> original) noexcept;
 // Simulator experiment: make B17 independent of the previous eye's depth.
 bool stock_taa_center_depth(StockTaaColorModule& current) noexcept;
 struct QuanticZoneVariant {

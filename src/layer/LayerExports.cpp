@@ -2381,6 +2381,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
         detroitvr::stock_sharp_focus({create_info->pCode,create_info->codeSize/sizeof(uint32_t)},
             {focus.data(),create_info->codeSize/sizeof(uint32_t)});
     std::unique_ptr<detroitvr::StockTaaColorModule> current_color;
+    std::unique_ptr<detroitvr::StockTaaAreaModule> area_color;
     bool center_depth=false;
     if(replace_focus) {
         replacement_info=*create_info;
@@ -2394,8 +2395,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
             replacement_info.codeSize=current_color->size()*sizeof(uint32_t);
             replacement_info.pCode=current_color->data();
         }
+    } else if(stock_module && cfg.stock_taa_current_color && !create_info->pNext && !create_info->flags &&
+              create_info->codeSize==detroitvr::kStockTaaDownsampleBytes) {
+        area_color=detroitvr::stock_taa_area_color({create_info->pCode,create_info->codeSize/sizeof(uint32_t)});
+        if(area_color) {
+            replacement_info=*create_info;
+            replacement_info.codeSize=area_color->size()*sizeof(uint32_t);
+            replacement_info.pCode=area_color->data();
+        }
     }
-    const bool replaced=replace_verified_matrix || replace_focus || current_color;
+    const bool replaced=replace_verified_matrix || replace_focus || current_color || area_color;
     const auto* driver_create_info = replaced ? &replacement_info : create_info;
     auto result = fn.fn != nullptr
         ? fn(device, driver_create_info, allocator, shader_module)
@@ -2411,11 +2420,17 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
             center_depth ? "Stock AFR: simulator current-color and center-depth TAA accepted; awaiting submitted dispatch" :
                 "Stock AFR: current-color TAA comparison module accepted; awaiting submitted dispatch");
     }
+    if(area_color && result==VK_SUCCESS) {
+        static std::atomic_bool logged{};
+        if(!logged.exchange(true)) detroitvr::log::write(detroitvr::log::Level::Info,
+            "Stock AFR: supersampled area-color module accepted; awaiting submitted dispatch");
+    }
     if (result != VK_SUCCESS && replaced && fn.fn != nullptr) {
         static std::atomic_bool replacement_fallback_logged{false};
         if (!replacement_fallback_logged.exchange(true)) {
             detroitvr::log::write(
                 detroitvr::log::Level::Warning,
+                area_color ? "Stock AFR: driver rejected area-color TAA, retrying original shader" :
                 current_color ? "Stock AFR: driver rejected current-color TAA comparison, retrying original shader" :
                 replace_focus ? "Stock AFR: driver rejected sharp DoF finish, retrying original shader" :
                 "Detroit's Vulkan driver rejected the guarded matrix shader; retrying the original module and keeping sequential stereo inactive");

@@ -4,7 +4,8 @@ $ErrorActionPreference='Stop'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[ref]$errors)
 if ($errors) {throw $errors[0]}
-foreach ($name in 'New-DetroitLaunch','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility') {
+foreach ($name in 'New-DetroitLaunch','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility',
+         'Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
     if (!$fn) {throw "Missing launcher function: $name"}
     Set-Item -Path "Function:$name" -Value ($fn.Body.GetScriptBlock())
@@ -59,6 +60,59 @@ foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive','Clarity') 
     }
 }
 if ($env:XR_RUNTIME_JSON -ne 'old.json') {throw 'Launcher changed its parent runtime'}
+
+$env:DETROITVR_SCENE_PERCENT='180'
+foreach ($SceneScale in 'Game','110','120','125','150') {
+    foreach ($renderer in 'Native','Synced','AFR') {
+        $e=(New-DetroitLaunch $renderer).EnvironmentVariables
+        if ($SceneScale -eq 'Game') {
+            if ($e['DETROITVR_SCENE_PERCENT']) {throw 'Inherited scene scale'}
+        } elseif ($e['DETROITVR_SCENE_PERCENT'] -ne $SceneScale) {throw 'Missing scene scale'}
+    }
+}
+$ProbeOnly=$true
+if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SCENE_PERCENT']) {throw 'Probe inherited scene scale'}
+$ProbeOnly=$false
+$SampleAtlas=$true
+if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS'] -ne '1' -or
+    (New-DetroitLaunch Synced).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS']) {throw 'Incorrect simulator sample scope'}
+$sim=$false
+if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS']) {throw 'Leaked atlas samples into a headset run'}
+$SampleAtlas=$false
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ("DetroitVR-scale-"+[guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($tmp)|Out-Null
+$path=Join-Path $tmp 'GraphicOptions.JSON'
+$backup=Join-Path $tmp 'GraphicOptions.before.json'
+try {
+    $text='{"GRAPHIC_OPTIONS":{"VIDEO_OPTIONS":{ "RESOLUTION_SCALING": 1.000, "VSYNC":false},"OTHER":1.000}}'+[Environment]::NewLine
+    $bom=[Text.UTF8Encoding]::new($true)
+    [IO.File]::WriteAllText($path,$text,$bom)
+    $bytes=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+    if ((Start-DetroitSceneScale $path Game $tmp) -or [IO.File]::Exists($backup)) {throw 'Default changed graphics'}
+    $change=Start-DetroitSceneScale $path 120 $tmp
+    if ((Read-DetroitSceneScale $path).Scale -ne 1.2 -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($backup)) -cne $bytes) {throw 'Invalid scale or backup'}
+    if (Start-DetroitSceneScale $path 120 $tmp) {throw 'Redundant setting write'}
+    Restore-DetroitSceneScale $change
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $bytes) {throw 'Round-trip changed unrelated bytes'}
+    $newText=$text.Replace('false','true')
+    [IO.File]::WriteAllText($path,$newText.Replace(': 1.000',': 1.200'))
+    Restore-DetroitSceneScale $change
+    if ([IO.File]::ReadAllText($path) -cne $newText) {throw 'Lost unrelated graphics change'}
+    [IO.File]::WriteAllText($path,$text.Replace('1.000','1.4'))
+    Restore-DetroitSceneScale $change
+    if ((Read-DetroitSceneScale $path).Scale -ne 1.4) {throw 'Overrode a game-side scale adjustment'}
+    foreach ($bad in @('{}','{"RESOLUTION_SCALING":1}', $text.Replace('1.000','2.5'),
+                       $text.Replace('1.000','"1.2"'), $text.Replace('OTHER','RESOLUTION_SCALING'))) {
+        [IO.File]::WriteAllText($path,$bad)
+        $refused=$false
+        try {Read-DetroitSceneScale $path|Out-Null} catch {$refused=$true}
+        if (!$refused) {throw "Accepted invalid graphics settings: $bad"}
+    }
+} finally {
+    foreach($file in $backup,$path) {if([IO.File]::Exists($file)){Remove-Item -LiteralPath $file}}
+    [IO.Directory]::Delete($tmp)
+}
 
 $state=@{}
 $fade='Stock XR interval ms=2001 panels=0 newAfrPairs=59 matchedPairs=0 darkSample=59 equalRgbSample=59 empty=0'

@@ -1358,7 +1358,7 @@ public:
         uint64_t import_forwards{}, prepare_calls{};
         uint64_t allocated{},begun{},ended{},wait_commands{},unresolved_waits{};
         uint64_t indexed_draws{},indexed_pipelines{},indexed_camera_inputs{},packed_writer_draws{};
-        uint32_t stock_taa_native{},stock_taa_current{},stock_taa_depth{};
+        uint32_t stock_taa_native{},stock_taa_current{},stock_taa_depth{},stock_taa_area{};
         // Dispatch observations only. A present interval is not a producer certificate.
         struct TemporalObservation {
             VkQueue queue{};
