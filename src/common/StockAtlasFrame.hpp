@@ -22,7 +22,23 @@ struct Frame {
     std::array<StockHudLens,2> lenses{};
     Clock::time_point until{};
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
-    std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{};
+    std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
+    std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
+    // A second lighting draw can target the same attachment. Do not infer
+    // a second camera (or a mirror) from the draw count alone.
+    std::atomic_uint64_t firstIblImage{};
+    std::atomic_bool distinctIblImage{},unknownIblImage{},pairedIblClip{},unknownIblClip{};
+    void observe_ibl(uint64_t generation,ReflectionClip clip) noexcept {
+        if(!generation) unknownIblImage=true;
+        else {
+            uint64_t first{};
+            if(!firstIblImage.compare_exchange_strong(first,generation) && first!=generation)
+                distinctIblImage=true;
+        }
+        if(clip==ReflectionClip::Paired) pairedIblClip=true;
+        if(clip==ReflectionClip::Unverified) unknownIblClip=true;
+        ++reflections;
+    }
     std::atomic_uint32_t markers{};
     // A submitted draw's actual per-eye raster, not the XR image or the
     // requested scale. Draws are serialized by the atlas recording gate.

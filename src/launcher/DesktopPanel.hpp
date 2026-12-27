@@ -104,7 +104,7 @@ struct Panel {
             at(24,height/u-117);label("INSERT",14,sea);
             at(24,height/u-95);label("In-headset settings",15);
             dl->AddLine(pt(24,height/u-58),pt(182,height/u-58),rule);
-            at(24,height/u-40);label("R136   /   WINDOWS X64",12);
+            at(24,height/u-40);label(DETROITVR_SERIES "   /   WINDOWS X64",12);
         }
     }
     void launch() {
@@ -162,7 +162,8 @@ struct Panel {
             ui::PopFont();
         }
         hint(c.stereo==0 ? "Two passes from one game update. Start here for an unfamiliar headset." :
-            c.stereo==1 ? "Both eyes share a frame. Each gets half the source width, not multiview." :
+            c.stereo==1 && c.multiview ? "Multiview requested for this launch only. Other passes keep the usual Native path." :
+            c.stereo==1 ? "Both eyes share a frame. Each gets half the source width." :
             c.stereo==3 ? "Experimental. One head-tracked view, no binocular depth. UI options in Graphics." :
             "One eye per update. Moving subjects can differ slightly between eyes.");
         space(3);ui::Separator();space(0);
@@ -170,7 +171,7 @@ struct Panel {
         ui::Text("%s transfer     /     %s resolve     /     %u%% XR scale",transfers[c.transfer],resolves[c.resolve],
             unsigned(app.profile.value.rendering.eye_scale));
         if(c.large_native()) ui::Text("Native output request: %sp   /   %s per eye",nativeOutputs[c.output],
-            c.output==1 ? "1152 x 1296" : "1280 x 1440");
+            perEye[c.output]);
         else if(c.scene) ui::TextColored({1.f,.75f,.42f,1.f},"Temporary scene scale: %s%%   /   Keep launch console open",sceneScales[c.scene]);
         if(ui::Button("Adjust graphics")) page=1;
         ui::SameLine();
@@ -203,12 +204,13 @@ struct Panel {
             hint("Menus and settings only. Subtitles and prompts stay in the centered game view.");
         }
         if(c.stereo==1) {
-            constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440"};
+            constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440",
+                "Detail  /  2880 x 1620","Ultra+  /  3200 x 1800","4K test  /  3840 x 2160"};
             static_assert(std::size(outputs)==std::size(nativeOutputs));
             ui::SetNextItemWidth(260*u);ui::Combo("Native output",&c.output,outputs,int(std::size(outputs)));
             if(c.large_native()) {
-                hint(c.output==1 ? "1152 x 1296 per eye before XR. Try this first for more distant detail." :
-                    "1280 x 1440 per eye before XR. Higher GPU cost; try Quality if motion stutters.");
+                ui::Text("Requested per eye: %s",perEye[c.output]);
+                if(c.output>2) hint("Experimental. The startup memory check may select a lower tier. Return to Ultra if motion stutters.");
                 hint("Needs 100% resolution scaling in Detroit. Desktop size stays the same. Check Diagnostics for actual resolution.");
             }
         }
@@ -220,16 +222,35 @@ struct Panel {
         ui::EndDisabled();
         if(!c.large_native()) hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
+        if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
+            ui::BeginDisabled(!c.can_multiview());
+            if(ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview)) app.checked=false;
+            ui::EndDisabled();
+            if(c.runtime==2) hint(c.can_multiview() ?
+                "WMR test for one launch. Set Detroit scaling to 100%. Only compatible passes up to 1920 x 1080 use multiview." :
+                "WMR needs Balanced / Desktop, Game setting, Auto transfer and Balanced color resolve.");
+            else hint(!c.can_multiview() ? "Use Game setting and Balanced, Quality or Ultra." :
+                "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
+        }
         space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
         ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,int(std::size(resolves)));
+        if(c.resolve==4 || c.resolve==6) {
+            ui::SetNextItemWidth(200*u);ui::Combo("Budget reference (Hz)",&c.rate,rates,int(std::size(rates)));
+            hint("Controls GPU time available for filtering. Does not change the headset refresh rate.");
+        }
+        constexpr const char* quality[]{"Game filters","8x anisotropy","16x anisotropy","16x  /  -0.25 mip","16x  /  -0.50 mip"};
+        static_assert(std::size(quality)==std::size(textures));
+        ui::SetNextItemWidth(200*u);ui::Combo("Distance detail",&c.texture,quality,int(std::size(quality)));
+        if(c.texture) hint("Eligible repeating textures only. Negative mip bias can add shimmer; try 16x alone first.");
         hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
             "Prefers shared GPU buffers with automatic fallback to host memory.");
         hint(c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
             c.resolve==1 ? "Native width reconstruction only. No effect on other modes." :
             c.resolve==2 ? "Same-eye stabilization only. History resets at camera cuts." :
-            c.resolve==4 ? "Adaptive suspends temporal filtering under sustained XR upload pressure. Tile width stays fixed." :
+            c.resolve==4 ? "Adaptive sheds history under sustained XR upload pressure." :
+            c.resolve==6 ? "Experimental eye-local motion filtering and Clarity. Steps down under sustained upload pressure." :
             c.resolve==5 ? "Balanced plus eye-local detail enhancement for distant scenery. Does not change the game resolution." :
             "No filtering or vignette. Use for a comparison.");
         space();ui::Separator();space();
@@ -250,6 +271,15 @@ struct Panel {
         ui::Checkbox("Disable stable spectator output",&r.unmirrored);
         ui::Checkbox("Show pair statistics in headset",&p.performance);
         hint("XR scale leaves desktop resolution alone. 100% avoids an extra resize where supported. F7, then F10 shows live timing in VR.");
+        auto& d=p.current.detail;
+        ui::BeginDisabled(c.resolve==1 || c.resolve==3);
+        int sharp=d.sharp, history=d.stability;
+        ui::SetNextItemWidth(205*u);
+        if(ui::Combo("Sharpening",&sharp,"Use preset\0Off\0Mild\0Clarity\0Strong\0")) d.sharp=int8_t(sharp);
+        ui::SetNextItemWidth(205*u);
+        if(ui::Combo("History blend",&history,"Use preset\0Off\0Light\0Smooth\0")) d.stability=int8_t(history);
+        ui::EndDisabled();
+        hint("Use preset follows Color resolve. Strong can increase shimmer; Smooth can leave trails during movement.");
     }
     void slider(const char* name,int8_t& v,int lo,int hi,int base=0,int step=1,const char* fmt="%d") {
         int n=v;
@@ -273,14 +303,19 @@ struct Panel {
         slider("Head translation",cam.travel,-5,2,100,10,"%d%%%%");
         slider("Vertical offset",cam.height,-10,10,0,1,"%+d cm");
         slider("Forward offset",cam.forward,-10,10,0,1,"%+d cm");
+        slider("Side offset",cam.lateral,-20,20,0,1,"%+d cm");
+        slider("Dolly",cam.dolly,-10,15,0,10,"%+d cm");
+        hint("Dolly adds to forward offset. It does not move the actor or test for collisions. Start at zero.");
         space();label("MOTION COMFORT");
+        slider("Yaw assist",cam.yaw,-4,4,0,5,"%+d%%%%");
+        slider("Game camera bump filter",cam.bump,0,3);
         int axis=cam.horizon;
         ui::SetNextItemWidth(260*u);
         if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0")) cam.horizon=int8_t(axis);
         slider("Game camera damping",cam.damping,0,3);
         slider("Vignette",cam.vignette,0,3);
-        hint("Assist reduces small banks only. Damping never filters headset motion. Vignette needs Balanced, Adaptive, Clarity or Temporal.");
-        if(ui::Button("Reset camera")) cam={};
+        hint("Yaw assist adds a small turn near center. Damping and bump filtering affect the game rig, not head tracking. Vignette needs a temporal preset.");
+        if(ui::Button("Reset camera")) cam.reset_camera();
     }
     void hud() {
         if(!can_edit()) return;
@@ -317,6 +352,8 @@ struct Panel {
         }
         slider("Subtitle lift",h.subtitle_lift,-3,3,0,1,"%+d");
         slider("Subtitle inset",h.subtitle_fit,0,3);
+        slider("Subtitle contrast",p.detail.contrast,0,3);
+        slider("HUD plane",p.camera.hud_depth,-1,5,200,20,"%d cm");
         slider("HUD scale",h.hud_scale,-2,2,100,10,"%d%%%%");
         slider("HUD inset",h.inset,0,3);
         slider("Hint lift",h.hint_lift,0,3);
@@ -327,6 +364,8 @@ struct Panel {
         hint("For doubled prompts drawn at the same position in both eyes. Leave off for correctly projected markers.");
         int8_t boost=int8_t(p.boost);
         slider("LB / right-click boost",boost,0,2,0,10,"+%d%%%%");
+        slider("Inspect: extra prompt size",p.detail.inspect_zoom,0,3,0,20,"+%d%%%%");
+        hint("Prompt zoom caps at 200%. Contrast needs a temporal preset and a matched subtitle strip in both eyes.");
         p.boost=uint8_t(boost);
         space();label("2D PANEL");
         auto& l=p.layout;
@@ -336,7 +375,9 @@ struct Panel {
         ui::SliderFloat("Distance",&l.distance,.25f,10,"%.2f m",ImGuiSliderFlags_AlwaysClamp);
         ui::SliderFloat("Vertical offset",&l.vertical_offset,-5,5,"%+.2f m",ImGuiSliderFlags_AlwaysClamp);
         ui::PopItemWidth();
-        if(ui::Button("Reset HUD and panel")) {h={};p.boost=0;l={};}
+        if(ui::Button("Reset HUD and panel")) {
+            h={};p.boost=0;l={};p.camera.hud_depth=0;p.detail.inspect_zoom=p.detail.contrast=0;
+        }
     }
     void profiles() {
         if(!can_edit()) return;
@@ -387,12 +428,44 @@ struct Panel {
             const auto file=report.log.parent_path().filename().u8string();
             hint(reinterpret_cast<const char*>(file.c_str()));
         }
+        const auto& q=report.quality;
+        if(q.requested) {
+            ui::Text("Native startup: %dp requested   /   %dp selected   /   %d MiB free",q.requested,q.selected,q.available_mib);
+            if(q.requested>q.selected) hint("Device limits or available memory reduced the requested tier.");
+        }
+        if(q.sampler) ui::Text("Confirmed texture sampler: %.1fx   /   Mip bias %.2f",q.sampler,q.bias);
+        if(q.fallback) hint("Some filters could not be applied. Affected samplers kept the game settings.");
+        const auto& mv=report.multiview;
+        if(mv.batch) {
+            ui::Text("Multiview guard: %u passed   /   %u used Native   /   Peak scratch %u MiB",mv.passed,mv.fallback,mv.peak);
+            if(mv.pressure || mv.pool || mv.errors)
+                ui::TextColored(ui::ColorConvertU32ToFloat4(gold),"Cache pressure %u    Tracking limit %u    Allocation failures %u",mv.pressure,mv.pool,mv.errors);
+        } else if(mv.audit) hint("Multiview audit only. Rendering stayed on regular Native.");
+        else if(mv.armed) hint("Multiview armed. No completed GPU guard counts in this log sample.");
         if(report.samples.empty()) hint("No complete 3D intervals in the latest log tail.");
         else {
             float samples[90]{},peak=60;
             int n=0;
-            for(auto i:report.samples) {samples[n++]=i.rate();peak=std::max(peak,i.rate());}
+            int64_t elapsed{},pairs{};
+            int64_t triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
+            int longest{},handoff{};
+            for(const auto& i:report.samples) {
+                samples[n++]=i.rate();peak=std::max(peak,i.rate());
+                elapsed+=i.ms;pairs+=i.pairs;
+                triples+=i.triples;split+=i.split;
+                reboundL+=i.reboundL;reboundR+=i.reboundR;reboundBoth+=i.reboundBoth;
+                flickerL+=i.flickerL;flickerR+=i.flickerR;flickerBoth+=i.flickerBoth;
+                longest=std::max(longest,i.gap_us);handoff=std::max(handoff,i.handoff_us);
+            }
             ui::PlotHistogram("##pairs",samples,n,0,"Fresh pairs / second",0,peak*1.1f,{-1,102*u});
+            ui::Text("Chart: %.1f pairs/s over %.1f s    Max gap %.1f ms    Max XR handoff %.1f ms",
+                1000.0*pairs/elapsed,elapsed*.001,longest*.001,handoff*.001);
+            if(triples || split) {
+                ui::Text("Brightness checks: %lld three-frame samples   /   %lld broad eye differences",triples,split);
+                ui::Text("Left / right / both:   reversals %lld / %lld / %lld     alternating %lld / %lld / %lld",
+                    reboundL,reboundR,reboundBoth,flickerL,flickerR,flickerBoth);
+                hint("Sampled before overlays, not inside the headset. Camera movement can also trigger these counts.");
+            }
             const auto& s=report.samples.back();
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
@@ -402,10 +475,14 @@ struct Panel {
                     d.world.width,d.world.height,d.tile.width,d.tile.height);
                 if(d.tile.width<d.world.width || d.tile.height<d.world.height)
                     hint("The game reduced the scene before the XR copy.");
+                ui::Text("Submitted XR rects: %d x %d left   /   %d x %d right",
+                    d.left.width,d.left.height,d.right.width,d.right.height);
             } else if(report.raster) ui::Text("Native scene per eye: %d x %d   /   Last matching depth and color",
                 report.raster->width,report.raster->height);
             if(report.areaColor) ui::TextUnformatted("Current-frame area filter observed on the GPU queue.");
             if(s.upload_us) ui::Text("Upload: %.2f ms",s.upload_us*.001);
+            if(s.temporal || s.motion || s.contrast)
+                ui::Text("History blends %d     Motion filter %d     Subtitle contrast %d",s.temporal,s.motion,s.contrast);
             hint("Up to 90 recent world intervals. Pauses and panels excluded. Not a headset refresh measurement.");
         }
         space();ui::Separator();space();
@@ -445,6 +522,10 @@ struct Panel {
         switch(page) {
         case 0: launch();break;case 1: graphics();break;case 2: camera();break;
         case 3: hud();break;case 4: profiles();break;case 5: diagnostics();break;
+        }
+        if(app.choice.multiview && !app.choice.can_multiview()) {
+            app.choice.multiview=false;
+            app.checked=false;
         }
         ui::EndDisabled();ui::PopID();
         ui::EndChild();ui::PopID();

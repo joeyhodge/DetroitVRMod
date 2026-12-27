@@ -165,8 +165,12 @@ struct DescriptorMemoEntry {
     VkDescriptorSet set{};
     uint32_t binding{}, element{};
     VkDescriptorType type{};
-    VkDescriptorImageInfo image{};
-    VkDescriptorBufferInfo buffer{};
+    // type tags the payload. Don't reserve two payloads for each of
+    // 4096 entries on every recording thread.
+    union {
+        VkDescriptorImageInfo image{};
+        VkDescriptorBufferInfo buffer;
+    };
 };
 DescriptorMemoEntry& descriptor_memo(size_t index) noexcept {
     thread_local std::array<DescriptorMemoEntry,4096> memo{};
@@ -1313,9 +1317,12 @@ bool PrivateCameraResources::redundant_descriptor_write(const Lock& guard,const 
     if(layout->observation_only() && !m_binary_sync_suspended) {
         const auto index=descriptor_memo_index(w.dstSet,w.dstBinding,w.dstArrayElement);
         const auto resource=(buffer ? m_buffer_binding_epoch : m_image_epoch).load(std::memory_order_relaxed);
-        descriptor_memo(index)={m_descriptor_instance,m_descriptor_lifetime_epoch.load(std::memory_order_relaxed),
+        auto& memo=descriptor_memo(index);
+        memo={m_descriptor_instance,m_descriptor_lifetime_epoch.load(std::memory_order_relaxed),
             resource,(*m_descriptor_slot_epochs)[index].load(std::memory_order_relaxed),
-            w.dstSet,w.dstBinding,w.dstArrayElement,w.descriptorType,e.image,e.buffer};
+            w.dstSet,w.dstBinding,w.dstArrayElement,w.descriptorType};
+        if(buffer) memo.buffer=e.buffer;
+        else memo.image=e.image;
     }
     return true;
 } catch(...) {return false;}
@@ -1905,8 +1912,17 @@ std::string PrivateCameraResources::descriptor_rejection_inventory(VkDescriptorS
 } catch(...) {return {};}
 
 void PrivateCameraResources::sampler(VkSampler h,const VkSamplerCreateInfo& info) OBSERVE
+    if (!h) {unsupported();return;}
+    // Vulkan may share a handle for identical live samplers. Raising AF can
+    // make previously distinct create requests identical. Keep the generation
+    // used by recorded descriptors until the last matching destroy.
+    if (auto s=m_samplers.find(h);s!=m_samplers.end()) {
+        if (s->second.references==UINT32_MAX) {unsupported();return;}
+        ++s->second.references;
+        return;
+    }
+    if (m_samplers.size()>=kObjects) {unsupported();return;}
     m_image_epoch=next();
-    if (!h || m_samplers.size()>=kObjects) {unsupported();return;}
     // The exact TAA color shader samples LOD zero. Only this original clamp
     // permits its full-mip view to be replaced by initialized mip-zero history.
     const bool explicit_lod=!info.pNext && !info.flags && !info.unnormalizedCoordinates &&
@@ -1924,7 +1940,9 @@ void PrivateCameraResources::sampler(VkSampler h,const VkSamplerCreateInfo& info
             info.mipmapMode==VK_SAMPLER_MIPMAP_MODE_LINEAR};
 OBSERVED
 void PrivateCameraResources::destroy_sampler(VkSampler h) OBSERVE
-    m_image_epoch=next();m_samplers.erase(h);
+    const auto s=m_samplers.find(h);
+    if (s==m_samplers.end() || --s->second.references!=0) return;
+    m_image_epoch=next();m_samplers.erase(s);
 OBSERVED
 bool PrivateCameraResources::sampler_current(VkSampler h,uint64_t generation) const {
     auto guard=lock();const auto s=m_samplers.find(h);
@@ -4188,6 +4206,24 @@ void PrivateCameraResources::stock_hud_place(VkCommandBuffer cb,StockHudLens len
     hud.lens=lens;
     if(!lens.eye || lens.pair!=m_stock_strip.pair) m_stock_strip={};
 } catch(...) {}
+
+PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_target(
+    VkCommandBuffer cb) const noexcept try {
+    const auto guard=lock();
+    const auto entry=m_commands.find(cb);
+    if(m_failed || entry==m_commands.end()) return {};
+    const auto& cmd=entry->second;
+    const auto& scope=cmd.render_scope;
+    if(!cmd.recording || cmd.level!=VK_COMMAND_BUFFER_LEVEL_PRIMARY || cmd.conditional_scope_seen ||
+       !cmd.inside_render_pass || !scope || !scope->single_subpass) return {};
+    for(const auto& a:scope->attachments) {
+        if(a.roles!=Color || a.color_slot!=0) continue;
+        if(!a.image.image_generation || a.image.swapchain || a.image.samples!=VK_SAMPLE_COUNT_1_BIT ||
+           a.image.subresource.layerCount!=1) return {};
+        return {scope->area,a.image.image_generation};
+    }
+    return {};
+} catch(...) {return {};}
 
 std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     VkCommandBuffer cb,bool indexed,uint32_t count,HudSample* sample) noexcept try {

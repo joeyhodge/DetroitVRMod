@@ -69,9 +69,31 @@ switch back to Balanced.
 `Adaptive` starts with Balanced. With GPU timing available, it pauses
 temporal filtering after eight consecutive measured uploads exceed 18% of
 one display period (2 ms at 90 Hz). It restores filtering after 180 samples
-in a row below 55% of that limit. Each switch drops the old history.
-It does not lower resolution, change FOV or switch renderers. If the GPU
-cannot provide timestamps it stays at Balanced behavior.
+in a row below 62% of that limit. If uploads remain over budget for another
+24 samples, Native halves the extra reconstruction width, then removes
+the expansion after another 24. Recovery is one step per 180 light samples.
+Each switch drops the old history. It never reduces Detroit's source
+resolution or changes FOV. Without timestamps it stays at Balanced behavior.
+The budget covers the XR upload, not the whole game. `-BudgetHz Auto`
+uses runtime timing. A fixed reference (45, 60, 72, 80, 90 or 120) changes
+only this threshold, not the actual headset refresh rate or game frame cap.
+
+`Reproject` is an experimental Adaptive variant. It starts with Clarity
+and allocates a second private color buffer. It estimates subpixel movement
+along image gradients within each eye and rejects larger changes before
+blending. This is not engine velocity/depth, spacewarp or interpolation.
+It cannot replace missing geometry. Cuts, pose jumps and misses still reset
+both eyes. If extra history allocation fails it uses the single-buffer
+path. Disable history on the Detail page if you see trails.
+
+**Distance detail** defaults to `Game`. `-Textures AF8` and `AF16` raise
+anisotropy up to the supported limit for repeating, linearly filtered
+mip chains only. They do not lower an existing filter. `Fine` and
+`FinePlus` request up to 16x with -0.25 or -0.50 mip bias; these can make
+foliage shimmer. Start with AF16. Comparison, clamped and nonstandard
+samplers are left alone. If Detroit did not enable anisotropy on its
+device, the game filter stays in use. This affects texture sampling, not
+mesh or streaming distance. Check the session log for `Texture filter:`.
 
 Auto can read shared buffers directly in the resolve shader when both
 devices and both inputs support storage reads. Otherwise it uses the
@@ -116,6 +138,9 @@ swapchain resolution. Native still divides the width between two eyes.
 | Balanced (default) | `Desktop` | Desktop client size | Half the active scene width |
 | Quality | `1296` | 2304x1296 | 1152x1296 |
 | Ultra | `1440` | 2560x1440 | 1280x1440 |
+| Detail | `1620` | 2880x1620 | 1440x1620 |
+| Ultra+ | `1800` | 3200x1800 | 1600x1800 |
+| 4K test | `2160` | 3840x2160 | 1920x2160 |
 
 Start with 100% in-game resolution scaling and a 16:9 scene in a
 window at 1080p or below. For example, from the release folder:
@@ -124,13 +149,25 @@ window at 1080p or below. For example, from the release folder:
 .\Launch.ps1 -Mode OpenXR -Stereo Native -Resolve Clarity -NativeOutput 1440
 ```
 
-Quality and Ultra require **Scene scale = Game setting** and do not
+All non-desktop tiers require **Scene scale = Game setting** and do not
 write the game settings file. The launcher disables the scene-scale
 override for these presets and remembers the previous choice for Balanced,
 Synced and AFR. Do not change resolution scaling during a session.
 For a 1920x1080 source, Quality shades about 44% more pixels and Ultra
 about 78% more. The cost depends on the scene and hardware. Step down if
 motion is less smooth. Keep headset scale fixed for comparisons.
+
+The last three tiers require device-local capacity / available budget of
+at least 6 GiB / 3840 MiB, 7 GiB / 4864 MiB or 10 GiB / 6656 MiB,
+respectively. DetroitVR selects a tier once at device creation. Check
+`Native budget:` for the result. Missing budget data caps these requests
+at Ultra. This is headroom, not protection against later streaming loads.
+Ultra+ processes 56% more scene pixels than Ultra. Try Detail if camera
+motion or frame delivery suffers. Textures and resolve are independent.
+
+```powershell
+.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput 1440 -Textures AF16 -Resolve Reproject
+```
 
 The launcher checks for Vulkan surface scaling support. If preflight
 fails, use Balanced. The feature also depends on the verified Steam
@@ -139,8 +176,16 @@ larger windows. Unsupported configurations can stay at desktop resolution.
 Check **Diagnostics** during 3D gameplay or look for `Native delivered:`
 in the session log. On Ultra, `depthEye=1280x1440 colorEye=1280x1440
 tile=1280x1440` confirms both the world passes and the tile used for
-an accepted projection. `xrLeft` and `xrRight` are the separate headset
-targets. A request or a larger scene viewport alone is not proof.
+an accepted projection. `xrLeft` and `xrRight` are the submitted image
+rectangles, not necessarily the whole swapchain images. A request or a
+larger scene viewport alone is not proof.
+
+Start at Ultra 1440p for the comparison. On one RTX 2080 Super, exiting
+after an Ultra+ simulator run was followed by a full PC freeze and a
+driver error. Cause unknown; don't treat the budget check as a guarantee.
+The launcher chart includes up to 90 world intervals, not menus or pauses.
+Max XR handoff includes time spent handing the frame to the runtime after
+upload, not just GPU copy time.
 
 ## Scene scale
 
@@ -242,7 +287,7 @@ even if you disable both stick shortcuts.
   select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
   Shortcuts and stats are shared between the three slots, not between runtimes.
 - **Rendering:** Hold F7 briefly with Detroit
-  focused. Or from the first row of Quick settings press Left three times, or press F10
+  focused. Or from the first row of Quick settings press Left five times, or press F10
   four times. The Route status row lets you inspect AFR, synchronized
   sequential and native status. It does **not** change rendering method.
   Desktop (in AFR: left eye or alternating engine
@@ -252,7 +297,7 @@ even if you disable both stick shortcuts.
   These options are shared by all three slots in the profile. Pair stats changes immediately.
   This page requires the stock AFR profile with safe defaults and a writable
   preference path. A preference cannot enable an unavailable shader option.
-- **Headset:** From Rendering press F10, or go left twice from the first Quick row.
+- **Headset:** From Rendering press F10, or go left four times from the first Quick row.
   Shows runtime, headset, Vulkan binding, channel order, allocated targets
   and profile. Display Hz comes from the runtime if available; otherwise XR
   cadence uses the predicted display period. Neither is the game's frame rate.
@@ -262,15 +307,27 @@ even if you disable both stick shortcuts.
   Detroit's render resolution or menus. A non-default setting uses an extra
   blit, so smaller is not necessarily faster. The runtime's maximum sizes
   still apply. Try 100% first.
-- **Motion / inset:** From Headset press F10, or go left once from the first
+- **Motion / inset:** From Headset press F10, or go left three times from the first
   Quick row. Start with all controls off. Horizon assist reduces small authored
   banks about the chosen up axis (Y or Z); leave it off if the shot tilts the
   wrong way. Damping reduces small game-camera movements, tapering out by
   6 cm or 3 degrees. It does not smooth your tracked head pose. Vignette
-  dims the edges only with Balanced, Clarity, Adaptive or Temporal resolve. In Full lens,
+  dims the edges only with Balanced, Clarity, Adaptive, Reproject or Temporal resolve. In Full lens,
   try one step of HUD or subtitle inset if the outer edges are hard to see.
   Each step shrinks that screen-space group by 5% of its starting width;
   it does not move world markers or affect the game controls.
+- **Detail:** From Motion press F10. Choose per-profile sharpening and history
+  strength on a temporal preset, or leave both at Preset. Subtitle contrast
+  darkens the band behind bright text only when the text scissor is matched
+  in both views. Extra inspection zoom increases recognized prompts while
+  holding LB or right-click, capped at 200% including the reading zoom.
+  HUD plane adjusts the Full lens reading plane from 180 to 300 cm.
+- **Rig:** From Detail press F10, or go left once from Quick. Side and
+  dolly offsets add to the normal camera controls. These can clip into
+  scenery or the player model; they are not a first-person head attachment.
+  Yaw assist adds or subtracts a small angle near center. The bump filter
+  softens small authored translations, not physical head motion. Start at
+  zero. Press F10 again for Quick.
 
 ## Desktop profiles
 

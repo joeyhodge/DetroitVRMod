@@ -1,0 +1,204 @@
+#pragma once
+#include "layer/StockMultiviewTargets.hpp"
+#include <span>
+#include <unordered_map>
+#include <utility>
+
+namespace detroitvr::mv {
+
+// Destroying a pool frees its secondaries implicitly. Track both levels;
+// otherwise sealed tapes from an old chapter can fill the recording limit.
+class RecordingOwners {
+    struct Owner {VkCommandPool pool;bool primary;};
+    std::unordered_map<VkCommandBuffer,Owner> entries;
+public:
+    static constexpr size_t capacity=4096;
+    uint32_t refused{};
+    void add(VkCommandPool pool,bool primary,std::span<const VkCommandBuffer> commands) {
+        if(!pool || commands.size()>capacity-entries.size()) {++refused;return;}
+        for(auto cb:commands) entries.emplace(cb,Owner{pool,primary});
+    }
+    bool tracked(VkCommandBuffer cb,bool primary) const noexcept {
+        const auto i=entries.find(cb);
+        return i!=entries.end() && i->second.primary==primary;
+    }
+    template<class Retire> void reset(VkCommandPool pool,bool destroy,Retire retire) noexcept {
+        for(auto i=entries.begin();i!=entries.end();) {
+            if(i->second.pool!=pool) {++i;continue;}
+            retire(i->first,i->second.primary);
+            if(destroy) i=entries.erase(i);else ++i;
+        }
+    }
+    template<class Retire> void forget(VkCommandPool pool,VkCommandBuffer cb,Retire retire) noexcept {
+        auto i=entries.find(cb);
+        if(i==entries.end() || (pool && i->second.pool!=pool)) return;
+        retire(cb,i->second.primary);
+        if(pool) entries.erase(i); // null pool = individual command reset
+    }
+};
+
+// A lease covers the *recording*, including possible later resubmissions.
+// Return it on re-begin, successful reset, or free, never just on submit,
+// present, a camera cut, or a wall-clock timeout. Access under the MV gate.
+class TargetCache {
+    struct Slot {
+        VkCommandBuffer owner{};
+        uint64_t lastUse{};
+        Sidecar target{};
+    };
+    struct Frame {
+        VkRenderPass pass{};
+        Sides sides{};
+        VkFramebuffer framebuffer{};
+    };
+    // Addresses embedded in recorded framebuffers must not move.
+    std::array<Slot,64> slots{};
+    std::array<Frame,64> frames{};
+    uint64_t clock{};
+    VkDeviceSize budget;
+
+    template<class Api> void drop(const Api& a,Slot& slot) noexcept {
+        auto& t=slot.target;
+        if(!t.image) return;
+        // No recording can still reference this framebuffer: it would
+        // also own this slot. Retire the framebuffer before the image view.
+        for(auto& f:frames) if(f.framebuffer &&
+            std::find(f.sides.begin(),f.sides.end(),&t)!=f.sides.end()) {
+            a.DestroyFramebuffer(t.d,f.framebuffer,nullptr);
+            f={};
+        }
+        used-=t.bytes;
+        t.release(a);
+        slot={};
+    }
+public:
+    static constexpr VkDeviceSize limit=288ull<<20;
+    TargetCache(VkDeviceSize cap=limit) noexcept : budget(cap) {}
+    VkDeviceSize used{},peak{};
+    uint32_t hits{},allocations{},evictions{},pressure{},failures{};
+
+    void retire(VkCommandBuffer owner) noexcept {
+        for(auto& s:slots) if(s.owner==owner) s.owner={};
+    }
+    template<class Api> void release(const Api& a) noexcept {
+        for(auto& s:slots) drop(a,s);
+    }
+
+    template<class Api> bool attach(const Api& a,VkDevice device,
+        const VkPhysicalDeviceMemoryProperties& props,VkCommandBuffer owner,Targets& t) noexcept {
+        if(!t.renderPass || !owner || !t.pass.eligible()) return false;
+        const auto n=t.pass.count;
+        t.sides={};t.framebuffer={};
+        std::array<Slot*,Max> pick{};
+        std::array<Sidecar,Max> staged{};
+        std::array<VkMemoryRequirements,Max> req{};
+        const auto rollback=[&](bool capacity) {
+            for(auto& tmp:staged) tmp.release(a);
+            t.sides={};
+            if(capacity) ++pressure; else ++failures;
+            return false;
+        };
+        const auto chosen=[&](const Slot& s) {
+            return std::find(pick.begin(),pick.end(),&s)!=pick.end();
+        };
+        // Prefer this primary's own attachments, then matching idle ones.
+        // Two attachments of the same format must still be distinct.
+        unsigned missing=0;
+        VkDeviceSize needed=0;
+        for(unsigned j=0;j<n;++j) {
+            const auto fmt=t.pass.items[j].format;
+            const bool depth=j==t.pass.z;
+            VkDeviceSize hint{};
+            for(auto& s:slots) {
+                const auto& v=s.target;
+                if(!v.image || v.format!=fmt || v.extent.width!=t.size.width ||
+                   v.extent.height!=t.size.height || (v.aspects==DepthStencil)!=depth) continue;
+                hint=v.bytes;
+                if((s.owner && s.owner!=owner) || chosen(s)) continue;
+                if(!pick[j] || s.owner) pick[j]=&s;
+                if(s.owner) break;
+            }
+            if(pick[j]) continue;
+            ++missing;
+            // Use an existing identical allocation as a cheap early-out
+            // when all matching images are busy. Actual sizes are rechecked.
+            if(!hint) {
+                if(!staged[j].prepare(a,device,t.size,fmt,depth,req[j])) return rollback(false);
+                hint=req[j].size;
+            }
+            if(hint>budget-needed) return rollback(true);
+            needed+=hint;
+        }
+
+        if(missing) {
+            unsigned idle=0;
+            VkDeviceSize available=budget-used;
+            for(auto& s:slots) if(!s.owner && !chosen(s)) {
+                ++idle;available+=s.target.bytes;
+            }
+            if(idle<missing || needed>available) return rollback(true);
+            needed=0;
+            for(unsigned j=0;j<n;++j) if(!pick[j]) {
+                if(!staged[j].image && !staged[j].prepare(a,device,t.size,t.pass.items[j].format,
+                                                           j==t.pass.z,req[j])) return rollback(false);
+                if(req[j].size>available-needed) return rollback(true);
+                needed+=req[j].size;
+            }
+            for(unsigned j=0;j<n;++j) if(!pick[j]) {
+                for(auto& s:slots) if(!s.owner && !chosen(s) &&
+                    (!pick[j] || s.lastUse<pick[j]->lastUse)) pick[j]=&s;
+                if(!pick[j]) return rollback(true);
+                if(pick[j]->target.image) { drop(a,*pick[j]);++evictions; }
+            }
+            while(needed>budget-used) {
+                Slot* oldest{};
+                for(auto& s:slots) if(!s.owner && s.target.image && !chosen(s) &&
+                    (!oldest || s.lastUse<oldest->lastUse)) oldest=&s;
+                if(!oldest) return rollback(true);
+                drop(a,*oldest);++evictions;
+            }
+        }
+        for(unsigned j=0;j<n;++j) {
+            if(staged[j].image && !staged[j].bind(a,props,req[j])) return rollback(false);
+            t.sides[j]=&pick[j]->target;
+        }
+        Frame* vacant{};
+        for(auto& f:frames) {
+            if(!f.framebuffer) {if(!vacant) vacant=&f;continue;}
+            if(f.pass==t.renderPass && f.sides==t.sides) {
+                t.framebuffer=f.framebuffer;
+                break;
+            }
+        }
+        if(!t.framebuffer) {
+            if(!vacant) {
+                for(auto& f:frames) {
+                    const bool busy=std::any_of(slots.begin(),slots.end(),[&](const Slot& s) {
+                        return s.owner && std::find(f.sides.begin(),f.sides.end(),&s.target)!=f.sides.end();
+                    });
+                    if(busy) continue;
+                    a.DestroyFramebuffer(device,f.framebuffer,nullptr);
+                    f={};vacant=&f;break;
+                }
+            }
+            if(!vacant) return rollback(true);
+            Sides views=t.sides;
+            for(unsigned j=0;j<n;++j) if(staged[j].image) views[j]=&staged[j];
+            t.framebuffer=create_frame(a,device,t.renderPass,views,n);
+            if(!t.framebuffer) return rollback(false);
+            *vacant={t.renderPass,t.sides,t.framebuffer};
+        }
+        // Publish the whole set only after all Vulkan objects exist.
+        for(unsigned j=0;j<n;++j) {
+            auto& s=*pick[j];
+            if(staged[j].image) {
+                s.target=std::exchange(staged[j],Sidecar{});
+                used+=s.target.bytes;++allocations;
+            } else ++hits;
+            s.owner=owner;s.lastUse=++clock;
+        }
+        peak=std::max(peak,used);
+        return true;
+    }
+};
+} // namespace detroitvr::mv

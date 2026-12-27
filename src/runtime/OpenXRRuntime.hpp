@@ -107,10 +107,11 @@ public:
         mark.grade.store(pair,std::memory_order_relaxed);
         if(immediate) mark.immediate.store(pair,std::memory_order_relaxed);
     }
-    void note_stock_subtitle(uint64_t pair,uint32_t eye) noexcept override {
+    void note_stock_subtitle(uint64_t pair,uint32_t eye,uint32_t band=0) noexcept override {
         if(!pair || eye>1) return;
         auto& mark=m_stock_hud_marks[pair%m_stock_hud_marks.size()][eye];
-        mark.subtitle.store(pair,std::memory_order_relaxed);
+        mark.band.store((pair<<32)|band,std::memory_order_relaxed);
+        mark.subtitle.store(pair,std::memory_order_release);
     }
     // The held input never selects a camera or a layer.
     void stock_inspection_input(bool held) noexcept override {
@@ -127,10 +128,11 @@ public:
         do {
             requested=old;
             if(input.restore_framing && input.framing<=StockFraming::Wide) requested.framing=input.framing;
-            if(input.camera.valid()) requested.calibration=input.camera;
+            requested.set(input.camera);
         } while(requested!=old && !m_stock_camera.compare_exchange_weak(old,requested));
         if(input.hud_controls)
-            m_stock_hud_tuning.store(input.hud.reading(input.inspect,input.read_boost),std::memory_order_relaxed);
+            m_stock_hud_tuning.store(input.hud.reading(input.inspect,input.read_boost,input.detail.inspect_zoom),std::memory_order_relaxed);
+        if(input.detail.valid()) m_detail.store(input.detail,std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
         const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
         const auto measure=input.performance || diagnostics;
@@ -616,14 +618,11 @@ private:
     bool m_private_scheduling{};
     std::atomic_bool m_private_schedule_failed{};
     bool m_stock_pose_requested{};
-    struct CameraRequest {
-        StockCameraTuning calibration{};
-        StockFraming framing{StockFraming::Full};
-        bool operator==(const CameraRequest&) const = default;
-    };
+    using CameraRequest=StockCameraRequest;
     static_assert(std::atomic<CameraRequest>::is_always_lock_free);
     static_assert(std::atomic<StockHudTuning>::is_always_lock_free);
     std::atomic<CameraRequest> m_stock_camera{};
+    std::atomic<StockDetail> m_detail{};
     std::atomic<StockHudTuning> m_stock_hud_tuning{};
     std::atomic_bool m_stock_rmb{};
     std::atomic_bool m_stock_menu_requested{};
@@ -641,7 +640,7 @@ private:
     std::array<std::atomic_uint32_t,static_cast<size_t>(StockCut::Count)> m_stock_cuts{};
     std::array<std::atomic_uint32_t,2> m_stock_travel{};
     std::atomic_uint32_t m_stock_cut_gap{},m_stock_cut_seed{},m_stock_cut_motion{};
-    struct StockHudMarks {std::atomic_uint64_t grade{},immediate{},subtitle{};};
+    struct StockHudMarks {std::atomic_uint64_t grade{},immediate{},subtitle{},band{};};
     std::array<std::array<StockHudMarks,2>,8> m_stock_hud_marks{};
     DWORD m_stock_submit_thread{};
     uint32_t m_stock_slow_leads{};
@@ -881,7 +880,7 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
-        uint64_t resolved{},blended{},wide_tiles{},direct_resolves{};
+        uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};
@@ -942,6 +941,7 @@ private:
             uint64_t schedule{}, pair{};
             VkRect2D scene{};
             VkExtent2D world_depth{},world_color{};
+            StockEyeContinuity::Lighting lighting{};
             StockEyeContinuity::Grid sample{};
             size_t sampled{};
             bool menu_painted{};

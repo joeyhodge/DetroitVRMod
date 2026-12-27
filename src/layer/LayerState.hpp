@@ -1,4 +1,5 @@
 #pragma once
+#include "common/StockTextureQuality.hpp"
 
 #include "common/Config.hpp"
 #include "engine/PrivateCameraDisplayRoute.hpp"
@@ -72,6 +73,8 @@ struct DeviceState {
     PFN_vkAcquireNextImageKHR acquire_next_image{};
     PFN_vkQueuePresentKHR queue_present{};
     bool output_scaling{};
+    unsigned output_height{};
+    StockTextureQuality textures{};
 };
 
 struct QueueState {

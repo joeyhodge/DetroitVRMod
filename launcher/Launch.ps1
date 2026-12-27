@@ -5,21 +5,36 @@ param(
     [ValidateSet('Ask','Native','Synced','AFR','Mono')][string]$Stereo='Ask',
     [ValidateSet('Quad','Projection')][string]$MonoUI='Quad',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
-    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity')][string]$Resolve='Balanced',
+    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity','Reproject')][string]$Resolve='Balanced',
+    [ValidateSet('Game','AF8','AF16','Fine','FinePlus')][string]$Textures='Game',
+    [ValidateSet('Auto','45','60','72','80','90','120')][string]$BudgetHz='Auto',
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
-    [ValidateSet('Desktop','1296','1440')][string]$NativeOutput='Desktop',
+    [ValidateSet('Desktop','1296','1440','1620','1800','2160')][string]$NativeOutput='Desktop',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
     [switch]$SampleAtlas,
+    [ValidateSet('Off','Audit','On')][string]$Multiview='Off',
     [switch]$CheckOnly,
     [switch]$ProbeOnly
 )
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+function Test-DetroitMultiview {
+    param([string]$render)
+    if ($ProbeOnly -or $render -ne 'Native' -or $SceneScale -ne 'Game') {return $false}
+    if ($sim) {
+        return ($Mode -eq 'Simulator' -and $Multiview -in 'On','Audit' -and $NativeOutput -in 'Desktop','1296','1440')
+    }
+    return ($Mode -eq 'WMR' -and $Multiview -eq 'On' -and $NativeOutput -eq 'Desktop' -and
+        $Resolve -eq 'Balanced' -and $Transfer -eq 'Auto')
+}
 if ($MonoUI -ne 'Quad' -and $Stereo -ne 'Mono') {throw 'Per-eye UI projection needs -Stereo Mono.'}
 if ($SampleAtlas -and (!$sim -or $Stereo -ne 'Native')) {throw 'Use -SampleAtlas only with -Mode Simulator -Stereo Native.'}
+if ($Multiview -ne 'Off' -and !(Test-DetroitMultiview $Stereo)) {
+    throw 'Multiview needs Native and Game scene scale. Use Simulator up to Ultra, or WMR with On, Desktop, Auto transfer and Balanced resolve.'
+}
 if ($NativeOutput -ne 'Desktop' -and ($Stereo -ne 'Native' -or $SceneScale -ne 'Game')) {
     throw 'High resolution Native output needs Native stereo and Scene scale = Game setting.'
 }
@@ -240,16 +255,27 @@ function New-DetroitLaunch {
     $vars['SteamAppId']='1222140'
     $vars['SteamGameId']='1222140'
     $vars['DETROITVR_CONFIG']=$profilePath
+    if (Test-DetroitMultiview $render) {
+        if ($sim) {$vars['DETROITVR_MULTIVIEW']=if($Multiview -eq 'On'){'2'}else{'1'}}
+        else {$vars['DETROITVR_WMR_MULTIVIEW']='1'}
+    }
     if ($render -eq 'Mono' -and $MonoUI -eq 'Projection') {$vars['DETROITVR_MONO_UI']='1'}
     if ($SceneScale -and $SceneScale -ne 'Game' -and !$ProbeOnly) {$vars['DETROITVR_SCENE_PERCENT']=$SceneScale}
     if ($NativeOutput -and $NativeOutput -ne 'Desktop' -and $render -eq 'Native' -and !$ProbeOnly) {
         $vars['DETROITVR_NATIVE_OUTPUT']=$NativeOutput
     }
     if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
-    if ($Resolve -eq 'Adaptive') {$vars['DETROITVR_ADAPTIVE_COLOR']='1'}
-    if ($Resolve -eq 'Clarity') {$vars['DETROITVR_CLARITY']='1'}
-    if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
-    if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
+    if (!$ProbeOnly -and $Textures -and $Textures -ne 'Game') {
+        $vars['DETROITVR_TEXTURES']=@{AF8='1';AF16='2';Fine='3';FinePlus='4'}[$Textures]
+    }
+    if ($Resolve -in 'Adaptive','Reproject') {
+        $vars['DETROITVR_ADAPTIVE_COLOR']='1'
+        if ($BudgetHz -and $BudgetHz -ne 'Auto') {$vars['DETROITVR_BUDGET_HZ']=$BudgetHz}
+    }
+    if ($Resolve -eq 'Reproject') {$vars['DETROITVR_REPROJECT']='1'}
+    if ($Resolve -in 'Clarity','Reproject') {$vars['DETROITVR_CLARITY']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal','Reproject') {$vars['DETROITVR_STABLE_COLOR']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial','Reproject' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
     $vars['DETROITVR_LOG_PATH']=Join-Path $run 'detroitvr.log'
     $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$Mode.ini"
     $vars['VK_LAYER_PATH']=$bin
@@ -328,6 +354,12 @@ if ($NativeOutput -ne 'Desktop' -and !$ProbeOnly) {
     if ($LASTEXITCODE) {throw 'Vulkan desktop scaling is unavailable. Select Desktop output.'}
     Write-Host "Native render output requested: ${NativeOutput}p. Desktop window and XR targets unchanged."
 }
+if ($Mode -eq 'WMR' -and $Multiview -eq 'On') {
+    if ((Read-DetroitSceneScale $graphics).Scale -ne 1) {
+        throw 'WMR multiview needs 100% resolution scaling in Detroit. Uncheck multiview to keep your current settings.'
+    }
+    Write-Host 'WMR multiview test: Desktop, up to 1920x1080 packed. Ineligible passes keep regular Native.'
+}
 if ($CheckOnly) { Write-Host 'Files and launch setup checked. No headset session or game started.'; return }
 $vars=$start.EnvironmentVariables
 if ($portable) {
@@ -385,7 +417,11 @@ function Get-DetroitStockDeliveryIssue {
 
     # An interval can start with good pairs and still end in a long stall.
     if ($Line -match ' longestGapUs=([1-9]\d{6,})\b') {
-        return ('fresh world frame gap {0} ms' -f [Math]::Round([double]$Matches[1] / 1000))
+        $reason='fresh world frame gap {0} ms' -f [Math]::Round([double]$Matches[1] / 1000)
+        if ($Line -match ' deliveryMaxEndUs=([1-9]\d{5,})\b') {
+            $reason+='; max post-upload XR handoff in this interval {0} ms' -f [Math]::Round([double]$Matches[1] / 1000)
+        }
+        return $reason
     }
     if ($Line -notmatch ' newAfrPairs=0\b') { return }
     if ($Line -match ' recovery=[1-9]\d*\b' -and $Line -match ' selectedR=[1-9]\d*\b' -and
@@ -432,7 +468,38 @@ function Get-DetroitStockVisibility {
 # for a short hitch, and do not call a menu request a rendered panel.
 function Get-DetroitStockObservations {
     param([string]$Line, [hashtable]$State)
+    if ($Line -match 'Native MV: (paired geometry armed|audit only; .+|indirect GPU guard ready|direct only)') {
+        "Multiview: $($Matches[1])"
+        return
+    }
+    if ($Line -match 'Native MV batch:') {
+        if (!$State.GuardSeen -and $Line -match ' gpuOk=([1-9]\d*)\b') {
+            $State.GuardSeen=$true
+            "Multiview: GPU confirmed $($Matches[1]) guarded batches. See Diagnostics for later totals."
+        }
+        if (!$State.CacheNotice -and $Line -match ' (cap|poolCap|cacheErrors)=([1-9]\d*)\b') {
+            $State.CacheNotice=$true
+            "Multiview: cache limit or allocation failure ($($Matches[1])=$($Matches[2])). Affected batches keep regular Native."
+        }
+        return
+    }
     if ($Line -notmatch 'Stock XR interval ms=') { return }
+    # These are pre-overlay samples. Motion can trigger them; never treat
+    # them as an OpenXR failure or interrupt the renderer.
+    if (!$State.ReboundSeen -and $Line -match ' reboundL=(\d+) reboundR=(\d+) reboundBoth=(\d+) maxRebound=(\d+)\b' -and
+        ([long]$Matches[1] + [long]$Matches[2] + [long]$Matches[3] -gt 0)) {
+        $State.ReboundSeen=$true
+        "Brightness: short reversal (left $($Matches[1]), right $($Matches[2]), both $($Matches[3]), max step $($Matches[4])). Check for flashes."
+    }
+    if (!$State.FlickerSeen -and $Line -match ' flickerL=(\d+) flickerR=(\d+) flickerBoth=(\d+)\b' -and
+        ([long]$Matches[1] + [long]$Matches[2] + [long]$Matches[3] -gt 0)) {
+        $State.FlickerSeen=$true
+        "Brightness: alternating tiles (left $($Matches[1]), right $($Matches[2]), both $($Matches[3])). Motion can also cause this."
+    }
+    if (!$State.SplitSeen -and $Line -match ' exposureSplit=([1-9]\d*)\b') {
+        $State.SplitSeen=$true
+        "Brightness: broad eye-to-eye difference on $($Matches[1]) samples. Check the scene and lighting."
+    }
     if ($Line -match ' menuOpens=(\d+) menuRequested=([01]) menuPairs=(\d+) menuQuadUploads=(\d+)\b') {
         $opened = [long]$Matches[1] -gt 0
         $requested = $Matches[2] -eq '1'
@@ -531,10 +598,20 @@ try {
         if ($parts.Count -lt 2) {continue}
         $lines=@($parts[0..($parts.Count-2)])
         foreach ($entry in $lines) {
-            if ($entry -match 'Native output: (.+using desktop resolution)') {
+            if ($entry -match 'Native budget: requested=(\d+) selected=(\d+) heapMiB=(\d+) availableMiB=(\d+)') {
+                $budget='Native startup: {0}p requested, {1}p selected, {2} MiB available.' -f $Matches[1],$Matches[2],$Matches[4]
+                if ($Matches[1] -ne $Matches[2]) {Write-Warning $budget} else {Write-Host $budget}
+            } elseif ($entry -match 'Texture filter: .* applied=([\d.]+) bias=([-\d.]+)') {
+                if (!$deliveryState.FilterSeen) {
+                    Write-Host ("Eligible texture sampler created: {0}x, mip bias {1}." -f $Matches[1],$Matches[2])
+                    $deliveryState.FilterSeen=$true
+                }
+            } elseif ($entry -match '(Texture filter: .*using stock.*|OpenXR Reproject: no extra history allocation.*)') {
                 Write-Warning $Matches[1]
-            } elseif ($entry -match 'Native delivered: pair=\d+ depthEye=([1-9]\d*x[1-9]\d*) colorEye=\1 tile=([1-9]\d*x[1-9]\d*) ') {
-                $observed="Native per eye: $($Matches[1]) rendered, $($Matches[2]) before XR resolve."
+            } elseif ($entry -match 'Native output: (.+using desktop resolution)') {
+                Write-Warning $Matches[1]
+            } elseif ($entry -match 'Native delivered: pair=\d+ depthEye=([1-9]\d*x[1-9]\d*) colorEye=\1 tile=([1-9]\d*x[1-9]\d*) xrLeft=(\d+x\d+) xrRight=(\d+x\d+)') {
+                $observed="Native per eye: $($Matches[1]) rendered, $($Matches[2]) before XR resolve. XR L/R: $($Matches[3]) / $($Matches[4])."
                 if ($observed -ne $deliveryState.NativeSize) {
                     Write-Host $observed
                     $deliveryState.NativeSize=$observed
@@ -549,8 +626,12 @@ try {
                     $message=$entry.Substring(11,8)+' '+$visibility
                     if ($deliveryState.DarkMs) {Write-Warning $message} else {Write-Host $message}
                 }
+            }
+            if ($entry -match 'Stock XR interval ms=|Native MV(?: batch)?:') {
                 foreach ($observation in (Get-DetroitStockObservations $entry $deliveryState)) {
-                    Write-Host ($entry.Substring(11,8)+' '+$observation)
+                    $message=$entry.Substring(11,8)+' '+$observation
+                    if ($observation -match '^Brightness:|^Multiview: cache') {Write-Warning $message}
+                    else {Write-Host $message}
                 }
             }
             if ($entry -match '(Next Full lens pair: subtitleLift=-?\d+ hudScalePct=\d+)') {

@@ -104,7 +104,7 @@ use the same DLL, profile files and game checks.
 | --- | --- |
 | `Start-SteamVR.cmd` | SteamVR via OpenXR for this run only; the same picker. No Windows default change. |
 | `Start-OpenXR.cmd` | Active PC OpenXR runtime; pick 1 Native, 2 Synced, 3 AFR, 4 Mono or Q to cancel. |
-| `Start-Native.cmd` | Experimental side-by-side render in one frame, half horizontal samples per eye. Not Vulkan multiview. |
+| `Start-Native.cmd` | Side-by-side render in one frame, half horizontal samples per eye. Uses regular Native, without experimental multiview. |
 | `Start-Synced.cmd` | Sequential eye renders of the same update. Recommended starting point for an unfamiliar HMD. |
 | `Start-AFR.cmd` | Left and right on consecutive updates; moving objects can differ between the eyes. |
 | `Start-Mono.cmd` | One centered, head-tracked world view. No artificial depth or stereo fallback. |
@@ -147,6 +147,15 @@ The panel appears in the headset, not on the desktop mirror. The current
   controls and separate HUD and subtitle insets.
 
 See [controls, profiles and performance](docs/DetroitVRStockProfiles.md).
+For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
+
+[Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.
+Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
+check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. WMR requires
+**Balanced / Desktop**, **Game setting** (100% in Detroit), **Auto** transfer
+and **Balanced** color resolve. Only compatible geometry batches use multiview.
+It does not increase per-eye resolution. Leave it unchecked for regular Native.
+
 Settings are local: back up your `Preferences-*.ini` separately if desired.
 Do not edit `detroitvr.toml` in the package to change renderers.
 
@@ -175,8 +184,13 @@ accepts two independent, process-local switches, for example:
   not engine motion-vector TAA, a reflection fix, or a replacement for
   separate engine simulation histories. These resolve presets alone
   do not change in-game graphics settings. Optional
-  `Adaptive` starts like Balanced and pauses temporal filtering during
-  sustained high XR upload times without resizing the scene.
+  `Adaptive` starts like Balanced, pauses temporal filtering and can
+  reduce reconstruction when XR uploads consistently take too long.
+  `Reproject` adds local image-motion estimation and Clarity to that
+  budget. This experimental filter does not generate intermediate frames.
+- **Graphics > Distance detail** or `-Textures AF16` requests up to 16x
+  anisotropy on eligible repeating materials. Try this without a negative
+  mip bias first. It cannot move mesh LOD transitions or change draw distance.
 - `-Resolve Clarity` adds mild, eye-local sharpening to Balanced. It cannot
   restore detail that the game never rendered. For tiny dialogue, use
   **Reading > Choices + prompts** in the headset instead of raising XR scale.
@@ -186,7 +200,9 @@ accepts two independent, process-local switches, for example:
   through the handoff to OpenXR without resizing the desktop window.
   With Detroit at 100% resolution scaling, try **Quality** (1152x1296
   per eye) or **Ultra** (1280x1440 per eye). **Balanced** retains
-  desktop-sized output. These are source tiles, not headset resolutions.
+  desktop-sized output. The optional **Detail**, **Ultra+** and **4K test**
+  tiers request up to 1440x1620, 1600x1800 and 1920x2160 per eye with a
+  startup memory check. These are source tiles, not headset resolutions.
   See [Native output](docs/DetroitVRStockProfiles.md#native-output) for
   requirements, cost, CLI flags and how to confirm delivery.
 - **Graphics > Scene scale** (default **Game setting**) controls how much

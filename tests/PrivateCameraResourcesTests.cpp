@@ -639,6 +639,12 @@ void compact_world_allocation_tests() {
         auto changed=data;changed.imageLayout=VK_IMAGE_LAYOUT_GENERAL;other=u;other.pImageInfo=&changed;
         r.updated({&other,1},{});check(!r.memoized_descriptor_noop(u),"changed slot revokes the memo");
         r.updated({&u,1},{});check(r.redundant_descriptor_write(guard,u,true),"refresh slot memo");
+        r.sampler(sampler,si);
+        check(r.memoized_descriptor_noop(u) && r.redundant_descriptor_write(guard,u,true),
+              "identical live sampler handle preserves the descriptor generation");
+        r.destroy_sampler(sampler);
+        check(r.memoized_descriptor_noop(u) && r.redundant_descriptor_write(guard,u,true),
+              "one shared sampler still owns the descriptor after the first destroy");
         r.destroy_sampler(sampler);check(!r.memoized_descriptor_noop(u),"sampler lifetime revokes the memo");
         r.sampler(sampler,si);r.updated({&u,1},{});
         check(r.redundant_descriptor_write(guard,u,true) && r.memoized_descriptor_noop(u),"renewed sampler verified");
@@ -1751,6 +1757,43 @@ struct ImageFixture {
     }
     void draw() {r.shader_command(cmd,PrivateCameraResources::ShaderCommand::Draw,true,true);}
 };
+void stock_reflection_target() {
+    ImageFixture f(0,false,true);
+    auto& r=f.r;
+    check(!r.stock_color_target(f.cmd).generation,"no reflection area outside a render pass");
+    r.begin_render_pass(f.cmd,f.begin);
+    check(!r.stock_color_target(f.cmd).generation,"do not redirect a multi-subpass scissor");
+    r.next_subpass(f.cmd);
+    r.end_render_pass(f.cmd);
+    VkAttachmentDescription color{};
+    color.format=f.info.format;color.samples=VK_SAMPLE_COUNT_1_BIT;
+    color.loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;color.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    color.initialLayout=color.finalLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount=1;sub.pColorAttachments=&ref;
+    VkRenderPassCreateInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    pass.attachmentCount=1;pass.pAttachments=&color;pass.subpassCount=1;pass.pSubpasses=&sub;
+    f.begin.renderPass=h<VkRenderPass>(960);
+    r.render_pass(f.begin.renderPass,pass);
+    VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fb.renderPass=f.begin.renderPass;fb.attachmentCount=1;fb.width=256;fb.height=128;fb.layers=1;
+    f.begin.renderArea={{8,4},{240,120}};
+    uint64_t previous{};
+    for(unsigned i=0;i<2;++i) {
+        fb.pAttachments=&f.views[i];
+        f.begin.framebuffer=h<VkFramebuffer>(961+i);
+        r.framebuffer(f.begin.framebuffer,fb);
+        r.begin_render_pass(f.cmd,f.begin);
+        const auto t=r.stock_color_target(f.cmd);
+        check(t.generation && t.generation!=previous && t.area.offset.x==8 && t.area.extent.width==240,
+            "target identity follows the live color attachment, not the pipeline template");
+        previous=t.generation;
+        r.end_render_pass(f.cmd);
+        check(!r.stock_color_target(f.cmd).generation,"retired pass cannot supply an area");
+    }
+}
 void stock_framebuffer_growth() {
     ImageFixture f(0,false,true);
     VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -3314,6 +3357,7 @@ int main(int argc,char** argv) {
     if(argc==3 && std::string_view(argv[1])=="--stock-taa-window") {stock_taa_window(argv[2]);return 0;}
     stock_native_target_tests();
     stock_framebuffer_growth();
+    stock_reflection_target();
     {
         ImageFixture f;
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};

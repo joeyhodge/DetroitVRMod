@@ -18,6 +18,34 @@ struct ClipRows {
 };
 static_assert(sizeof(ClipRows)==32);
 
+// Used under the existing recording gate. A whole pass typically uses
+// just a handful of projections. Cache exact *queries*, not approximate
+// matches: the tolerance in same() isn't transitive. Entries never move.
+template<unsigned Capacity>
+class ClipRowIndex {
+    struct Hit {ClipRows key; unsigned index;};
+    std::array<Hit,8> recent{};
+    std::array<ClipRows,Capacity> rows{};
+    unsigned count{},cursor{};
+public:
+    struct Slot {unsigned index; bool appended;};
+    std::optional<Slot> find_or_append(const ClipRows& in) noexcept {
+        for(unsigned i=0;i<std::min(cursor,8u);++i) {
+            const auto& h=recent[(cursor-1-i)&7u];
+            if(h.key.x==in.x && h.key.y==in.y) return Slot{h.index,false};
+        }
+        for(unsigned j=0;j<4;++j)
+            if(!std::isfinite(in.x[j]) || !std::isfinite(in.y[j])) return {};
+        unsigned i=0;
+        while(i<count && !rows[i].same(in)) ++i;
+        if(i==Capacity) return {};
+        const bool fresh=i==count;
+        if(fresh) rows[count++]=in;
+        recent[cursor++&7u]={in,i};
+        return Slot{i,fresh};
+    }
+};
+
 // A parallel rig leaves the stock reversed-Z, material bias and W unchanged.
 // Derive the second view in head space, without subtracting world positions
 // (which can be thousands of units from the origin).
@@ -104,6 +132,30 @@ inline std::optional<std::array<Tile,2>> split_viewport(const VkViewport& v,cons
         t.scissor.extent.width=uint32_t(x+((right-begin)*lw+int(w)-1)/int(w)-t.scissor.offset.x);
     }
     return out;
+}
+
+// The IBL shader reconstructs both rays from a single full-width quad.
+// A partial desktop scissor, unlike that quad, belongs in BOTH tiles.
+// Move only the scissors, and never expand outside the active render area.
+enum class ReflectionClip { Full, Paired, Unverified };
+inline ReflectionClip reflection_clip(const VkViewport& viewport, const VkRect2D& scissor,
+                                      VkRect2D area, std::array<Tile,2>& tiles) noexcept {
+    const auto end=[](int32_t x,uint32_t size) {return int64_t(x)+size;};
+    if(scissor.offset.x<=viewport.x &&
+       end(scissor.offset.x,scissor.extent.width)>=viewport.x+viewport.width)
+        return ReflectionClip::Full;
+    for(const auto& tile:tiles) {
+        const auto& c=tile.scissor;
+        if(!c.extent.width || !c.extent.height ||
+           c.offset.x<area.offset.x || c.offset.y<area.offset.y ||
+           end(c.offset.x,c.extent.width)>end(area.offset.x,area.extent.width) ||
+           end(c.offset.y,c.extent.height)>end(area.offset.y,area.extent.height))
+            return ReflectionClip::Unverified;
+    }
+    if(end(tiles[0].scissor.offset.x,tiles[0].scissor.extent.width)>tiles[1].scissor.offset.x)
+        return ReflectionClip::Unverified;
+    for(auto& tile:tiles) tile.viewport=viewport;
+    return ReflectionClip::Paired;
 }
 
 // Detroit may draw the world into a supersampled 16:9 attachment and

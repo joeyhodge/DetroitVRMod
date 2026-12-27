@@ -165,7 +165,45 @@ void rendering_controls() {
     require(!preferences::decode(invalid),"invalid shared marker flag rejected before narrowing");
     press(C::Down);
     require(press(C::Select).camera==StockCameraTuning{},"comfort reset");
-    require(press(C::NextPage).page==C::Page::Quick,"comfort page wraps to quick");
+    require(press(C::NextPage).page==C::Page::Detail,"detail page");
+    press(C::Down);
+    require(press(C::Right).detail.sharp==1,"live resolve override");
+    press(C::Down);press(C::Down);
+    require(press(C::Right).detail.contrast==1,"subtitle contrast");
+    press(C::Down);
+    require(press(C::Right).detail.inspect_zoom==1,"inspection size");
+    press(C::Down);
+    require(press(C::Right).camera.hud_depth==1,"reading plane");
+    require(press(C::NextPage).page==C::Page::Rig,"rig page");
+    press(C::Down);
+    require(press(C::Left).camera.yaw==-1,"yaw override");
+    require(press(C::NextPage).page==C::Page::Quick,"rig page wraps to quick");
+    press(C::NextPage);press(C::NextPage);
+    for(int i=0;i<5;++i) press(C::Down);
+    auto reset=press(C::Select);
+    require(reset.row==C::Row::CameraReset && reset.camera.hud_depth==1 && reset.camera.yaw==-1,
+            "camera scale reset preserves the HUD and rig");
+    press(C::Down);press(C::Down);
+    require(press(C::Left).page==C::Page::Reading,"navigate back to reading");
+    for(int i=0;i<7;++i) press(C::Down);
+    reset=press(C::Select);
+    require(reset.row==C::Row::ResetHud && reset.camera.hud_depth==0 && !reset.detail.inspect_zoom &&
+            !reset.detail.contrast && reset.camera.yaw==-1 && reset.detail.sharp==1,
+            "reading reset preserves the rig and image controls");
+    advanced.saved[0].detail={4,3,2,1};
+    auto& rig=advanced.saved[0].camera;
+    rig.yaw=-4;rig.lateral=-20;rig.dolly=-10;rig.hud_depth=5;rig.bump=3;
+    encoded=preferences::encode(advanced);
+    require(encoded.starts_with("DetroitVR-6 ") && preferences::decode(encoded)==advanced,"v6 detail and rig");
+    invalid=encoded;
+    invalid.replace(invalid.find(" 4 3 2 1\n"),8," 260 3 2 1");
+    require(!preferences::decode(invalid),"detail values validated before narrowing");
+    StockCameraRequest req;
+    req.set(rig);
+    require(req.camera()==rig,"publish all fields atomically");
+    rig.yaw=5;
+    req.set(rig);
+    require(req.camera().yaw==-4,"invalid request does not replace tuning");
     c.configure({},true);
     c.restore(profile);
     c.enable_render_page(false,true);

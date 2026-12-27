@@ -97,6 +97,18 @@ struct StockHudDraw {
     struct Clip { VkRect2D original{},adjusted{}; };
     std::optional<Clip> clip;
     StockMarkerLimits limits{};
+    // Invert the recognized pre-flip band into normalized final-image Y.
+    // A fullscreen draw alone says nothing about the location of the text.
+    uint32_t subtitle_band() const noexcept {
+        if(kind!=StockHudKind::Strip || !clip || original.y!=0 || !(original.height>0)) return 0;
+        const auto& rect=clip->adjusted;
+        const float h=original.height;
+        if(rect.offset.y<0 || !rect.extent.height || rect.extent.height>h*.25f ||
+           float(rect.offset.y)+rect.extent.height>h) return 0;
+        const auto top=uint32_t((h-rect.offset.y-rect.extent.height)*65535.f/h);
+        const auto end=uint32_t((h-rect.offset.y)*65535.f/h);
+        return top | (end<<16);
+    }
 };
 
 // Work in the actual eye viewport, not the desktop or a whole packed atlas.

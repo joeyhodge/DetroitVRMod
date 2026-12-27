@@ -1,8 +1,12 @@
 #include "common/StockAtlasFrame.hpp"
 #include "common/NativeOutput.hpp"
+#include "common/StockTextureQuality.hpp"
 #include "runtime/StockEyeContinuity.hpp"
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
+#include "layer/StockAtlasPortal.hpp"
+#include "layer/StockMultiview.hpp"
+#include "layer/StockMultiviewGuard.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -21,10 +25,190 @@ static std::vector<uint32_t> read_spv(const fs::path& file) {
 }
 int main(int argc,char** argv) {
     {
+        using Route=StockDisplayLaunch;
+        using Trial=mv::Trial;
+        const auto wmr=[](std::wstring_view key) {
+            return key==L"DETROITVR_WMR_NATIVE" || key==L"DETROITVR_WMR_MULTIVIEW" ||
+                   key==L"DETROITVR_GPU_COPY" || key==L"DETROITVR_STABLE_COLOR" ||
+                   key==L"DETROITVR_EXPAND_TILES" ? L'1' : L'\0';
+        };
+        CHECK(mv::trial(Route::NativeHeadset,wmr)==Trial::WmrDesktop);
+        for(auto route:{Route::NativeFrame,Route::Atlas,Route::Headset,Route::MonoWmr,Route::Off,Route::Invalid})
+            CHECK(mv::trial(route,wmr)==Trial::Off);
+        for(auto key:{L"DETROITVR_WMR_NATIVE",L"DETROITVR_WMR_MULTIVIEW",L"DETROITVR_MULTIVIEW",
+                      L"DETROITVR_NATIVE_OUTPUT",L"DETROITVR_SCENE_PERCENT",L"DETROITVR_OPENXR_MODE",
+                      L"SIMXR_DATA_DIR",L"XR_RUNTIME_JSON",L"DETROITVR_GPU_COPY",L"DETROITVR_EXPAND_TILES",
+                      L"DETROITVR_STABLE_COLOR",L"DETROITVR_ADAPTIVE_COLOR",L"DETROITVR_CLARITY",L"DETROITVR_REPROJECT"}) {
+            const auto changed=[&](std::wstring_view k){return k==key ? (wmr(k) ? L'\0' : L'?') : wmr(k);};
+            CHECK(mv::trial(Route::NativeHeadset,changed)==Trial::Off);
+        }
+        for(auto level:{L'1',L'2',L'?'}) {
+            const auto sim=[&](std::wstring_view k) {
+                return k==L"DETROITVR_MULTIVIEW" ? level : k==L"SIMXR_DATA_DIR" ? L'?' : L'\0';
+            };
+            CHECK(mv::trial(Route::NativeFrame,sim)==(level==L'1' ? Trial::Audit : level==L'2' ? Trial::Simulator : Trial::Off));
+            CHECK(mv::trial(Route::NativeHeadset,sim)==Trial::Off);
+        }
+        CHECK(mv::within_extent(true,1850,1041) && mv::within_extent(true,1920,1080));
+        CHECK(!mv::within_extent(true,1922,1080) && !mv::within_extent(true,1920,1081));
+        CHECK(!mv::within_extent(true,1919,1080) && !mv::within_extent(true,0,1080));
+        CHECK(mv::within_extent(false,2560,1440) && !mv::within_extent(false,2880,1620));
+    }
+    {
+        struct Driver {
+            VkPipeline base=reinterpret_cast<VkPipeline>(uintptr_t(1));
+            VkPipeline stereo=reinterpret_cast<VkPipeline>(uintptr_t(2));
+            unsigned mask{};
+            mutable unsigned calls{},released{};
+            VkResult CreateGraphicsPipelines(VkDevice,VkPipelineCache,uint32_t count,
+                const VkGraphicsPipelineCreateInfo*,const void*,VkPipeline* out) const {
+                ++calls;
+                if(count==1) {
+                    out[0]=base;
+                    return VK_SUCCESS;
+                }
+                if(mask&1) out[0]=base;
+                if(mask&2) out[1]=stereo;
+                if(mask==4) return VK_ERROR_DEVICE_LOST;
+                return mask==3?VK_SUCCESS:VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            void DestroyPipeline(VkDevice,VkPipeline p,const void*) const {released+=p==stereo?1:100;}
+        };
+        for(unsigned mask=0;mask<=4;++mask) {
+            Driver d;d.mask=mask;
+            auto paired=d.stereo;
+            auto fallback=mv::create_pair(d,{},{},{},paired);
+            CHECK(fallback==(mask==4?VK_NULL_HANDLE:d.base));
+            CHECK(paired==(mask==3?d.stereo:VK_NULL_HANDLE));
+            CHECK(d.calls==((mask==0 || mask==2)?2:1) && d.released==(mask==2?1:0));
+        }
+    }
+    {
+        VkPhysicalDeviceDedicatedAllocationImageAliasingFeaturesNV tail{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEDICATED_ALLOCATION_IMAGE_ALIASING_FEATURES_NV};
+        VkPhysicalDeviceConditionalRenderingFeaturesEXT cond{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT,&tail,VK_TRUE,VK_FALSE};
+        VkPhysicalDeviceDescriptorIndexingFeatures indexing{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,&cond};
+        indexing.runtimeDescriptorArray=VK_TRUE;
+        VkLayerDeviceCreateInfo loader{VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,&indexing};
+        VkLayerDeviceCreateInfo link{VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,&loader};
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT scale{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,&link,VK_TRUE};
+        mv::ConditionChain chain;
+        chain.condition.conditionalRendering=chain.condition.inheritedConditionalRendering=VK_TRUE;
+        CHECK(chain.link(&scale,true)==&chain.scale);
+        CHECK(chain.scale.pNext==&chain.loaders[1] && chain.loaders[1].pNext==&chain.loaders[0]);
+        CHECK(chain.loaders[0].pNext==&chain.indexing && chain.indexing.pNext==&chain.condition);
+        CHECK(chain.indexing.runtimeDescriptorArray && chain.condition.pNext==&tail);
+        CHECK(!cond.inheritedConditionalRendering && loader.pNext==&indexing && indexing.pNext==&cond);
+        VkBaseInStructure unknown{VK_STRUCTURE_TYPE_APPLICATION_INFO,reinterpret_cast<const VkBaseInStructure*>(&cond)};
+        CHECK(!mv::ConditionChain{}.link(&unknown,true));
+        cond.inheritedConditionalRendering=VK_TRUE;
+        CHECK(mv::ConditionChain{}.link(&unknown,true)==&unknown);
+        mv::IndirectInputs inputs;
+        auto a=reinterpret_cast<VkBuffer>(uintptr_t(1)), b=reinterpret_cast<VkBuffer>(uintptr_t(2));
+        CHECK(!inputs.append(a,64,UINT64_MAX-3,1,32));
+        CHECK(!inputs.append(a,64,0,0,32));
+        CHECK(!inputs.append(a,64,0,2,20));
+        CHECK(!inputs.append(a,63,12,2,32));
+        CHECK(inputs.append(a,64,12,2,32));
+        CHECK(!inputs.append(b,64,0,1,32));
+        CHECK(inputs.regions.size()==2 && inputs.regions[1].srcOffset==44 &&
+              inputs.regions[1].dstOffset==mv::IndirectInputs::base+20);
+    }
+    if(argc==4 && std::string_view(argv[1])=="--multiview") {
+        const auto convert=[](const fs::path& in,const fs::path& output) {
+            auto words=read_spv(in);
+            auto mv=vertex_variant(words,true);
+            if(!mv) return false;
+            if(!vertex_variant(words) || vertex_variant(mv->code,true)) throw std::runtime_error("unexpected variant");
+            std::ofstream file(output,std::ios::binary);
+            file.exceptions(std::ios::badbit|std::ios::failbit);
+            file.write(reinterpret_cast<const char*>(mv->code.data()),mv->code.size()*4);
+            return true;
+        };
+        if(fs::is_regular_file(argv[2])) {
+            CHECK(convert(argv[2],argv[3]));
+            return 0;
+        }
+        fs::create_directories(argv[3]);
+        unsigned count=0;
+        for(const auto& file:fs::directory_iterator(argv[2])) {
+            if(file.path().extension()==".spv" && convert(file.path(),fs::path(argv[3])/file.path().filename())) ++count;
+        }
+        std::cout<<"Multiview geometry variants: "<<count<<"\n";
+        CHECK(count);
+        return 0;
+    }
+    {
+        ClipRowIndex<12> index;
+        for(unsigned i=0;i<12;++i) {
+            const auto fresh=index.find_or_append({{float(i)}});
+            CHECK(fresh && fresh->index==i && fresh->appended);
+        }
+        for(unsigned i=0;i<1000;++i) {
+            const auto hit=index.find_or_append({{float(i%4)}});
+            CHECK(hit && !hit->appended && hit->index==i%4);
+        }
+        CHECK(!index.find_or_append({{12}}));
+        CHECK(!index.find_or_append({{NAN}}));
+        ClipRowIndex<3> eps;
+        CHECK(eps.find_or_append({})->index==0);
+        CHECK(eps.find_or_append({{1.5e-6f}})->index==1);
+        CHECK(eps.find_or_append({{.8e-6f}})->index==0);
+        CHECK(eps.find_or_append({{1.5e-6f}})->index==1);
+    }
+    {
+        const uint64_t mib=1024*1024;
+        VkPhysicalDeviceLimits l{};
+        l.maxImageDimension2D=l.maxFramebufferWidth=l.maxFramebufferHeight=4096;
+        l.maxViewportDimensions[0]=l.maxViewportDimensions[1]=4096;
+        l.maxStorageBufferRange=128*1024*1024;
+        CHECK(output::affordable(2160,10240*mib,6656*mib,l)==2160);
+        CHECK(output::affordable(2160,8192*mib,7000*mib,l)==1800);
+        CHECK(output::affordable(1800,8192*mib,4200*mib,l)==1620);
+        CHECK(output::affordable(1620,8192*mib,7000*mib,l)==1620);
+        CHECK(output::affordable(1800,8192*mib,0,l)==1440);
+        l.maxViewportDimensions[0]=3000;
+        CHECK(output::affordable(2160,16384*mib,9000*mib,l)==1620);
+        l.maxStorageBufferRange=32*1024*1024;
+        CHECK(output::affordable(2160,16384*mib,9000*mib,l)==1440);
+        CHECK(output::affordable(1296,0,0,l)==1296 && !output::affordable(1700,0,0,l));
+    }
+    {
+        VkSamplerCreateInfo src{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        src.minFilter=src.magFilter=VK_FILTER_LINEAR;
+        src.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        src.maxLod=VK_LOD_CLAMP_NONE;
+        StockTextureQuality filter{2,16.f,2.f};
+        const auto high=filter.apply(src);
+        CHECK(high && high->anisotropyEnable && high->maxAnisotropy==16 && !high->mipLodBias);
+        CHECK(!src.anisotropyEnable && !filter.apply(*high));
+        filter.preset=1;
+        CHECK(!filter.apply(*high) && filter.apply(src)->maxAnisotropy==8);
+        filter={4,4.f,.125f};
+        CHECK(filter.apply(src)->maxAnisotropy==4 && filter.apply(src)->mipLodBias==-.125f);
+        for(unsigned i=0;i<8;++i) {
+            auto copy=src;
+            switch(i) {
+            case 0:copy.compareEnable=1;break;
+            case 1:copy.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;break;
+            case 2:copy.maxLod=2;break;
+            case 3:copy.minLod=1;break;
+            case 4:copy.mipLodBias=.125f;break;
+            case 5:copy.minFilter=VK_FILTER_NEAREST;break;
+            case 6:copy.pNext=&src;break;
+            case 7:filter.max_anisotropy=1;break;
+            }
+            CHECK(!filter.apply(copy));
+        }
+    }
+    {
         constexpr auto high=output::size(1440);
         constexpr VkExtent2D physical{1904,1041};
         static_assert(output::same(high,{2560,1440}) && output::same(output::size(1296),{2304,1296}));
-        static_assert(output::size(2160).width==0);
+        static_assert(output::size(2160).width==3840 && output::size(2000).width==0);
         static_assert(output::eligible(physical,high) && output::eligible({1920,1017},high));
         static_assert(!output::eligible({0,0},high) && !output::eligible({1024,576},high) &&
                       !output::eligible({~0u,~0u},high) && !output::eligible({1080,1920},high) &&
@@ -158,6 +342,35 @@ int main(int argc,char** argv) {
     CHECK((*tiles)[0].scissor.extent.width==925 && (*tiles)[1].scissor.offset.x==925);
     sc={{300,12},{800,550}};tiles=split_viewport(vp,sc,{1904,1041});
     CHECK(tiles && (*tiles)[1].scissor.offset.x==1075 && (*tiles)[1].scissor.extent.width==400);
+    {
+        const VkRect2D full{{0,0},{1850,1041}};
+        CHECK(reflection_clip(vp,sc,{},*tiles)==ReflectionClip::Unverified);
+        CHECK(reflection_clip(vp,sc,{{0,0},{1100,1041}},*tiles)==ReflectionClip::Unverified);
+        CHECK((*tiles)[0].viewport.width==925);
+        CHECK(reflection_clip(vp,sc,full,*tiles)==ReflectionClip::Paired);
+        for(unsigned eye=0;eye<2;++eye) {
+            const auto& tile=(*tiles)[eye];
+            CHECK(tile.viewport.x==0 && tile.viewport.width==1850 && tile.viewport.height==-1041);
+            CHECK(tile.scissor.offset.x==150+925*eye && tile.scissor.offset.y==12 &&
+                  tile.scissor.extent.width==400 && tile.scissor.extent.height==550);
+        }
+        CHECK(reflection_clip(vp,full,{},*tiles)==ReflectionClip::Full);
+        CHECK(reflection_clip(vp,{{0,8},{1904,800}},full,*tiles)==ReflectionClip::Full);
+        const VkViewport high{0,0,2560,1440,0,1};
+        const VkRect2D edge{{2161,100},{399,900}};
+        auto corner=split_viewport(high,edge,{2560,1440});
+        CHECK(corner && reflection_clip(high,edge,{{0,0},{2560,1440}},*corner)==ReflectionClip::Paired);
+        CHECK((*corner)[0].scissor.offset.x==1080 && (*corner)[1].scissor.offset.x==2360 &&
+              (*corner)[1].scissor.extent.width==200 && (*corner)[0].viewport.width==2560);
+        Frame evidence;
+        evidence.observe_ibl(17,ReflectionClip::Full);
+        evidence.observe_ibl(17,ReflectionClip::Paired);
+        CHECK(evidence.reflections==2 && !evidence.distinctIblImage && evidence.pairedIblClip);
+        evidence.observe_ibl(0,ReflectionClip::Unverified);
+        CHECK(evidence.unknownIblImage && !evidence.distinctIblImage && evidence.unknownIblClip);
+        evidence.observe_ibl(31,ReflectionClip::Full);
+        CHECK(evidence.firstIblImage==17 && evidence.distinctIblImage);
+    }
     vp.width=vp.height=1024;CHECK(!split_viewport(vp,sc,{1904,1041}));
     {
         const VkExtent2D display{1920,1017};
@@ -186,6 +399,41 @@ int main(int argc,char** argv) {
         raster.depthEye.observe((*standard)[1].viewport);
         CHECK(raster.depthEye.read().width==1085 && raster.depthEye.read().height==1220 &&
               !raster.colorEye.read().width);
+    }
+    {
+        VkVertexInputBindingDescription xyz{0,12,VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription pos{0,0,VK_FORMAT_R32G32B32_SFLOAT,0};
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vi.vertexBindingDescriptionCount=vi.vertexAttributeDescriptionCount=1;
+        vi.pVertexBindingDescriptions=&xyz;vi.pVertexAttributeDescriptions=&pos;
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.depthTestEnable=ds.stencilTestEnable=VK_TRUE;
+        ds.depthCompareOp=VK_COMPARE_OP_GREATER_OR_EQUAL;
+        ds.front.compareOp=VK_COMPARE_OP_ALWAYS;ds.front.passOp=VK_STENCIL_OP_REPLACE;
+        ds.back=ds.front;
+        VkDynamicState dyn[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_DEPTH_BIAS,
+                              VK_DYNAMIC_STATE_BLEND_CONSTANTS,VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                              VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+        VkPipelineDynamicStateCreateInfo state{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        state.pDynamicStates=dyn;state.dynamicStateCount=uint32_t(std::size(dyn));
+        VkGraphicsPipelineCreateInfo p{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        p.pVertexInputState=&vi;p.pInputAssemblyState=&ia;p.pRasterizationState=&rs;
+        p.pDepthStencilState=&ds;p.pDynamicState=&state;
+        CHECK(portal_mask_pipeline(p));
+        ds.depthWriteEnable=VK_TRUE;CHECK(portal_mask_pipeline(p));
+        ds.back.depthFailOp=VK_STENCIL_OP_REPLACE;CHECK(!portal_mask_pipeline(p));
+        ds.back=ds.front;ds.front.passOp=VK_STENCIL_OP_KEEP;CHECK(!portal_mask_pipeline(p));
+        ds.front=ds.back;ds.stencilTestEnable=VK_FALSE;CHECK(!portal_mask_pipeline(p));
+        ds.stencilTestEnable=VK_TRUE;ds.depthCompareOp=VK_COMPARE_OP_LESS;CHECK(!portal_mask_pipeline(p));
+        ds.depthCompareOp=VK_COMPARE_OP_GREATER_OR_EQUAL;rs.cullMode=VK_CULL_MODE_BACK_BIT;
+        CHECK(!portal_mask_pipeline(p));
+        rs.cullMode=VK_CULL_MODE_NONE;xyz.stride=16;CHECK(!portal_mask_pipeline(p));
+        xyz.stride=12;CHECK(portal_mask_pipeline(p));
+        dyn[3]=VK_DYNAMIC_STATE_STENCIL_OP;CHECK(!portal_mask_pipeline(p));
+        CHECK(!portal_mask_pipeline({}));
     }
     CHECK(!vertex_variant({}));
     CHECK(!marker_coverage_variant({}));
@@ -333,7 +581,7 @@ int main(int argc,char** argv) {
     }
     if(argc>=3) {
         fs::create_directories(argv[2]);
-        uint32_t total{},success{},direct{},markers{},coverage{};
+        uint32_t total{},success{},direct{},markers{},coverage{},portalVertex{},portalFragment{};
         for(const auto& file:fs::directory_iterator(argv[1])) {
             if(file.path().extension()!=".spv")continue;
             if(argc==4 && !fs::exists(fs::path(argv[3])/file.path().filename()) &&
@@ -350,6 +598,20 @@ int main(int argc,char** argv) {
                 CHECK(!marker_coverage_variant(other));
             } else v=fragment || light_program(src,false)==LightProgram::Reflection ?
                 reflection_variant(src,fragment) : vertex_variant(src);
+            const bool maskFS=light_program(src,true)==LightProgram::PortalMask;
+            if(maskFS || light_program(src,false)==LightProgram::PortalMask) {
+                if(maskFS) {
+                    ++portalFragment;
+                    CHECK(!v);
+                } else {
+                    ++portalVertex;
+                    CHECK(v && v->light==LightProgram::PortalMask && v->matrices && !v->positions);
+                }
+                // Only change generator metadata. A valid but unrecognized
+                // module without S_PASS must not bypass the geometry gate.
+                auto other=src;other[2]^=1;
+                CHECK(light_program(other,maskFS)==LightProgram::None && !vertex_variant(other));
+            }
             if(!v) continue;
             CHECK(!vertex_variant(v->code));
             CHECK(!reflection_variant(v->code,fragment));
@@ -359,7 +621,8 @@ int main(int argc,char** argv) {
             std::ofstream dst(fs::path(argv[2])/file.path().filename(),std::ios::binary);
             CHECK(dst.write(reinterpret_cast<const char*>(v->code.data()),v->code.size()*4));
         }
-        std::cout<<"Modules="<<total<<" variants="<<success<<" direct="<<direct<<" markers="<<markers<<" coverage="<<coverage<<"\n";
+        std::cout<<"Modules="<<total<<" variants="<<success<<" direct="<<direct<<" markers="<<markers
+                 <<" coverage="<<coverage<<" portalVS="<<portalVertex<<" portalFS="<<portalFragment<<"\n";
         CHECK(success);
     }
     std::cout<<"Atlas clip and tile checks passed.\n";

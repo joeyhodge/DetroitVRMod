@@ -190,11 +190,23 @@ int main(int argc, char** argv) {
     panel.update(input,StockFraming::Full);
     const auto comfort=wait_image(panel,profiles);
     require(panel.paint(comfort,stereo,2,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),"comfort options");
+    input.page=LiveControls::Page::Detail;
+    input.row=LiveControls::Row::Sharp;
+    input.detail={4,3,3,3};
+    panel.update(input,StockFraming::Full);
+    const auto quality=wait_image(panel,comfort);
+    require(panel.paint(quality,stereo,2,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),"detail options");
+    input.page=LiveControls::Page::Rig;
+    input.row=LiveControls::Row::Dolly;
+    input.camera.dolly=-10;
+    panel.update(input,StockFraming::Full);
+    const auto rig=wait_image(panel,quality);
+    require(panel.paint(rig,stereo,2,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),"rig options");
     input.page=LiveControls::Page::Rendering;
     input.row=LiveControls::Row::RouteInfo;
     input.depth_option=true;
     input.requested={true,true,true};
-    auto prior=comfort;
+    auto prior=rig;
     for(uint8_t route=0;route<3;++route) {
         stock_display_launch.store(route==2 ? StockDisplayLaunch::NativeHeadset :
             route==1 ? StockDisplayLaunch::Headset : StockDisplayLaunch::Off);

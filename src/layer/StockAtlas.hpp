@@ -1,5 +1,6 @@
 #pragma once
 #include "common/StockAtlasFrame.hpp"
+#include "layer/StockMultiview.hpp"
 #include <span>
 
 namespace detroitvr {
@@ -17,6 +18,7 @@ void viewport(VkCommandBuffer,const VkViewport*) noexcept;
 void scissor(VkCommandBuffer,const VkRect2D*) noexcept;
 void executed(VkCommandBuffer,std::span<const VkCommandBuffer>) noexcept;
 void submitted(VkQueue,std::span<const VkSubmitInfo>) noexcept;
+void replaced(VkCommandBuffer,mv::Count) noexcept;
 struct Raster {
     VkCommandBuffer command{};
     VkPipeline original{},alternate{};
@@ -27,12 +29,22 @@ struct Raster {
     std::optional<VkDeviceSize> left;
     uint64_t schedule{};
     bool fullscreen{};
+    mv::Program multiview{};
+    VkBuffer stream{};
     void select(unsigned eye) const noexcept;
     void restore() const noexcept;
 };
 std::optional<Raster> resolve(VkCommandBuffer,const StockHudDraw* marker=nullptr) noexcept;
-template<class Draw> uint64_t render(VkCommandBuffer command,Draw&& draw,const StockHudDraw* marker=nullptr) {
+template<class Draw> uint64_t render(VkCommandBuffer command,Draw&& draw,const StockHudDraw* marker=nullptr,
+                                     const mv::Indexed* indexed=nullptr) {
     if(enabled()) if(auto state=resolve(command,marker)) {
+        if(mv::enabled()) {
+            if(indexed && state->multiview.handle && !state->left && !state->fullscreen) {
+                VkViewport v[]{state->tiles[0].viewport,state->tiles[1].viewport};
+                VkRect2D c[]{state->tiles[0].scissor,state->tiles[1].scissor};
+                mv::draw(command,state->multiview,state->stream,state->offset,v,c,state->schedule,*indexed);
+            } else mv::reject(command,indexed?"special pipeline":"not direct indexed");
+        }
         if(!state->fullscreen) {
             state->select(0);
             draw();
@@ -42,6 +54,7 @@ template<class Draw> uint64_t render(VkCommandBuffer command,Draw&& draw,const S
         state->restore();
         return state->schedule;
     }
+    if(mv::enabled()) mv::reject(command,"not atlas");
     draw();
     return 0;
 }

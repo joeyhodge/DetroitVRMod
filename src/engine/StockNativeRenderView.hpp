@@ -73,7 +73,7 @@ struct StockNativeRenderView {
 
     static glm::mat4 steady_rig(glm::mat4 view,StockCameraTuning tuning,float scale,
         const std::optional<stereo::Matrix4>& previous) noexcept {
-        if(previous && tuning.damping) {
+        if(previous && tuning.smooth_rig()) {
             const auto old=glm::inverse(glm::make_mat4(previous->data()));
             auto now=glm::inverse(view);
             const auto q=glm::normalize(glm::quat_cast(now)),p=glm::normalize(glm::quat_cast(old));
@@ -81,8 +81,12 @@ struct StockNativeRenderView {
             const float displacement=glm::length(glm::vec3(now[3]-old[3]))/scale;
             const float weight=.15f*float(tuning.damping)*(1.f-glm::smoothstep(.02f,.06f,displacement))*
                 glm::smoothstep(.9996573f,.999962f,std::abs(glm::dot(q,p)));
-            if(weight>0) {
-                const auto pos=glm::mix(now[3],old[3],weight);
+            // Suppress short authored push-ins independently of head motion.
+            // Never extrapolate across a cut or a large camera turn.
+            const float bump=.16f*tuning.bump*(1.f-glm::smoothstep(.04f,.12f,displacement))*
+                glm::smoothstep(.9996573f,.999962f,std::abs(glm::dot(q,p)));
+            if(weight>0 || bump>0) {
+                const auto pos=glm::mix(now[3],old[3],std::max(weight,bump));
                 now=glm::mat4_cast(glm::slerp(q,p,weight));
                 now[3]=pos;
                 view=glm::inverse(now);
@@ -114,7 +118,7 @@ struct StockNativeRenderView {
         if(origin && (eye!=1 || step(*origin,view,units_per_meter,reference)!=
                 (reference ? Step::Travel : Step::Continuous))) return {};
         const auto& base=origin ? *origin : view;
-        if(prior && (!pose.calibration.damping || !continuous(*prior,base,units_per_meter))) return {};
+        if(prior && (!pose.calibration.smooth_rig() || !continuous(*prior,base,units_per_meter))) return {};
         const auto v=steady_rig(glm::make_mat4(base.data()),pose.calibration,units_per_meter,prior);
         if(std::abs(glm::determinant(v)-1.f)>0.0002f) return {};
         auto local=glm::mat4_cast(glm::quat{p.orientation.w,p.orientation.x,p.orientation.y,p.orientation.z});

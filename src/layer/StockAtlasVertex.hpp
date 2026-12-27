@@ -3,13 +3,14 @@
 #include <spirv_reflect.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <vector>
 
 namespace detroitvr::atlas {
 
-enum class LightProgram { None, Billboard, Flare, Reflection, Marker };
+enum class LightProgram { None, Billboard, Flare, Reflection, Marker, PortalMask };
 
 inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
     uint64_t hash=14695981039346656037ull;
@@ -20,11 +21,18 @@ inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
 // Only admit the paired programs from the capture, not a draw size or blend mode.
 inline LightProgram light_program(std::span<const uint32_t> code,bool fragment) noexcept {
     const auto n=code.size_bytes();
-    if(fragment ? (n!=2520 && n!=1500 && n!=15416) : (n!=3272 && n!=3676 && n!=1412)) return {};
+    if(fragment ? (n!=2520 && n!=1500 && n!=15416 && n!=2964) :
+                  (n!=3272 && n!=3676 && n!=1412 && n!=3512)) return {};
     const auto hash=program_hash(code);
     if(hash==(fragment ? 0x86903e8235622c9cull : 0xe137c904d059ded0ull)) return LightProgram::Billboard;
     if(hash==(fragment ? 0x91347004693fd282ull : 0x1b5237e6ea1b99e2ull)) return LightProgram::Flare;
     if(hash==(fragment ? 0x6c1d2468de52981cull : 0xb8b9c9e6f065dc82ull)) return LightProgram::Reflection;
+    // The static and dynamic table variants have identical instructions
+    // after stripping debug names and compacting IDs. Also require the
+    // portal stencil state: the stock error material shares these modules.
+    if(fragment ? (hash==0x365db3d7032f0ed2ull || hash==0xf0afe64eb5fe82a3ull) :
+                  (hash==0x47269a67a1228230ull || hash==0xfcb28cc1d8992831ull))
+        return LightProgram::PortalMask;
     return {};
 }
 
@@ -75,13 +83,14 @@ inline bool separate_continue(std::vector<uint32_t>& code) {
     return true;
 }
 
-inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
+inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool multiview=false) {
     using U=uint32_t;
     if(src.size()<16 || src[0]!=SpvMagicNumber || src[1]>0x00010600 ||
        src.size()>262144 || !src[3] || src[3]>262144 || src[4]) return {};
     U entry{},firstType{},function{},main{},block{},positionMember{},positionVar{},positionPtr{};
     U scalar{},vec{},vecPtr{},one{},store{};
     U cpos{},markerOutput{},markerLoad{};
+    U integer{},predicate{},viewIn{},viewOut{},capEnd=5;
     struct Id {
         U kind{},parent{},literal{},location=~0u,binding=~0u,set=~0u;
     };
@@ -95,6 +104,10 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
         const auto* p=src.data()+at;
         U n=*p>>16,op=*p&65535;
         if(!n || n>src.size()-at) return {};
+        if(multiview && op==SpvOpCapability) {
+            if(n!=2 || p[1]==SpvCapabilityMultiView || p[1]==SpvCapabilityShaderViewportIndexLayerEXT) return {};
+            capEnd=at+n;
+        }
         if(op==SpvOpEntryPoint) {
             if(entry || n<4 || p[1]!=SpvExecutionModelVertex || !valid(p[2])) return {};
             entry=at;main=p[2];ids.resize(src[3]);
@@ -110,6 +123,8 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
             break;
         case SpvOpDecorate:
             if(n==4 && valid(p[1])) {
+                if(multiview && p[2]==SpvDecorationBuiltIn && (p[3]==SpvBuiltInLayer ||
+                   p[3]==SpvBuiltInViewportIndex || p[3]==SpvBuiltInViewIndex)) return {};
                 auto& v=ids[p[1]];
                 if(p[2]==SpvDecorationDescriptorSet) v.set=p[3];
                 if(p[2]==SpvDecorationBinding) v.binding=p[3];
@@ -117,10 +132,18 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
             }
             break;
         case SpvOpMemberDecorate:
+            if(multiview && n==5 && p[3]==SpvDecorationBuiltIn && (p[4]==SpvBuiltInLayer ||
+               p[4]==SpvBuiltInViewportIndex || p[4]==SpvBuiltInViewIndex)) return {};
             if(n==5 && p[3]==SpvDecorationBuiltIn && p[4]==SpvBuiltInPosition) {
                 if(block || !valid(p[1])) return {};
                 block=p[1];positionMember=p[2];
             }
+            break;
+        case SpvOpTypeBool:
+            if(n==2) predicate=p[1];
+            break;
+        case SpvOpTypeInt:
+            if(n==4 && p[2]==32 && p[3]) integer=p[1];
             break;
         case SpvOpTypeFloat:
             if(n==3 && p[2]==32) scalar=p[1];
@@ -133,6 +156,10 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
                (positionMember>=n-2 || !vec || p[positionMember+2]!=vec)) return {};
             break;
         case SpvOpTypePointer:
+            if(multiview && integer && n==4 && p[3]==integer) {
+                if(p[2]==SpvStorageClassInput) viewIn=p[1];
+                if(p[2]==SpvStorageClassOutput) viewOut=p[1];
+            }
             if(n==4 && valid(p[1])) {
                 auto& v=ids[p[1]];v.kind=p[2];v.parent=p[3];
                 if(v.kind==SpvStorageClassInput && v.parent==vec) vecPtr=p[1];
@@ -198,8 +225,12 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
     const bool marker=markerOutput && markerLoad && store && src[store+1]==markerOutput;
     if(marker) out.light=LightProgram::Marker;
     const bool particle=out.light==LightProgram::Billboard, flare=out.light==LightProgram::Flare;
+    if(multiview && (out.light!=LightProgram::None || capEnd<=5 || capEnd>=entry)) return {};
+    // The portal's object MVP already includes the camera; there is no S_PASS.
+    const bool geometry=mainTable && (out.light==LightProgram::PortalMask ?
+        (out.matrices && !pass && !out.positions) : (pass && (out.matrices || out.positions)));
     if(!store || !entry || !function || !firstType || !(entry<firstType && firstType<function &&
-       function<store) || (!marker && !particle && !flare && (!mainTable || !pass || !(out.matrices || out.positions))) ||
+       function<store) || (!marker && !particle && !flare && !geometry) ||
        !valid(vec) || !valid(scalar)) return {};
     auto& dst=out.code;
     dst.reserve(src.size()+120);
@@ -212,13 +243,43 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
     U rightX=next++,rightY=next++,result=next++;
     U cursor{};
     const auto copy=[&](U end){dst.insert(dst.end(),src.begin()+cursor,src.begin()+end);cursor=end;};
+    U view{},viewport{},leftIndex{};
+    if(multiview) {
+        copy(capEnd);
+        emit(SpvOpCapability,{SpvCapabilityMultiView});
+        emit(SpvOpCapability,{SpvCapabilityShaderViewportIndexLayerEXT});
+        auto extension=[&](const char* name) {
+            const size_t bytes=std::strlen(name)+1,words=(bytes+3)/4;
+            dst.push_back((U(words+1)<<16)|SpvOpExtension);
+            dst.resize(dst.size()+words);
+            std::memcpy(dst.data()+dst.size()-words,name,bytes);
+        };
+        if(src[1]<0x10300) extension("SPV_KHR_multiview");
+        extension("SPV_EXT_shader_viewport_index_layer");
+        view=next++;viewport=next++;leftIndex=next++;
+    }
+    const U entryAt=U(dst.size())+entry-cursor;
     copy(entry+(src[entry]>>16));
-    dst[entry]+=2u<<16;
+    dst[entryAt]+=(multiview ? 4u : 2u)<<16;
     dst.push_back(xrow);dst.push_back(yrow);
+    if(multiview) {dst.push_back(view);dst.push_back(viewport);}
     copy(firstType);
+    if(multiview) {
+        emit(SpvOpDecorate,{view,SpvDecorationBuiltIn,SpvBuiltInViewIndex});
+        emit(SpvOpDecorate,{viewport,SpvDecorationBuiltIn,SpvBuiltInViewportIndex});
+    }
     emit(SpvOpDecorate,{xrow,SpvDecorationLocation,14});
     emit(SpvOpDecorate,{yrow,SpvDecorationLocation,15});
     copy(function);
+    if(multiview) {
+        if(!integer) {integer=next++;emit(SpvOpTypeInt,{integer,32,1});}
+        if(!predicate) {predicate=next++;emit(SpvOpTypeBool,{predicate});}
+        if(!viewIn) {viewIn=next++;emit(SpvOpTypePointer,{viewIn,SpvStorageClassInput,integer});}
+        if(!viewOut) {viewOut=next++;emit(SpvOpTypePointer,{viewOut,SpvStorageClassOutput,integer});}
+        emit(SpvOpConstant,{integer,leftIndex,0});
+        emit(SpvOpVariable,{viewIn,view,SpvStorageClassInput});
+        emit(SpvOpVariable,{viewOut,viewport,SpvStorageClassOutput});
+    }
     if(!vecPtr) {vecPtr=next++;emit(SpvOpTypePointer,{vecPtr,SpvStorageClassInput,vec});}
     if(!one) {one=next++;emit(SpvOpConstant,{scalar,one,0x3f800000});}
     U half{},zero{};
@@ -263,7 +324,19 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
         emit(SpvOpCompositeConstruct,{vec,result,px,py,z,w});
     } else {
         emit(SpvOpDot,{scalar,rightY,b,coord});
-        emit(SpvOpCompositeConstruct,{vec,result,rightX,rightY,z,w});
+        U px=rightX,py=rightY;
+        if(multiview) {
+            // Keep the game's left clip position bit-for-bit. Select viewport
+            // as well as layer so packed FragCoord and depth reads still agree.
+            const U eye=next++,left=next++;
+            emit(SpvOpLoad,{integer,eye,view});
+            emit(SpvOpStore,{viewport,eye});
+            emit(SpvOpIEqual,{predicate,left,eye,leftIndex});
+            px=next++;py=next++;
+            emit(SpvOpSelect,{scalar,px,left,x,rightX});
+            emit(SpvOpSelect,{scalar,py,left,y,rightY});
+        }
+        emit(SpvOpCompositeConstruct,{vec,result,px,py,z,w});
     }
     emit(SpvOpStore,{positionPtr,result});
     if(marker) {

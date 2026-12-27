@@ -86,6 +86,7 @@ add_library(DetroitVRLayer SHARED
     src/layer/FlatSkinningReadback.cpp
     src/layer/StockGeometryLab.cpp
     src/layer/StockAtlas.cpp
+    src/layer/StockMultiview.cpp
     src/runtime/OpenVRRuntime.cpp
     src/runtime/OpenVRVulkanBridge.cpp
     src/runtime/OpenXRRuntime.cpp

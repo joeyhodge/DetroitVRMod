@@ -21,7 +21,8 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
-    const bool v5=version=="DetroitVR-5";
+    const bool v6=version=="DetroitVR-6";
+    const bool v5=v6 || version=="DetroitVR-5";
     const bool v4=v5 || version=="DetroitVR-4";
     if((version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3" && !v4) ||
         tap<0 || tap>=int(StickAction::Count) || hold<0 || hold>=int(StickAction::Count) ||
@@ -69,6 +70,14 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             s.hud.marker_zoom=int8_t(zoom);
             s.hud.shared_markers=int8_t(shared);
         }
+        if(v6) {
+            for(auto* value:{&s.camera.yaw,&s.camera.lateral,&s.camera.dolly,&s.camera.hud_depth,&s.camera.bump,
+                             &s.detail.sharp,&s.detail.stability,&s.detail.contrast,&s.detail.inspect_zoom}) {
+                int field;
+                if(!(in>>field) || field<-127 || field>127) return false;
+                *value=int8_t(field);
+            }
+        }
         return s.valid();
     };
     if(!read(p.current)) return {};
@@ -90,11 +99,16 @@ inline std::string encode(const StockPreferences& p) {
     const auto markers=[](const StockPreset& s) {
         return s.hud.marker_zoom || s.hud.shared_markers || s.hud.marker_relief<0;
     };
-    const bool v5=markers(p.current) || std::any_of(p.saved.begin(),p.saved.end(),markers);
+    const auto extra=[](const StockPreset& s) {
+        return s.camera.yaw || s.camera.lateral || s.camera.dolly || s.camera.hud_depth ||
+               s.camera.bump || s.detail!=StockDetail{};
+    };
+    const bool v6=extra(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extra);
+    const bool v5=v6 || markers(p.current) || std::any_of(p.saved.begin(),p.saved.end(),markers);
     const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v5 ? "DetroitVR-5 " : v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
+       <<(v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " : v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
        <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
     if(mask || scaled) out<<"render "<<mask<<'\n';
@@ -109,6 +123,9 @@ inline std::string encode(const StockPreferences& p) {
         if(v4) out<<' '<<int(s.camera.horizon)<<' '<<int(s.camera.damping)<<' '<<int(s.camera.vignette)
                   <<' '<<int(s.hud.inset)<<' '<<int(s.hud.subtitle_fit);
         if(v5) out<<' '<<int(s.hud.marker_zoom)<<' '<<int(s.hud.shared_markers);
+        if(v6) out<<' '<<int(s.camera.yaw)<<' '<<int(s.camera.lateral)<<' '<<int(s.camera.dolly)
+                  <<' '<<int(s.camera.hud_depth)<<' '<<int(s.camera.bump)<<' '<<int(s.detail.sharp)
+                  <<' '<<int(s.detail.stability)<<' '<<int(s.detail.contrast)<<' '<<int(s.detail.inspect_zoom);
         out<<'\n';
     };
     write(p.current);

@@ -9,10 +9,19 @@ target_include_directories(DetroitVRStockAtlasTests PRIVATE src
     ${glm_headers_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include)
 target_link_libraries(DetroitVRStockAtlasTests PRIVATE DetroitVRSpirvReflect)
 add_test(NAME DetroitVRStockAtlas COMMAND DetroitVRStockAtlasTests)
+add_executable(DetroitVRMultiviewCacheTests tests/StockMultiviewCacheTests.cpp)
+target_include_directories(DetroitVRMultiviewCacheTests PRIVATE src ${vulkan_headers_SOURCE_DIR}/include)
+add_test(NAME DetroitVRMultiviewCache COMMAND DetroitVRMultiviewCacheTests)
+set(mv_fixture "${CMAKE_BINARY_DIR}/fixtures/StockMultiview")
+add_test(NAME DetroitVRMultiviewShader COMMAND DetroitVRStockAtlasTests --multiview
+    "${mv_fixture}.vert.spv" "${mv_fixture}.two.spv")
+set_tests_properties(DetroitVRMultiviewShader PROPERTIES FIXTURES_SETUP mv_program)
+add_test(NAME DetroitVRMultiviewValidate COMMAND "${spirv-val_EXE}" --target-env vulkan1.1 "${mv_fixture}.two.spv")
+set_tests_properties(DetroitVRMultiviewValidate PROPERTIES FIXTURES_REQUIRED mv_program)
 
 find_library(DVR_TEST_VULKAN NAMES vulkan-1 HINTS "${DETROITVR_SDK_BIN}/../Lib" "$ENV{VULKAN_SDK}/Lib")
 if(DVR_TEST_VULKAN)
-    add_executable(DetroitVRStockGpuTransferTests tests/StockGpuTransferTests.cpp tests/StockMarkerGpu.cpp
+    add_executable(DetroitVRStockGpuTransferTests tests/StockGpuTransferTests.cpp tests/StockMarkerGpu.cpp tests/StockMultiviewGpu.cpp
         src/runtime/StockEyeResolve.cpp)
     target_include_directories(DetroitVRStockGpuTransferTests PRIVATE src ${vulkan_headers_SOURCE_DIR}/include ${glm_headers_SOURCE_DIR})
     target_compile_definitions(DetroitVRStockGpuTransferTests PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -20,7 +29,10 @@ if(DVR_TEST_VULKAN)
     add_test(NAME DetroitVRStockGpuTransfer COMMAND DetroitVRStockGpuTransferTests)
     add_test(NAME DetroitVRStockMarkerGpu COMMAND DetroitVRStockGpuTransferTests
         "${CMAKE_BINARY_DIR}/fixtures/StockMarker.vert.spv" "${CMAKE_BINARY_DIR}/fixtures/StockMarker.frag.spv")
-    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu PROPERTIES
+    add_test(NAME DetroitVRMultiviewGpu COMMAND DetroitVRStockGpuTransferTests --multiview
+        "${mv_fixture}.two.spv" "${mv_fixture}.frag.spv")
+    set_tests_properties(DetroitVRMultiviewGpu PROPERTIES FIXTURES_REQUIRED mv_program)
+    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu DetroitVRMultiviewGpu PROPERTIES
         LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
 endif()
 add_executable(DetroitVRStockLogTests tests/StockLogTests.cpp src/common/Log.cpp)

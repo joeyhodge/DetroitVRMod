@@ -14,15 +14,21 @@ struct StockEyeContinuity {
     using Grid=std::array<std::byte,side*side*4>;
     using Tiles=std::array<int,64>;
     using Views=std::array<Tiles,2>;
+    struct Lighting {
+        bool multiple{}, distinct{}, unknown{}, clipped{}, unverified{};
+    };
     struct Stats {
         unsigned triples{},left{},right{},both{},crop_changes{},max_delta{};
         unsigned oscillating_left{},oscillating_right{},oscillating_both{},exposure_split{};
+        unsigned multiple_ibl{}, distinct_ibl{}, unknown_ibl{}, clipped_ibl{}, unverified_ibl{};
+        unsigned split_multiple_ibl{}, split_clipped_ibl{};
     };
     struct Frame {
         uint64_t cut{},tick{};
         uint32_t width{},height{},crop_w{},crop_h{};
         int32_t x{},y{};
         uint32_t tick_stride{2};
+        Lighting lighting{};
     };
     Frame last{};
     Views prior{},middle{};
@@ -70,7 +76,18 @@ struct StockEyeContinuity {
             brighter_left+=diff>=8;
             brighter_right+=diff<=-8;
         }
-        if(brighter_left>=27 || brighter_right>=27) ++stats.exposure_split;
+        const bool split=brighter_left>=27 || brighter_right>=27;
+        stats.exposure_split+=split;
+        // Join the pre-overlay samples to this accepted camera's ticket,
+        // not to an occasional atlas log line from a nearby frame.
+        const auto& light=now.lighting;
+        stats.multiple_ibl+=light.multiple;
+        stats.distinct_ibl+=light.distinct;
+        stats.unknown_ibl+=light.unknown;
+        stats.clipped_ibl+=light.clipped;
+        stats.unverified_ibl+=light.unverified;
+        stats.split_multiple_ibl+=split && light.multiple;
+        stats.split_clipped_ibl+=split && light.clipped;
         std::array<uint64_t,2> now_up{},now_down{};
         if(adjacent && crop && primed) {
             ++stats.triples;
