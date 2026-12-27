@@ -694,6 +694,31 @@ int main(int argc,char** argv) {
         CHECK((*divided)[0].viewport.width==925 && (*divided)[1].viewport.width==925);
         frame.lenses=before;
     }
+    {
+        // Scaleform subpanel in a graded, odd-width render surface. The
+        // original scissor is not a screen rectangle in either eye anymore.
+        VkViewport v{0,0,1851,1041,0,1};
+        VkRect2D area{{0,0},{1851,1041}}, mask{{744,451},{375,116}};
+        auto& a=frame.lenses[0];
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,mask));
+        CHECK(!stock_hud_draw(a,StockHudKind::Strip,area,v,mask,true));
+        CHECK(!stock_hud_draw(a,StockHudKind::None,area,v,mask,true));
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,{{1800,0},{52,200}},true));
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,{{0,0},{0,120}},true));
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,{{0,-1},{320,99}},true));
+        auto panel=stock_hud_draw(a,StockHudKind::Screen,area,v,mask,true);
+        CHECK(panel && panel->clip && panel->clip->original.offset.x==744);
+        auto packed=pack_hud(frame,*panel);
+        CHECK(packed);
+        for(int i=0;i<2;++i) {
+            const auto& [vp,sc]=packed->tiles[i];
+            CHECK(sc.offset.x>=i*926 && sc.offset.x+sc.extent.width<=i*926+925);
+            CHECK(sc.offset.x==int(std::floor(vp.x+744.f/1851*vp.width)));
+            CHECK(sc.offset.y==int(std::floor(vp.y+451.f/1041*vp.height)));
+            CHECK(sc.offset.x+sc.extent.width==int(std::ceil(vp.x+1119.f/1851*vp.width)));
+            CHECK(sc.offset.y+sc.extent.height==int(std::ceil(vp.y+567.f/1041*vp.height)));
+        }
+    }
     for(auto kind:{StockHudKind::Screen,StockHudKind::Strip}) {
         VkViewport viewport{0,0,1850,1041,0,1};
         VkRect2D area{{0,0},{1850,1041}},clip=area;

@@ -74,10 +74,12 @@ inline void adjust_marker_tiles(const Frame& f,std::array<Tile,2>& tiles,ClipRow
                                 StockMarkerLimits limits={}) noexcept {
     const auto& a=f.lenses[0];
     const auto& b=f.lenses[1];
+    const bool plane=a.tuning.native_plane!=0;
     if(!f.pair || a.pair!=f.pair || b.pair!=f.pair || a.eye || b.eye!=1 ||
-       a.tuning!=b.tuning || (!a.tuning.marker_zoom && !a.tuning.marker_relief)) return;
+       a.tuning!=b.tuning || !a.tuning.valid() ||
+       (!plane && !a.tuning.marker_zoom && !a.tuning.marker_relief)) return;
     auto right=b;
-    if(a.tuning.marker_zoom) {
+    if(a.tuning.marker_zoom || plane) {
         // R = A*L + B + T*z/w. Map the left zoom pivot by A and B.
         // The marker variant divides T by zoom only for raster position,
         // so the viewport enlarges the label, never the binocular disparity.
@@ -85,11 +87,26 @@ inline void adjust_marker_tiles(const Frame& f,std::array<Tile,2>& tiles,ClipRow
         right.center_y=.5f*(1.f-rows.y[1]*(1.f-2*a.center_y)-rows.y[3]);
     }
     const auto l=stock_marker_viewport(a,tiles[0].viewport,true,limits);
-    const auto r=stock_marker_viewport(right,tiles[1].viewport,true,limits);
+    auto r=stock_marker_viewport(right,tiles[1].viewport,true,limits);
     if(a.tuning.marker_zoom) {
         if(l.width<=tiles[0].viewport.width || r.width<=tiles[1].viewport.width) return;
-        rows.y[0]=tiles[0].viewport.width/l.width-1.f;
     }
+    if(plane) {
+        // A single Scaleform draw supplies both eyes. Cancel the depth term
+        // only in the right raster, then align the mapped left anchor with
+        // the right lens's reading point. cpos still samples the real depth.
+        const auto valid=[](const StockHudLens& lens) {
+            return lens.center_x>0 && lens.center_x<1 && lens.center_y>0 && lens.center_y<1 &&
+                   lens.span_x>0 && lens.span_y>0;
+        };
+        if(!valid(a) || !valid(b) || !valid(right) ||
+           !(rows.x[1]==1 && rows.y[0]==0 && rows.x[0]>0 && rows.y[1]>0)) return;
+        const auto& base=tiles[1].viewport;
+        r.x+=(b.center_x-right.center_x)*base.width;
+        r.y+=(right.center_y-b.center_y)*base.height;
+        if(!limits.contains(l) || !limits.contains(r)) return;
+        rows.y[0]=-1.f;
+    } else if(a.tuning.marker_zoom) rows.y[0]=tiles[0].viewport.width/l.width-1.f;
     tiles[0].viewport=l;
     tiles[1].viewport=r;
 }
@@ -104,7 +121,7 @@ inline std::optional<PairedHud> pack_hud(const Frame& f,const StockHudDraw& left
     auto bounds=split_viewport(src,left.clip->original,f.size);
     if(!bounds || src.height<=0) return {};
     const VkRect2D rect{{0,0},{uint32_t(src.x+src.width),uint32_t(src.y+src.height)}};
-    auto right=stock_hud_draw(f.lenses[1],left.kind,rect,src,left.clip->original);
+    auto right=stock_hud_draw(f.lenses[1],left.kind,rect,src,left.clip->original,true);
     if(!right) return {};
     for(unsigned eye=0;eye<2;++eye) {
         auto& tile=(*bounds)[eye];
@@ -114,7 +131,11 @@ inline std::optional<PairedHud> pack_hud(const Frame& f,const StockHudDraw& left
         tile.viewport=draw.adjusted;
         tile.viewport.x=x;
         tile.viewport.width*=ratio;
-        if(draw.clip) {
+        if(left.kind==StockHudKind::Screen && right->clip) {
+            const auto mask=stock_screen_mask(src,left.clip->original,tile.viewport);
+            if(!mask) return {};
+            tile.scissor=*mask;
+        } else if(draw.clip) {
             tile.scissor.offset.y=draw.clip->adjusted.offset.y;
             tile.scissor.extent.height=draw.clip->adjusted.extent.height;
         }

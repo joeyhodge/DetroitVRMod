@@ -721,14 +721,17 @@ void note_stock_hud(const detroitvr::StockHudDraw& hud) noexcept try {
     detroitvr::log::write(detroitvr::log::Level::Info,line.str());
 } catch(...) {}
 
-// Simulator-only, once per observed program/outcome. A stereo frame counter
-// alone cannot tell us that a newly encountered prompt was actually paired.
+// Bounded by program, full/partial clip and outcome. A scene pair alone
+// cannot tell us that a newly encountered prompt was actually paired.
 void sample_graded_hud(const detroitvr::PrivateCameraResources::HudSample& h,
-                       bool indexed,uint32_t count,bool placed) noexcept try {
+                       bool indexed,uint32_t count,bool placed,bool subrange) noexcept try {
     if(!h.pair) return;
-    static std::atomic_uint64_t seen[256]{};
+    const bool clipped=h.scissor.offset.x>h.viewport.x || h.scissor.offset.y>h.viewport.y ||
+        h.scissor.offset.x+float(h.scissor.extent.width)<h.viewport.x+h.viewport.width ||
+        h.scissor.offset.y+float(h.scissor.extent.height)<h.viewport.y+h.viewport.height;
+    static std::atomic_uint64_t seen[1024]{};
     const uint64_t key=(h.vs^(h.fs>>3)^(h.fs<<61))|(uint64_t{1}<<63);
-    auto& bucket=seen[((key^(key>>32))&127)*2+unsigned(placed)];
+    auto& bucket=seen[((key^(key>>32))&127)*8+4*unsigned(subrange)+2*unsigned(clipped)+unsigned(placed)];
     uint64_t empty{};
     if(bucket.load(std::memory_order_relaxed) ||
        !bucket.compare_exchange_strong(empty,key,std::memory_order_relaxed)) return;
@@ -737,24 +740,23 @@ void sample_graded_hud(const detroitvr::PrivateCameraResources::HudSample& h,
         <<" kind="<<unsigned(h.kind)<<" indexed="<<indexed<<" count="<<count<<" paired="<<placed
         <<" viewport="<<h.viewport.x<<','<<h.viewport.y<<','<<h.viewport.width<<','<<h.viewport.height
         <<" clip="<<h.scissor.offset.x<<','<<h.scissor.offset.y<<','
-        <<h.scissor.extent.width<<','<<h.scissor.extent.height;
+        <<h.scissor.extent.width<<','<<h.scissor.extent.height<<" subrange="<<subrange;
     detroitvr::log::write(detroitvr::log::Level::Info,line.str());
 } catch(...) {}
 
 template<class Draw>
 void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources,VkCommandBuffer cb,
-    PFN_vkCmdSetViewport self,PFN_vkCmdSetScissor self_clip,bool indexed,uint32_t count,Draw draw) {
+    PFN_vkCmdSetViewport self,PFN_vkCmdSetScissor self_clip,bool indexed,uint32_t count,Draw draw,bool subrange=false) {
     detroitvr::PrivateCameraResources::HudSample sample{};
-    const auto inspect=detroitvr::stock_display_launch.load(std::memory_order_relaxed)==
-        detroitvr::StockDisplayLaunch::NativeFrame;
+    const auto inspect=atlas::single();
     const auto hud=resources.stock_hud_raster(cb,indexed,count,inspect ? &sample : nullptr);
     if(!hud) {
-        if(sample.pair) sample_graded_hud(sample,indexed,count,false);
+        if(sample.pair) sample_graded_hud(sample,indexed,count,false,subrange);
         return void(draw());
     }
     if(hud->kind==detroitvr::StockHudKind::Marker && atlas::enabled() && !hud->eye) {
         const bool paired=draw(&*hud);
-        if(sample.pair) sample_graded_hud(sample,indexed,count,paired);
+        if(sample.pair) sample_graded_hud(sample,indexed,count,paired,subrange);
         return;
     }
     const auto set=device_proc<PFN_vkCmdSetViewport>(device,"vkCmdSetViewport");
@@ -773,7 +775,7 @@ void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources
                     draw();
                 }
                 ++f->hud;
-                if(sample.pair) sample_graded_hud(sample,indexed,count,true);
+                if(sample.pair) sample_graded_hud(sample,indexed,count,true,subrange);
                 clip(cb,0,1,&hud->clip->original);
                 set(cb,0,1,&hud->original);
                 note_stock_hud(*hud);
@@ -783,6 +785,7 @@ void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources
             ++f->missed;
         }
     }
+    if(sample.pair) sample_graded_hud(sample,indexed,count,false,subrange);
     set(cb,0,1,&hud->adjusted);
     if(clip) clip(cb,0,1,&hud->clip->adjusted);
     draw();
@@ -4165,9 +4168,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(
                                     marker,metadata_only?nullptr:&args);
                 return stamp!=0;
             };
+            // Scaleform can batch multiple controls into subranges of a
+            // single mesh. Preserve the exact original indices for both
+            // tiles; the graded pass and shader checks still apply.
+            const bool subrange=first_index || vertex_offset;
             if(!metadata_only && LayerState::instance().config().stock_hud_safe_area &&
-                index_count && instance_count==1 && !first_index && !vertex_offset && !first_instance)
-                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,true,index_count,draw);
+                index_count && instance_count==1 && !first_instance && (!subrange || atlas::single()))
+                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,true,index_count,draw,subrange);
             else draw();
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::DrawIndexed,index_count && instance_count,{},

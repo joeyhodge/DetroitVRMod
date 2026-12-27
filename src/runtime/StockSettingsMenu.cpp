@@ -255,7 +255,10 @@ void draw_panel(const Model& model) {
         row(Row::Relief,mono ? "  Stereo preset depth" : "  Marker depth",model.hud.marker_relief ? value : "< Original >");
         std::snprintf(value,sizeof value,"< %d%% >",model.hud.marker_percent());
         row(Row::MarkerZoom,"  Choices + prompts",value);
-        row(Row::MarkerInput,"  Sync / AFR marker input",model.hud.shared_markers ? "< Shared >" : "< Per eye >");
+        if(native)
+            row(Row::MarkerInput,"  Native prompts",model.hud.native_plane ? "< HUD plane >" : "< World depth >");
+        else
+            row(Row::MarkerInput,"  Sync / AFR marker input",model.hud.shared_markers ? "< Shared >" : "< Per eye >");
         std::snprintf(value,sizeof value,"< +%d%% >",model.boost*10);
         row(Row::Boost,model.held ? "  LB / RMB boost (held)" : "  LB / RMB HUD boost",model.boost ? value : "< Off >");
         row(Row::Stats,"  Pair stats (F9)",model.performance ? "< On >" : "< Off >");
@@ -294,7 +297,7 @@ void draw_panel(const Model& model) {
     if(model.row==Row::Bump) help="Filters short rig movements, not your head.";
     if(model.row==Row::Relief) help=mono ? "Saved for stereo. No depth offset in Mono." : "Left: nearer. Right: farther. Enter resets.";
     if(model.row==Row::MarkerInput) help=mono ? "One centered marker; no stereo depth offset." :
-        native ? "Native always uses its own depth projection." :
+        native ? "Try HUD plane for doubled prompts. Enter resets." :
         "Try Shared only for doubled prompts.";
     if(model.page==Page::Comfort) help=model.row==Row::Vignette ?
         "Needs GPU resolve. Not applied to menus." : "Enter to reset. Head pose is not filtered.";

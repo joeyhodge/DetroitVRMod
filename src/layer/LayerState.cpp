@@ -2199,7 +2199,8 @@ void LayerState::apply_openxr_live_controls() {
             runtime->stock_inspection_input(input.inspect);
         }
         const auto old_keys=m_live_controls.preferences().shortcuts;
-        update = m_live_controls.poll(input, menu, pad);
+        update = m_live_controls.poll(input, menu, pad,
+            single_display(stock_display_launch.load(std::memory_order_acquire)));
         if(menu) {
             pad=update.pad_recenter ? LiveControls::Recenter : 0u;
             if(update.shortcuts!=old_keys) m_pad_reset=m_pad_polling;
@@ -2230,7 +2231,8 @@ void LayerState::apply_openxr_live_controls() {
             <<" travelPct="<<update.camera.travel_percent()<<" heightCm="<<int(update.camera.height)
             <<" forwardCm="<<int(update.camera.forward)<<" hintLift="<<int(update.hud.hint_lift)
             <<" relief="<<int(update.hud.marker_relief)<<" markerPct="<<update.hud.marker_percent()
-            <<" sharedMarkers="<<int(update.hud.shared_markers)<<" boost="<<int(update.read_boost)
+            <<" sharedMarkers="<<int(update.hud.shared_markers)<<" nativePlane="<<int(update.hud.native_plane)
+            <<" boost="<<int(update.read_boost)
             <<" stats="<<update.performance;
         log::write(log::Level::Info,message.str());
     }
@@ -2238,7 +2240,8 @@ void LayerState::apply_openxr_live_controls() {
         log::write(log::Level::Info, "Next Full lens pair: subtitleLift="+
             std::to_string(update.hud.subtitle_lift)+" hudScalePct="+std::to_string(update.hud.scale_percent())+
             " markerPct="+std::to_string(update.hud.marker_percent())+" relief="+std::to_string(update.hud.marker_relief)+
-            " sharedMarkers="+std::to_string(update.hud.shared_markers));
+            " sharedMarkers="+std::to_string(update.hud.shared_markers)+
+            " nativePlane="+std::to_string(update.hud.native_plane));
     }
     runtime->configure_ui_quad(settings.openxr_ui_quad,settings.openxr_ui_quad_head_locked,
         layout.safe_fraction,layout.distance,layout.width,layout.vertical_offset,settings.uses_stock_stereo());

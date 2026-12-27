@@ -74,6 +74,14 @@ the original developer workspace to compile it.
    Windows PowerShell 5.1 must be allowed to run local scripts. No administrator
    rights, system-wide mod install or game directory changes are required.
 
+If **Detect headset** reports that `Launch.ps1` is not digitally signed,
+PowerShell stopped the script before it tested OpenXR. Verify the download
+and its source first. For a trusted package, right-click the extracted
+`Launch.ps1` > **Properties > Unblock > Apply** if offered, then retry.
+If policy requires a signature or prohibits scripts, use an approved
+package rather than changing system policy. See
+[Microsoft's PowerShell guidance](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/unblock-file?view=powershell-5.1).
+
 The launcher finds Steam libraries from Steam's registry entries, library
 list and app manifest. For a library it misses, set
 `$env:DETROITVR_GAME_DIR = 'D:\SteamLibrary\steamapps\common\Detroit Become Human'`
@@ -201,6 +209,10 @@ accepts two independent, process-local switches, for example:
   **Reading > Choices + prompts** in the headset instead of raising XR scale.
   This enlarges recognized prompts before rasterization, independently of
   subtitles and the camera. See [marker adjustments](docs/DetroitVRStockProfiles.md#pages).
+- If a Native prompt looks single through either eye but double with both,
+  try **Reading > Native prompts > HUD plane** with Marker depth at Original.
+  This is opt-in. It is separate from Shared input in Synced and AFR.
+  See [testing a missing or doubled prompt](docs/DetroitVRStockProfiles.md#checking-interactions).
 - **Native only: Graphics > Native output** keeps more rendered detail
   through the handoff to OpenXR without resizing the desktop window.
   With Detroit at 100% resolution scaling, try **Quality** (1152x1296

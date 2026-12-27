@@ -147,6 +147,22 @@ inline VkViewport stock_marker_viewport(const StockHudLens& lens,VkViewport v,bo
     return limits.contains(out) ? out : v;
 }
 
+// A UI mask belongs to the original 16:9 coordinates. Project its edges
+// exactly once into the final (possibly odd-width) tile, not the full atlas.
+inline std::optional<VkRect2D> stock_screen_mask(VkViewport src,VkRect2D clip,VkViewport dst) noexcept {
+    const float x=float(clip.offset.x), y=float(clip.offset.y);
+    const float end_x=x+clip.extent.width, end_y=y+clip.extent.height;
+    if(!(src.x==0 && src.y==0 && x>=0 && y>=0 && end_x>x && end_y>y &&
+         end_x<=src.width && end_y<=src.height && dst.width>0 && dst.height>0 &&
+         dst.x>=0 && dst.y>=0 && dst.x+dst.width<=16384 && dst.y+dst.height<=16384)) return {};
+    const auto first_x=int32_t(std::floor(dst.x+x/src.width*dst.width));
+    const auto first_y=int32_t(std::floor(dst.y+y/src.height*dst.height));
+    const auto last_x=int32_t(std::ceil(dst.x+end_x/src.width*dst.width));
+    const auto last_y=int32_t(std::ceil(dst.y+end_y/src.height*dst.height));
+    if(last_x<=first_x || last_y<=first_y) return {};
+    return VkRect2D{{first_x,first_y},{uint32_t(last_x-first_x),uint32_t(last_y-first_y)}};
+}
+
 // Draw in angular space, not a fixed percentage of Detroit's 16:9 pixels.
 // The separate text strip gets more resolution than a whole screen of hints.
 inline std::optional<StockHudDraw> stock_hud_draw(const StockHudLens& lens, StockHudKind kind,
@@ -179,7 +195,8 @@ inline std::optional<StockHudDraw> stock_hud_draw(const StockHudLens& lens, Stoc
     // A full-width text band is still in the original, pre-flip coordinate
     // system. Moving just its viewport would clip the newly raised line.
     // Do not widen arbitrary masks or reinterpret any other HUD program.
-    if(clipped && (!strip || v.x!=0 || v.y!=0 || clip.offset.x!=0 || clip.extent.width!=w ||
+    const bool panel_mask=packed && clipped && kind==StockHudKind::Screen;
+    if(clipped && !panel_mask && (!strip || v.x!=0 || v.y!=0 || clip.offset.x!=0 || clip.extent.width!=w ||
         clip.offset.y<0 || !clip.extent.height || float(clip.offset.y)+clip.extent.height>h*.25f)) return {};
     const auto [half_width,half_height,lift]=stock_hud_bounds(lens.tuning,strip);
     const float sx=2*half_width*lens.fit/lens.span_x, sy=2*half_height*lens.fit/lens.span_y;
@@ -190,7 +207,11 @@ inline std::optional<StockHudDraw> stock_hud_draw(const StockHudLens& lens, Stoc
     const float y=1.f-(top+sy);
     VkViewport placed{v.x+x*w,v.y+y*h,w*sx,h*sy,v.minDepth,v.maxDepth};
     StockHudDraw result{v,placed,kind,lens.pair,lens.eye,{}};
-    if(clipped) {
+    if(panel_mask) {
+        const auto mask=stock_screen_mask(v,clip,placed);
+        if(!mask) return {};
+        result.clip=StockHudDraw::Clip{clip,*mask};
+    } else if(clipped) {
         const auto first=int32_t(std::floor(placed.y+clip.offset.y*sy));
         const auto end=int32_t(std::ceil(placed.y+(clip.offset.y+clip.extent.height)*sy));
         if(first<0 || end<=first || end>h) return {};

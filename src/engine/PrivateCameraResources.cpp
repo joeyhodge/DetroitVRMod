@@ -4243,6 +4243,9 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     if(slot->owner.load(std::memory_order_acquire)==cb) {
         recording=slot->narrow;
         if(!recording || !recording->hud.active || (!sample && !indexed && !recording->hud.strip)) return {};
+        // On a headset retain the fast rejection path for unrelated draws.
+        // Periodically sample unknown programs too, without GPU readback.
+        if(sample && mode==StockDisplayLaunch::NativeHeadset && (recording->hud.lens.pair&31u)) sample=nullptr;
         const auto hint=bound_raster_hint(*slot);
         if(!sample && hint.handle && hint.hud_candidate!=(indexed ? StockHudKind::Screen : StockHudKind::Strip) &&
             !(!indexed && hint.hud_candidate==StockHudKind::CachedStrip && recording->hud.lens.eye==1) &&

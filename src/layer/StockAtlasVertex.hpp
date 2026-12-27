@@ -305,8 +305,8 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool 
     emit(SpvOpLoad,{vec,b,yrow});
     emit(SpvOpDot,{scalar,rightX,a,coord});
     if(marker) {
-        // yrow.x is unused by the projection. It holds 1/zoom - 1, zero
-        // for the left eye and for unchanged size. Keep cpos at the original
+        // yrow.x holds 1/zoom - 1 for world prompts, -1 for the reading
+        // plane, zero for the left eye. Keep cpos at the original
         // projected location for the depth test, independent of text size.
         const U yz=next++,gain=next++,dz=next++;
         emit(SpvOpCompositeConstruct,{vec,yz,zero,y,z,w});
