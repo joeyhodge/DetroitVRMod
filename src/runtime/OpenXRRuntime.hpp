@@ -938,6 +938,7 @@ private:
             uint64_t schedule{}, pair{};
             VkRect2D scene{};
             VkExtent2D world_depth{},world_color{};
+            StockEyeContinuity::Lighting lighting{};
             StockEyeContinuity::Grid sample{};
             size_t sampled{};
             bool menu_painted{};

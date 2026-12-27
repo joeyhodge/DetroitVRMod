@@ -170,11 +170,13 @@ struct MarkerPass {
         return 0;
     }
 
-    int draw(VkQueue q,VkCommandBuffer cb,const Tile* tiles,const ClipRows& right,float z,bool packed) {
+    int draw(VkQueue q,VkCommandBuffer cb,const Tile* tiles,const ClipRows& right,float z,bool packed,
+             bool fullscreen=false) {
         Vertex quad[4]{};
         for(unsigned i=0;i<4;++i) {
             const auto x=475.f+(i&1 ? 10.f:-10.f),y=474.f+(i&2 ? 4.f:-4.f);
-            quad[i]={4*x/w-1,2*y/h-1,z,1};
+            if(fullscreen) quad[i]={i&1 ? 1.f:-1.f,i&2 ? 1.f:-1.f,z,1};
+            else quad[i]={4*x/w-1,2*y/h-1,z,1};
         }
         std::memcpy(map+vertexOffset,quad,sizeof quad);
         const ClipRows rows[]={{{1,-1,0,0},{0,1,0,0}},right};
@@ -188,7 +190,7 @@ struct MarkerPass {
         vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline[packed]);
         vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pl,0,1,&set,0,nullptr);
         vkCmdBindVertexBuffers(cb,0,1,&buffer,&vertexOffset);
-        for(unsigned side=0;side<(packed ? 2u : 1u);++side) {
+        for(unsigned side=0;side<((packed || fullscreen) ? 2u : 1u);++side) {
             const VkDeviceSize at=rowsOffset+side*sizeof(ClipRows);
             if(packed) vkCmdBindVertexBuffers(cb,15,1,&buffer,&at);
             vkCmdSetViewport(cb,0,1,&tiles[side].viewport);
@@ -294,5 +296,16 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
         }
     }
     std::puts("Marker raster and depth coordinates: 24 Native + 6 Shared eye checks passed");
+    // Reuse the identity shader to export the fullscreen IBL lookup.
+    // Only the scissor moves, so samples must retain their atlas coordinates.
+    for(const int x:{0,602,1608}) {
+        const VkRect2D clip{{x,114},{200,64}};
+        auto tiles=split_viewport(viewport,clip,area.extent);
+        CHECK(tiles && reflection_clip(viewport,clip,area,*tiles)==ReflectionClip::Paired);
+        CHECK(!test.draw(q,cb,tiles->data(),{},.5f,false,true));
+        for(unsigned eye:{0u,1u})
+            CHECK(!test.measure(true,eye,x*.5f+50,146,100,64,x*.5f+50,146));
+    }
+    std::puts("Reflection scissor and full-width sampling: 6 eye checks passed");
     return 0;
 }

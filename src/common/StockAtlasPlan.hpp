@@ -106,6 +106,30 @@ inline std::optional<std::array<Tile,2>> split_viewport(const VkViewport& v,cons
     return out;
 }
 
+// The IBL shader reconstructs both rays from a single full-width quad.
+// A partial desktop scissor, unlike that quad, belongs in BOTH tiles.
+// Move only the scissors, and never expand outside the active render area.
+enum class ReflectionClip { Full, Paired, Unverified };
+inline ReflectionClip reflection_clip(const VkViewport& viewport, const VkRect2D& scissor,
+                                      VkRect2D area, std::array<Tile,2>& tiles) noexcept {
+    const auto end=[](int32_t x,uint32_t size) {return int64_t(x)+size;};
+    if(scissor.offset.x<=viewport.x &&
+       end(scissor.offset.x,scissor.extent.width)>=viewport.x+viewport.width)
+        return ReflectionClip::Full;
+    for(const auto& tile:tiles) {
+        const auto& c=tile.scissor;
+        if(!c.extent.width || !c.extent.height ||
+           c.offset.x<area.offset.x || c.offset.y<area.offset.y ||
+           end(c.offset.x,c.extent.width)>end(area.offset.x,area.extent.width) ||
+           end(c.offset.y,c.extent.height)>end(area.offset.y,area.extent.height))
+            return ReflectionClip::Unverified;
+    }
+    if(end(tiles[0].scissor.offset.x,tiles[0].scissor.extent.width)>tiles[1].scissor.offset.x)
+        return ReflectionClip::Unverified;
+    for(auto& tile:tiles) tile.viewport=viewport;
+    return ReflectionClip::Paired;
+}
+
 // Detroit may draw the world into a supersampled 16:9 attachment and
 // downsample before presentation. Never enlarge the presentation bounds or
 // use a larger shadow map as evidence of a larger scene.

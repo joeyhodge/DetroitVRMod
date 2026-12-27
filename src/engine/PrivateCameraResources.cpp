@@ -4189,6 +4189,24 @@ void PrivateCameraResources::stock_hud_place(VkCommandBuffer cb,StockHudLens len
     if(!lens.eye || lens.pair!=m_stock_strip.pair) m_stock_strip={};
 } catch(...) {}
 
+PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_target(
+    VkCommandBuffer cb) const noexcept try {
+    const auto guard=lock();
+    const auto entry=m_commands.find(cb);
+    if(m_failed || entry==m_commands.end()) return {};
+    const auto& cmd=entry->second;
+    const auto& scope=cmd.render_scope;
+    if(!cmd.recording || cmd.level!=VK_COMMAND_BUFFER_LEVEL_PRIMARY || cmd.conditional_scope_seen ||
+       !cmd.inside_render_pass || !scope || !scope->single_subpass) return {};
+    for(const auto& a:scope->attachments) {
+        if(a.roles!=Color || a.color_slot!=0) continue;
+        if(!a.image.image_generation || a.image.swapchain || a.image.samples!=VK_SAMPLE_COUNT_1_BIT ||
+           a.image.subresource.layerCount!=1) return {};
+        return {scope->area,a.image.image_generation};
+    }
+    return {};
+} catch(...) {return {};}
+
 std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     VkCommandBuffer cb,bool indexed,uint32_t count,HudSample* sample) noexcept try {
     if(sample) *sample={};

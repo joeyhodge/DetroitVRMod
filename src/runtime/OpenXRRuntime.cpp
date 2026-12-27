@@ -3876,6 +3876,8 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                     if(eye.paired_atlas) {
                         eye.world_depth=f->depthEye.read();
                         eye.world_color=f->colorEye.read();
+                        eye.lighting={f->reflections>1,f->distinctIblImage,f->unknownIblImage,
+                            f->pairedIblClip,f->unknownIblClip};
                     }
                     if(r.pair<12 || r.pair%90==0 || (!eye.paired_atlas && r.pair%7==0)) {
                         std::ostringstream msg;
@@ -3887,6 +3889,10 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                             <<'/'<<f->recorded<<" hints="<<f->hud<<" markers="<<f->markers
                             <<" particles="<<f->billboards<<" halo="<<f->flares
                             <<" ibl="<<f->reflections<<" sameQueue="<<(f->graphics==r.queue)<<" conflict="<<f->conflict
+                            <<" iblImage="<<f->firstIblImage<<" iblDistinct="<<f->distinctIblImage
+                            <<" iblUnknown="<<f->unknownIblImage<<" iblClip="<<f->pairedIblClip
+                            <<" iblUnverified="<<f->unknownIblClip
+                            <<" portalMasks="<<f->portalMasks
                             <<" rows="<<f->rows.x[0]<<':'<<f->rows.x[2]<<':'<<f->rows.x[3];
                         if(f) {
                             const auto z=f->depthEye.read(),rgb=f->colorEye.read();
@@ -4099,6 +4105,10 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" reboundBoth="<<o.tiles.both<<" maxRebound="<<o.tiles.max_delta<<" cropChanges="<<o.tiles.crop_changes
        <<" flickerL="<<o.tiles.oscillating_left<<" flickerR="<<o.tiles.oscillating_right
        <<" flickerBoth="<<o.tiles.oscillating_both<<" exposureSplit="<<o.tiles.exposure_split
+       <<" multiIblPairs="<<o.tiles.multiple_ibl<<" distinctIblPairs="<<o.tiles.distinct_ibl
+       <<" unknownIblPairs="<<o.tiles.unknown_ibl<<" clippedIblPairs="<<o.tiles.clipped_ibl
+       <<" unverifiedIblPairs="<<o.tiles.unverified_ibl<<" splitMultiIbl="<<o.tiles.split_multiple_ibl
+       <<" splitClippedIbl="<<o.tiles.split_clipped_ibl
        <<" gapMiss="<<m_stock_gap_missed.exchange(0)<<" suppressedPanels="<<m_suppressed_stock_panels.exchange(0)
        <<" gapBusy="<<m_gap_busy.exchange(0)<<" gapIdentity="<<m_gap_identity.exchange(0)
        <<" gapSlot="<<m_gap_slot.exchange(0)<<" gapAfterLeft="<<m_gap_after_left.exchange(0)
@@ -5802,7 +5812,8 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                         } else if(scheduled->stock_rmb_eyes) ++o.rmb_edges;
                         const auto rect=stock_common_rect(m_scene_upload.extent,eyes[0].scene,eyes[1].scene);
                         m_stock_continuity.observe({pair[0].camera_cut,pair[0].engine_frame,pair[0].width,pair[0].height,
-                            rect.extent.width,rect.extent.height,rect.offset.x,rect.offset.y,packed ? 1u : 2u},
+                            rect.extent.width,rect.extent.height,rect.offset.x,rect.offset.y,packed ? 1u : 2u,
+                            packed ? eyes[0].lighting : StockEyeContinuity::Lighting{}},
                             eyes[0].sample,eyes[1].sample,o.tiles);
                     }
                     if(o.last_timely!=std::chrono::steady_clock::time_point{})
