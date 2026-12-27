@@ -3,6 +3,7 @@
 #include "runtime/StockEyeContinuity.hpp"
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
+#include "layer/StockAtlasPortal.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -158,6 +159,35 @@ int main(int argc,char** argv) {
     CHECK((*tiles)[0].scissor.extent.width==925 && (*tiles)[1].scissor.offset.x==925);
     sc={{300,12},{800,550}};tiles=split_viewport(vp,sc,{1904,1041});
     CHECK(tiles && (*tiles)[1].scissor.offset.x==1075 && (*tiles)[1].scissor.extent.width==400);
+    {
+        const VkRect2D full{{0,0},{1850,1041}};
+        CHECK(reflection_clip(vp,sc,{},*tiles)==ReflectionClip::Unverified);
+        CHECK(reflection_clip(vp,sc,{{0,0},{1100,1041}},*tiles)==ReflectionClip::Unverified);
+        CHECK((*tiles)[0].viewport.width==925);
+        CHECK(reflection_clip(vp,sc,full,*tiles)==ReflectionClip::Paired);
+        for(unsigned eye=0;eye<2;++eye) {
+            const auto& tile=(*tiles)[eye];
+            CHECK(tile.viewport.x==0 && tile.viewport.width==1850 && tile.viewport.height==-1041);
+            CHECK(tile.scissor.offset.x==150+925*eye && tile.scissor.offset.y==12 &&
+                  tile.scissor.extent.width==400 && tile.scissor.extent.height==550);
+        }
+        CHECK(reflection_clip(vp,full,{},*tiles)==ReflectionClip::Full);
+        CHECK(reflection_clip(vp,{{0,8},{1904,800}},full,*tiles)==ReflectionClip::Full);
+        const VkViewport high{0,0,2560,1440,0,1};
+        const VkRect2D edge{{2161,100},{399,900}};
+        auto corner=split_viewport(high,edge,{2560,1440});
+        CHECK(corner && reflection_clip(high,edge,{{0,0},{2560,1440}},*corner)==ReflectionClip::Paired);
+        CHECK((*corner)[0].scissor.offset.x==1080 && (*corner)[1].scissor.offset.x==2360 &&
+              (*corner)[1].scissor.extent.width==200 && (*corner)[0].viewport.width==2560);
+        Frame evidence;
+        evidence.observe_ibl(17,ReflectionClip::Full);
+        evidence.observe_ibl(17,ReflectionClip::Paired);
+        CHECK(evidence.reflections==2 && !evidence.distinctIblImage && evidence.pairedIblClip);
+        evidence.observe_ibl(0,ReflectionClip::Unverified);
+        CHECK(evidence.unknownIblImage && !evidence.distinctIblImage && evidence.unknownIblClip);
+        evidence.observe_ibl(31,ReflectionClip::Full);
+        CHECK(evidence.firstIblImage==17 && evidence.distinctIblImage);
+    }
     vp.width=vp.height=1024;CHECK(!split_viewport(vp,sc,{1904,1041}));
     {
         const VkExtent2D display{1920,1017};
@@ -186,6 +216,41 @@ int main(int argc,char** argv) {
         raster.depthEye.observe((*standard)[1].viewport);
         CHECK(raster.depthEye.read().width==1085 && raster.depthEye.read().height==1220 &&
               !raster.colorEye.read().width);
+    }
+    {
+        VkVertexInputBindingDescription xyz{0,12,VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription pos{0,0,VK_FORMAT_R32G32B32_SFLOAT,0};
+        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vi.vertexBindingDescriptionCount=vi.vertexAttributeDescriptionCount=1;
+        vi.pVertexBindingDescriptions=&xyz;vi.pVertexAttributeDescriptions=&pos;
+        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.depthTestEnable=ds.stencilTestEnable=VK_TRUE;
+        ds.depthCompareOp=VK_COMPARE_OP_GREATER_OR_EQUAL;
+        ds.front.compareOp=VK_COMPARE_OP_ALWAYS;ds.front.passOp=VK_STENCIL_OP_REPLACE;
+        ds.back=ds.front;
+        VkDynamicState dyn[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_DEPTH_BIAS,
+                              VK_DYNAMIC_STATE_BLEND_CONSTANTS,VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                              VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+        VkPipelineDynamicStateCreateInfo state{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        state.pDynamicStates=dyn;state.dynamicStateCount=uint32_t(std::size(dyn));
+        VkGraphicsPipelineCreateInfo p{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        p.pVertexInputState=&vi;p.pInputAssemblyState=&ia;p.pRasterizationState=&rs;
+        p.pDepthStencilState=&ds;p.pDynamicState=&state;
+        CHECK(portal_mask_pipeline(p));
+        ds.depthWriteEnable=VK_TRUE;CHECK(portal_mask_pipeline(p));
+        ds.back.depthFailOp=VK_STENCIL_OP_REPLACE;CHECK(!portal_mask_pipeline(p));
+        ds.back=ds.front;ds.front.passOp=VK_STENCIL_OP_KEEP;CHECK(!portal_mask_pipeline(p));
+        ds.front=ds.back;ds.stencilTestEnable=VK_FALSE;CHECK(!portal_mask_pipeline(p));
+        ds.stencilTestEnable=VK_TRUE;ds.depthCompareOp=VK_COMPARE_OP_LESS;CHECK(!portal_mask_pipeline(p));
+        ds.depthCompareOp=VK_COMPARE_OP_GREATER_OR_EQUAL;rs.cullMode=VK_CULL_MODE_BACK_BIT;
+        CHECK(!portal_mask_pipeline(p));
+        rs.cullMode=VK_CULL_MODE_NONE;xyz.stride=16;CHECK(!portal_mask_pipeline(p));
+        xyz.stride=12;CHECK(portal_mask_pipeline(p));
+        dyn[3]=VK_DYNAMIC_STATE_STENCIL_OP;CHECK(!portal_mask_pipeline(p));
+        CHECK(!portal_mask_pipeline({}));
     }
     CHECK(!vertex_variant({}));
     CHECK(!marker_coverage_variant({}));
@@ -333,7 +398,7 @@ int main(int argc,char** argv) {
     }
     if(argc>=3) {
         fs::create_directories(argv[2]);
-        uint32_t total{},success{},direct{},markers{},coverage{};
+        uint32_t total{},success{},direct{},markers{},coverage{},portalVertex{},portalFragment{};
         for(const auto& file:fs::directory_iterator(argv[1])) {
             if(file.path().extension()!=".spv")continue;
             if(argc==4 && !fs::exists(fs::path(argv[3])/file.path().filename()) &&
@@ -350,6 +415,20 @@ int main(int argc,char** argv) {
                 CHECK(!marker_coverage_variant(other));
             } else v=fragment || light_program(src,false)==LightProgram::Reflection ?
                 reflection_variant(src,fragment) : vertex_variant(src);
+            const bool maskFS=light_program(src,true)==LightProgram::PortalMask;
+            if(maskFS || light_program(src,false)==LightProgram::PortalMask) {
+                if(maskFS) {
+                    ++portalFragment;
+                    CHECK(!v);
+                } else {
+                    ++portalVertex;
+                    CHECK(v && v->light==LightProgram::PortalMask && v->matrices && !v->positions);
+                }
+                // Only change generator metadata. A valid but unrecognized
+                // module without S_PASS must not bypass the geometry gate.
+                auto other=src;other[2]^=1;
+                CHECK(light_program(other,maskFS)==LightProgram::None && !vertex_variant(other));
+            }
             if(!v) continue;
             CHECK(!vertex_variant(v->code));
             CHECK(!reflection_variant(v->code,fragment));
@@ -359,7 +438,8 @@ int main(int argc,char** argv) {
             std::ofstream dst(fs::path(argv[2])/file.path().filename(),std::ios::binary);
             CHECK(dst.write(reinterpret_cast<const char*>(v->code.data()),v->code.size()*4));
         }
-        std::cout<<"Modules="<<total<<" variants="<<success<<" direct="<<direct<<" markers="<<markers<<" coverage="<<coverage<<"\n";
+        std::cout<<"Modules="<<total<<" variants="<<success<<" direct="<<direct<<" markers="<<markers
+                 <<" coverage="<<coverage<<" portalVS="<<portalVertex<<" portalFS="<<portalFragment<<"\n";
         CHECK(success);
     }
     std::cout<<"Atlas clip and tile checks passed.\n";

@@ -627,6 +627,11 @@ public:
         std::vector<VkSubpassDependency> dependencies; // literal declarations, NOT resolved synchronization
         bool has_opaque_alias{};
     };
+    struct StockColorTarget {
+        VkRect2D area{};
+        uint64_t generation{};
+    };
+    StockColorTarget stock_color_target(VkCommandBuffer cb) const noexcept;
     // Owned creation data for the simple single-subpass MRTs. A template
     // passed to vkCreateGraphicsPipelines need not be the active render pass.
     struct PlainGraphicsPass {

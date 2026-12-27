@@ -1,6 +1,7 @@
 #include "layer/StockAtlas.hpp"
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
+#include "layer/StockAtlasPortal.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
 #include "common/NativeOutput.hpp"
@@ -72,7 +73,7 @@ struct State {
     std::unordered_map<VkRenderPass,Pass> passes;
     std::unordered_map<VkPipeline,Program> programs;
     std::unordered_map<VkCommandBuffer,Record> recordings;
-    uint32_t created{},refused{},failures{},modules{},depthPasses{},missNotes{};
+    uint32_t created{},refused{},failures{},modules{},depthPasses{},missNotes{},maskNotes{};
 } state;
 std::mutex gate;
 void clear() {
@@ -252,7 +253,22 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
             if(replacement==s.variants.end() || p->pStages[1-vs].pSpecializationInfo) return;
             fragment=replacement->second;
         }
-        prog.color=true;
+        if(prog.light==LightProgram::PortalMask) {
+            // The aperture must follow the room's geometry, not the full
+            // desktop. Stencil-only work is not evidence of world coverage.
+            const bool depthPass=s.passes.contains(p->renderPass);
+            const bool silhouette=depthPass && portal_mask_pipeline(*p);
+            if(!silhouette || p->pStages[1-vs].pSpecializationInfo) {
+                if(s.maskNotes<4) {
+                    ++s.maskNotes;
+                    guard.unlock();
+                    log::write(log::Level::Info,!depthPass ? "Native portal pair: stock (render pass)" :
+                        !silhouette ? "Native portal pair: stock (raster state)" :
+                                      "Native portal pair: stock (specialization)");
+                }
+                return;
+            }
+        } else prog.color=true;
     } else {
         const auto it=s.passes.find(p->renderPass);
         if(it==s.passes.end() || !p->pDepthStencilState || !p->pDepthStencilState->depthTestEnable) return;
@@ -274,11 +290,12 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     if(prog.alternate) ++s.created;
     else ++s.failures;
     s.programs.emplace(h,prog);
-    if(fragment || (s.created+s.failures)%1000==1) {
+    if(fragment || prog.light==LightProgram::PortalMask || (s.created+s.failures)%1000==1) {
         std::ostringstream msg;
         msg<<"Native atlas pipelines: modules="<<s.modules<<" created="<<s.created
             <<" failed="<<s.failures<<" other="<<s.refused<<" depthPasses="<<s.depthPasses
             <<" reflection="<<bool(fragment && prog.alternate && prog.light==LightProgram::Reflection)
+            <<" portalMask="<<bool(prog.alternate && prog.light==LightProgram::PortalMask)
             <<" markerCoverage="<<bool(fragment && prog.alternate && prog.light==LightProgram::Marker);
         log::write(log::Level::Info,msg.str());
     }
@@ -336,7 +353,7 @@ void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
 std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noexcept try {
     auto f=Recorder::active.load();
     if(!f || !f->valid()) return {};
-    std::scoped_lock guard(gate);
+    std::unique_lock guard(gate);
     auto i=state.recordings.find(cb);
     if(i==state.recordings.end()) return {};
     auto& r=i->second;
@@ -367,10 +384,8 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         rows=*f->marker;
         adjust_marker_tiles(*f,*tiles,rows,marker->limits);
     } else if(fullscreen) {
-        // IBL samples both halves in the original fullscreen pass. Do not
-        // repeat the draw or translate its depth/normal texture coordinates.
+        // Both eyes sample depth and normals in full atlas coordinates.
         rows=f->probe;
-        ++f->reflections;
     } else if(r.p.light==LightProgram::Billboard) {
         left=state.row({{1,-1,0,0},{0,1,0,0}});
         if(!left) {++f->missed;return {};}
@@ -386,6 +401,7 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     r.inherit(f,1);
     if(f->conflict) return {};
     ++f->recorded;
+    if(r.p.light==LightProgram::PortalMask) ++f->portalMasks;
     if(marker) ++f->markers;
     if(r.p.color) ++f->color;
     if(r.p.depth) ++f->depth;
@@ -395,7 +411,21 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     }
     if(r.p.blend) ++f->alpha;
     if(r.p.cloth) ++f->cloth;
-    return Raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
+    Raster raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
+    if(fullscreen) {
+        // Never nest the atlas gate and the resource ledger. Only the pinned
+        // IBL shader pair needs the active render area, not every world draw.
+        guard.unlock();
+        const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
+        const auto clip=reflection_clip(raster.v,raster.c,target.area,raster.tiles);
+        if(clip==ReflectionClip::Paired) {
+            // Same fullscreen variant and probe constants, disjoint scissors.
+            raster.left=raster.offset;
+            raster.fullscreen=false;
+        }
+        f->observe_ibl(target.generation,clip);
+    }
+    return raster;
 } catch(...) {return {};}
 void Raster::select(unsigned eye) const noexcept {
     auto& api=state.api;

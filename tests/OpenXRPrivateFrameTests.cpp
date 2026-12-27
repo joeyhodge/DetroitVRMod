@@ -3462,6 +3462,20 @@ int main() {
                 "detect native lighting alternation at one frame per pair");
             test.observe({1,6,1920,1080,960,1080,0,0,1},dim,dim,samples);
             require(samples.triples==2,"do not correlate lighting across skipped frames");
+            Monitor::Stats stats;
+            Monitor::Frame pair{2,7,2560,1440,1280,1440,0,0,1};
+            pair.lighting={true,true,false,true,false};
+            test.observe(pair,brighter,dim,stats);
+            pair.tick++;
+            pair.lighting={true,false,true,false,true};
+            test.observe(pair,dim,dim,stats);
+            pair.tick++;
+            pair.lighting={};
+            test.observe(pair,dim,brighter,stats);
+            require(stats.exposure_split==2 && stats.multiple_ibl==2 && stats.distinct_ibl==1 &&
+                stats.unknown_ibl==1 && stats.clipped_ibl==1 && stats.unverified_ibl==1 &&
+                stats.split_multiple_ibl==1 && stats.split_clipped_ibl==1,
+                "attribute exposure differences to the exact submitted pair, not the last light pass");
         }
         {
             Monitor::Grid blue{};

@@ -9,7 +9,7 @@
 
 namespace detroitvr::atlas {
 
-enum class LightProgram { None, Billboard, Flare, Reflection, Marker };
+enum class LightProgram { None, Billboard, Flare, Reflection, Marker, PortalMask };
 
 inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
     uint64_t hash=14695981039346656037ull;
@@ -20,11 +20,18 @@ inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
 // Only admit the paired programs from the capture, not a draw size or blend mode.
 inline LightProgram light_program(std::span<const uint32_t> code,bool fragment) noexcept {
     const auto n=code.size_bytes();
-    if(fragment ? (n!=2520 && n!=1500 && n!=15416) : (n!=3272 && n!=3676 && n!=1412)) return {};
+    if(fragment ? (n!=2520 && n!=1500 && n!=15416 && n!=2964) :
+                  (n!=3272 && n!=3676 && n!=1412 && n!=3512)) return {};
     const auto hash=program_hash(code);
     if(hash==(fragment ? 0x86903e8235622c9cull : 0xe137c904d059ded0ull)) return LightProgram::Billboard;
     if(hash==(fragment ? 0x91347004693fd282ull : 0x1b5237e6ea1b99e2ull)) return LightProgram::Flare;
     if(hash==(fragment ? 0x6c1d2468de52981cull : 0xb8b9c9e6f065dc82ull)) return LightProgram::Reflection;
+    // The static and dynamic table variants have identical instructions
+    // after stripping debug names and compacting IDs. Also require the
+    // portal stencil state: the stock error material shares these modules.
+    if(fragment ? (hash==0x365db3d7032f0ed2ull || hash==0xf0afe64eb5fe82a3ull) :
+                  (hash==0x47269a67a1228230ull || hash==0xfcb28cc1d8992831ull))
+        return LightProgram::PortalMask;
     return {};
 }
 
@@ -198,8 +205,11 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src) {
     const bool marker=markerOutput && markerLoad && store && src[store+1]==markerOutput;
     if(marker) out.light=LightProgram::Marker;
     const bool particle=out.light==LightProgram::Billboard, flare=out.light==LightProgram::Flare;
+    // The portal's object MVP already includes the camera; there is no S_PASS.
+    const bool geometry=mainTable && (out.light==LightProgram::PortalMask ?
+        (out.matrices && !pass && !out.positions) : (pass && (out.matrices || out.positions)));
     if(!store || !entry || !function || !firstType || !(entry<firstType && firstType<function &&
-       function<store) || (!marker && !particle && !flare && (!mainTable || !pass || !(out.matrices || out.positions))) ||
+       function<store) || (!marker && !particle && !flare && !geometry) ||
        !valid(vec) || !valid(scalar)) return {};
     auto& dst=out.code;
     dst.reserve(src.size()+120);
