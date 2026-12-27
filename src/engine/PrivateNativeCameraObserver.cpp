@@ -2833,8 +2833,15 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
             };
             const auto launch=display_launch(option(L"DETROITVR_SIMULATOR_REPEAT"),option(L"DETROITVR_WMR_SYNC"),
                 option(L"DETROITVR_SIMULATOR_TARGETS"),option(L"XR_RUNTIME_JSON"),option(L"SIMXR_AUTOMATION_ONLY"),
-                option(L"DETROITVR_WMR_NATIVE"),option(L"DETROITVR_OPENXR_MODE"),option(L"DETROITVR_STEAMVR"));
-            if(launch!=StockDisplayLaunch::Off) {
+                option(L"DETROITVR_WMR_NATIVE"),option(L"DETROITVR_OPENXR_MODE"),option(L"DETROITVR_STEAMVR"),
+                option(L"DETROITVR_WMR_MONO"));
+            if(mono_display(launch)) {
+                if(!install_late_eye || !preflight_stock_visibility || !stock_render_view || !resources ||
+                   !option(L"DETROITVR_NATIVE_OUTPUT").empty()) {
+                    log::write(log::Level::Warning,"Mono: single-view camera prerequisites not met");return;
+                }
+                StockDisplayRepeat::required.store(false,std::memory_order_release);
+            } else if(launch!=StockDisplayLaunch::Off) {
                 if(launch==StockDisplayLaunch::Invalid || !install_late_eye || !preflight_stock_visibility ||
                    !stock_render_view || !resources) {
                     log::write(log::Level::Warning,"Display loop: invalid runtime or unverified stock route; not armed");
@@ -3004,6 +3011,7 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                observer->output_scene.enable() && observer->output_refresh.enable())
                 output::state.ready.store(true,std::memory_order_release);
             stock_display_launch.store(launch,std::memory_order_release);
+            if(mono_display(launch)) log::write(log::Level::Info,"Mono: centered camera armed; no atlas or display repeat");
             if(observer->survey_display) log::write(log::Level::Info,launch==StockDisplayLaunch::Headset ?
                 "Display loop: OpenXR synced-sequential armed" : launch==StockDisplayLaunch::NativeHeadset ?
                 "Display loop: OpenXR single-frame atlas; no repeat" : launch==StockDisplayLaunch::NativeFrame ?

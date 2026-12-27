@@ -2,7 +2,7 @@
 
 Play the Steam edition of **Detroit: Become Human** in head-tracked stereo on
 Windows x64. One Vulkan and OpenXR build lets you choose **Native**, **Synced
-Sequential** or **AFR** at launch.
+Sequential**, **AFR** or experimental **[tracked Mono](docs/DetroitVRStockProfiles.md#tracked-mono)** at launch. Mono follows your head without binocular scene depth.
 
 [Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
 [In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset) &middot;
@@ -86,14 +86,14 @@ verified engine profile and testing.
 ## Launch modes
 
 Start the headset and PC VR software. Open **DetroitVRLauncher.exe** in
-`build\bin`. Choose the runtime, then **Synced**, **Native** or **AFR**.
+`build\bin`. Choose the runtime, then **Synced**, **Native**, **AFR** or **Mono**.
 Start with Synced, Auto transfer, Balanced resolve and 100% scale. Select
 **Detect headset** on OpenXR or SteamVR to edit that headset's settings,
 then **Launch VR**. Quit Detroit before switching renderers.
 
 [![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
 
-The launcher remembers the runtime, renderer, transfer, resolve, scene scale and Native output in
+The launcher remembers the runtime, renderer, transfer, resolve, scene scale and the Native output or Mono UI setting in
 `Desktop.ini` beside the executable. **Profiles** can export and import
 headset settings, including the three preset slots. **Diagnostics** reads
 the latest local session log. No launcher service or account is required.
@@ -103,14 +103,15 @@ use the same DLL, profile files and game checks.
 | Launcher | What it does |
 | --- | --- |
 | `Start-SteamVR.cmd` | SteamVR via OpenXR for this run only; the same picker. No Windows default change. |
-| `Start-OpenXR.cmd` | Active PC OpenXR runtime; pick 1 Native, 2 Synced, 3 AFR or Q to cancel. |
+| `Start-OpenXR.cmd` | Active PC OpenXR runtime; pick 1 Native, 2 Synced, 3 AFR, 4 Mono or Q to cancel. |
 | `Start-Native.cmd` | Experimental side-by-side render in one frame, half horizontal samples per eye. Not Vulkan multiview. |
 | `Start-Synced.cmd` | Sequential eye renders of the same update. Recommended starting point for an unfamiliar HMD. |
 | `Start-AFR.cmd` | Left and right on consecutive updates; moving objects can differ between the eyes. |
+| `Start-Mono.cmd` | One centered, head-tracked world view. No artificial depth or stereo fallback. |
 | `Start-WMR.cmd` | Same picker restricted to the original Windows Mixed Reality runtime. |
 | `Start-Simulator.cmd` | Optional, isolated simulator only. See Testing. |
 
-The three direct shortcuts use **the active PC runtime**, including WMR.
+The four direct shortcuts use **the active PC runtime**, including WMR.
 To pin SteamVR instead, start SteamVR, connect the headset, and wait for the
 compositor to be ready. From the package directory:
 
@@ -120,7 +121,7 @@ compositor to be ready. From the package directory:
 .\Start-SteamVR.cmd            # choose 2 (Synced) first
 ```
 
-To skip the picker, use `.\Start-SteamVR.cmd Synced` (or `AFR` or `Native`).
+To skip the picker, use `.\Start-SteamVR.cmd Synced` (or `AFR`, `Native` or `Mono`).
 This is the OpenXR stereo renderer, not the old
 OpenVR mono preview. The launcher locates Valve's x64 runtime and sets
 `XR_RUNTIME_JSON` in its child processes only. The layer also checks the
@@ -151,7 +152,7 @@ Do not edit `detroitvr.toml` in the package to change renderers.
 
 ## Transfer and image options
 
-The renderer picker still selects Native, Synced or AFR. Launch.ps1 also
+The renderer picker selects Native, Synced, AFR or Mono. Launch.ps1 also
 accepts two independent, process-local switches, for example:
 
 ```powershell
@@ -204,7 +205,7 @@ accepts two independent, process-local switches, for example:
   `probeBytes` counts diagnostic GPU readback payload, not total bandwidth.
   `resolvePairs`, `expandedTiles` and `temporalPairs` count processed pairs.
   `directResolves` counts resolves that read shared buffers directly.
-  Only `newAfrPairs` counts fresh accepted pairs for all three modes.
+  Only `newAfrPairs` counts fresh accepted pairs for all four modes.
 
 ## Which headset?
 
@@ -243,7 +244,7 @@ rejects the headset's eye geometry, try Synced or AFR.
 - `Start-SteamVR.cmd --probe` and `Start-OpenXR.cmd --probe` check an actual
   OpenXR instance, model, primary stereo views and Vulkan adapter. This may
   start your runtime. Each runtime/vendor/model combination gets a local
-  settings file shared by all three modes. No headset serial is used.
+  settings file shared by all four modes. No headset serial is used.
   The WMR-only and simulator launchers bypass this step and keep their own
   settings. Keep the previous known-good package separate as a fallback.
 - Per-run logs are in `build\bin\runs\...\detroitvr.log`. Check for
@@ -284,7 +285,7 @@ rejects the headset's eye geometry, try Synced or AFR.
   $env:SIMXR_DATA_DIR = Join-Path (Resolve-Path build) "test-simulator"
   New-Item -ItemType Directory -Force $env:SIMXR_DATA_DIR | Out-Null
   $smoke = ".\build\Release\DetroitVROpenXRTransportSmoke.exe"
-  foreach ($mode in 'Native','Synced','AFR') {
+  foreach ($mode in 'Native','Synced','AFR','Mono') {
       & $smoke $env:DETROITVR_SIMULATOR_MANIFEST --stock-resolve $mode
       if ($LASTEXITCODE) { throw "$mode stock upload failed" }
       & $smoke $env:DETROITVR_SIMULATOR_MANIFEST --legacy-rgba --stock-resolve $mode

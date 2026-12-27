@@ -4,6 +4,7 @@
 #include "runtime/StockGpuBridge.hpp"
 #include "runtime/StockGpuRegions.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockMonoUi.hpp"
 #include "engine/StockDisplayRepeat.hpp"
 #include "engine/StockPairedViewport.hpp"
 #include "engine/StockSingleViewport.hpp"
@@ -368,7 +369,13 @@ bool OpenXRRuntime::create_instance() {
     const bool wmr_requested=GetEnvironmentVariableW(L"DETROITVR_WMR_SYNC",nullptr,0)!=0;
     const bool native_requested=GetEnvironmentVariableW(L"DETROITVR_WMR_NATIVE",nullptr,0)!=0;
     const bool steamvr=GetEnvironmentVariableW(L"DETROITVR_STEAMVR",nullptr,0)!=0;
-    if(!display_runtime(launch,stock_synced_sequential.load(std::memory_order_acquire),wmr_requested,runtime_name,native_requested,portable,steamvr) ||
+    const bool mono_wmr=GetEnvironmentVariableW(L"DETROITVR_WMR_MONO",nullptr,0)!=0;
+    wchar_t ui_option[2]{};
+    m_mono_project_ui=mono_display(launch) && GetEnvironmentVariableW(L"DETROITVR_MONO_UI",ui_option,2)==1 &&
+        ui_option[0]==L'1';
+    m_mono_settings_logged=false;
+    if(!display_runtime(launch,stock_synced_sequential.load(std::memory_order_acquire),wmr_requested,runtime_name,native_requested,portable,steamvr,mono_wmr) ||
+       (mono_display(launch) && !m_pair_pacing) ||
        (launch==StockDisplayLaunch::Off && (GetEnvironmentVariableW(L"DETROITVR_SIMULATOR_REPEAT",nullptr,0) ||
                                              GetEnvironmentVariableW(L"DETROITVR_SIMULATOR_TARGETS",nullptr,0)))) {
         log::write(log::Level::Error,"OpenXR refused: requested display route not armed for this runtime");
@@ -1800,7 +1807,7 @@ void OpenXRRuntime::reset_private_schedule() noexcept {
                 }
             } else m_stock_slow_leads=0;
         }
-        if(atlas::single()) {
+        if(stock_single_source()) {
             if(!frame.leases[0]) ++o.no_left_lease;
         } else if(!right) {
             ++o.no_right;
@@ -1856,8 +1863,12 @@ std::optional<bool> OpenXRRuntime::repeat_stock_projection_locked(const XrFrameS
         m_settings_anchor && m_stock_menu_requested.load(std::memory_order_relaxed) &&
         m_settings_anchor_serial==m_settings_open_serial.load(std::memory_order_relaxed) &&
         saved.settings->subImage.swapchain==m_ui_swapchain.handle;
+    StockMonoUi ui;
+    const bool projected=show_settings && m_mono_project_ui && saved.settings_optics &&
+        ui.project(*saved.settings,*saved.settings_optics,m_local_space,m_view_space,m_ui_width,m_ui_height);
     const XrCompositionLayerBaseHeader* layers[]{
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
+        projected ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui.layer) :
         show_settings ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&*saved.settings) : nullptr};
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime=frame.predictedDisplayTime;end.environmentBlendMode=m_environment_blend_mode;
@@ -1865,6 +1876,11 @@ std::optional<bool> OpenXRRuntime::repeat_stock_projection_locked(const XrFrameS
     const auto result=m_end_frame(m_session,&end);
     if(result==XR_SUCCESS) {++m_stock_outcomes.repeats;return true;}
     m_released_stock_projection.reset();
+    if(projected && StockMonoUi::rejected(result)) {
+        m_mono_project_ui=false;
+        log_xr_result("Mono settings projection rejected; reverting to runtime quad",result);
+        return false;
+    }
     if(XR_FAILED(result)) {m_private_schedule_failed=true;clear_private_camera_frames();}
     return false;
 }
@@ -1931,11 +1947,16 @@ bool OpenXRRuntime::ScheduledCameraFrame::apply_stock_framing(StockFraming reque
     // Start from freshly located optics. Pacing must never imply a reading window.
     stock_framing=StockFraming::Full;
     stock_unfitted_views=pose.views;
-    if(requested==StockFraming::Full) return true;
-    const auto window=requested==StockFraming::Wide ? StockHudWindow::Wide :
-        delivery_paced ? StockHudWindow::Fitted : StockHudWindow::Standard;
-    if(!fit_stock_dialogue(pose,window)) return false;
-    stock_framing=requested;
+    if(requested!=StockFraming::Full) {
+        const auto window=requested==StockFraming::Wide ? StockHudWindow::Wide :
+            delivery_paced ? StockHudWindow::Fitted : StockHudWindow::Standard;
+        if(!fit_stock_dialogue(pose,window)) return false;
+        stock_framing=requested;
+    }
+    if(stock_mono()) {
+        mono_projection=StockMonoProjection::prepare(pose);
+        return mono_projection.has_value();
+    }
     return true;
 }
 
@@ -1995,7 +2016,7 @@ std::optional<OpenXRRuntime::AlternateEye> OpenXRRuntime::claim_reserved_eye(con
             0,CameraLeaseDomain::StockOpenXR);
         t.target=target;
         t.left_us=std::chrono::duration_cast<std::chrono::microseconds>(now-t.sampled).count();
-        m_expected_right_tick.store(atlas::single() ? 0 : key.engine_frame+1,std::memory_order_release);
+        m_expected_right_tick.store(stock_single_source() ? 0 : key.engine_frame+1,std::memory_order_release);
         m_turn_pending.store(true,std::memory_order_release);
         ++m_turn_left_claims;
         m_stock_wake.notify_one();
@@ -2038,7 +2059,7 @@ void OpenXRRuntime::adopt_stock_turn_locked() noexcept {
         s->target=t.target;
         s->leases[0]=std::move(t.detached_left);
         s->claim_us[0]=t.left_us;
-        if(atlas::single()) {
+        if(stock_single_source()) {
             m_stock_turn.reset();
             return;
         }
@@ -2170,7 +2191,7 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
         }
     }
     if(stock && !frame_lock.owns_lock()) {
-        if(!atlas::single() && begin_reserved_right(key,output,framing)) return true;
+        if(!stock_single_source() && begin_reserved_right(key,output,framing)) return true;
         ++m_stock_busy_begin;
         DVR_MISS("AFR busy begin");
         // Remember interest even when a panel upload currently owns the XR
@@ -2199,16 +2220,16 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
         // Don't lose a whole game frame when the display worker hasn't had
         // a turn yet. Delivery-paced prefetch only reserves an identity; it
         // never calls xrWaitFrame on Detroit's camera thread.
-        if(atlas::single() && !m_stock_ahead && m_private_schedule && m_private_schedule->delivery_paced &&
+        if(stock_single_source() && !m_stock_ahead && m_private_schedule && m_private_schedule->delivery_paced &&
            m_private_schedule->leases[0] && key.engine_frame>m_private_schedule->key.engine_frame)
             prefetch_stock_frame_locked();
     }
     // During upload the predecessor has already been detached. Its
     // successor still owns a distinct Wait, pose, cut and WSI slots.
     const bool ahead=stock && m_stock_ahead && (!m_private_schedule ||
-        (atlas::single() && m_private_schedule->leases[0] && key.engine_frame>m_private_schedule->key.engine_frame) ||
+        (stock_single_source() && m_private_schedule->leases[0] && key.engine_frame>m_private_schedule->key.engine_frame) ||
         (m_private_schedule->stock_right && key.engine_frame>m_private_schedule->stock_right->engine_frame));
-    const bool tail=ahead && atlas::single() && m_stock_ahead->key.engine_frame &&
+    const bool tail=ahead && stock_single_source() && m_stock_ahead->key.engine_frame &&
         key.engine_frame>m_stock_ahead->key.engine_frame;
     if(tail) {
         reserve_atlas_tail(key);
@@ -2269,8 +2290,16 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
                 fresh.schedule=pending.pose.schedule;
                 pending.pose=fresh;
                 const auto request=m_stock_camera.load();
-                pending.apply_stock_framing(request.framing);
-                calibrate_stock_pair(pending.pose,request.calibration);
+                const bool framed=pending.apply_stock_framing(request.framing);
+                const bool calibrated=calibrate_stock_pair(pending.pose,request.calibration);
+                if(stock_mono() && (!framed || !calibrated)) {
+                    pending.stock_cancelled=true;
+                    if(!m_native_optics_warning) {
+                        log::write(log::Level::Warning,"Mono rejected invalid optical coverage or camera calibration.");
+                        m_native_optics_warning=true;
+                    }
+                    return false;
+                }
                 pending.stock_sampled=sample;
                 pending.key=key;m_private_last_frame=key;
                 if(ahead) ++m_stock_outcomes.overlapped;
@@ -2283,7 +2312,7 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
                 }
             }
             if(key!=pending.key && pending.stock_right!=key) {
-                if(atlas::single()) return false;
+                if(stock_single_source()) return false;
                 const auto& left=pending.key;
                 if(!pending.stock_right && key.frontend==left.frontend && key.backend==left.backend &&
                     key.lifetime==left.lifetime && key.scope>left.scope && key.engine_frame>left.engine_frame &&
@@ -2642,10 +2671,10 @@ void OpenXRRuntime::prefetch_stock_frame_locked() {
     const auto now=steady_clock::now();
     // During continuous world rendering overlap the wait with the left
     // submit. Entry from a panel still requires an actual queued image.
-    if(!current.shared_stock() || current.stock_cancelled || !current.leases[0] || (!atlas::single() && !current.leases[1]) ||
+    if(!current.shared_stock() || current.stock_cancelled || !current.leases[0] || (!stock_single_source() && !current.leases[1]) ||
         (!(current.stock_queued_eyes&1) && !stock_world_active(current)) || current.captured ||
         now>=m_stock_pose_interest_until || now>=current.stock_expiry ||
-        (!(atlas::single() && current.delivery_paced) &&
+        (!(stock_single_source() && current.delivery_paced) &&
          now-current.stock_sampled<nanoseconds(current.state.predictedDisplayPeriod))) return;
     XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
     ScheduledCameraFrame next;
@@ -2861,7 +2890,7 @@ void OpenXRRuntime::drain_stock_cancellations_locked() {
     }
     for(const auto& item:batch) if(item.frame && stock_owner(item.pose.schedule))
         cancel_camera_locked(item.pose,item.frame,true,item.conflict);
-    if(atlas::single()) return; // There is no successor-eye obligation.
+    if(stock_single_source()) return; // There is no successor-eye obligation.
     for(const auto& tick:ticks) {
         const auto& end=tick.key;
         if(!end.engine_frame) break;
@@ -3031,7 +3060,7 @@ std::optional<OpenXRRuntime::AlternateEye> OpenXRRuntime::claim_private_alternat
         auto& s=*owner_frame;
         if(std::chrono::steady_clock::now()>=s.stock_expiry) return {};
         const uint32_t eye=s.key==key ? 0u : 1u;
-        if(eye && atlas::single()) return {};
+        if(eye && stock_single_source()) return {};
         const ScheduledEyeTarget target{pose.schedule,owner,generation,cut,reinterpret_cast<uintptr_t>(queue),
             reinterpret_cast<uintptr_t>(swapchain),swapchain_generation,width,height,format,0};
         if(!eye && s.stock_predecessor && !s.stock_predecessor->permits_successor(target)) return {};
@@ -3058,7 +3087,7 @@ std::optional<OpenXRRuntime::AlternateEye> OpenXRRuntime::claim_private_alternat
             if(m_released_stock_projection && m_released_stock_projection->cut!=cut)
                 m_released_stock_projection.reset();
             s.target=target;
-            if(atlas::single()) {
+            if(stock_single_source()) {
                 m_stock_turn.reset();
                 m_expected_right_tick.store(0,std::memory_order_release);
             } else {
@@ -3615,7 +3644,7 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_spectator(const Ga
             (dropped_left && (right_pair || !world_gap || dropped_left<=std::max(s.pair,s.held_for))) ||
             !spectator_can_follow(target,cut,restore_pair,world_gap)) {
             ++m_gap_identity;
-            if(atlas::single()) {
+            if(stock_single_source()) {
                 static std::atomic_uint32_t misses{};
                 if(++misses<=16 || misses%120==0) {
                     std::ostringstream line;
@@ -3844,15 +3873,15 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
             uint32_t(upload.format)!=r.format || !r.pose.schedule || !r.pair) return false;
         SceneUpload::StagedEye eye,other;
         if(slot.gpu_copy) eye.lane=slot.lane;
-        const bool single=atlas::single();
+        const bool single=stock_single_source(),mono=stock_mono();
         if(single && (r.eye || m_private_schedule->leases[1] || m_private_schedule->stock_right ||
            m_private_schedule->stock_queued_eyes!=1)) return false;
         // A camera cut can retire staged metadata while admission is open.
         // Take one snapshot of the left crop and menu before allowing it.
         const auto left_scene = upload.stock[0].scene;
-        const bool host_menu=!eye.lane && !upload.stock[0].lane;
-        const auto menu = r.eye == 1 && !settings_surface_available() && upload.stock[0].schedule == r.pose.schedule &&
-            upload.stock[0].pair == r.pair ? m_stock_menu.snapshot() : StockSettingsMenu::Snapshot{};
+        const bool host_menu=!eye.lane && (mono || !upload.stock[0].lane);
+        const bool menu_frame=mono || (r.eye==1 && upload.stock[0].schedule==r.pose.schedule && upload.stock[0].pair==r.pair);
+        const auto menu=menu_frame && !settings_surface_available() ? m_stock_menu.snapshot() : StockSettingsMenu::Snapshot{};
         stock_driver_wait(true,[&] {
             if(slot.uncached) {
                 copy_mapped_input(pending.data(),pixels,bytes);
@@ -3866,7 +3895,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
             // resulting crop and samples *after* revalidating the lease.
             DVR_ZONE("AFR measure eye");
             eye.scene=stock_eye_rect(upload.extent,{pixels,bytes});
-            if(single || (atlas::enabled() && !m_simulator_stop_file.empty())) {
+            if(atlas::single() || (atlas::enabled() && !m_simulator_stop_file.empty())) {
                 // Both runtimes need a submitted draw ticket. Only the simulator
                 // reference comparison can export a shaded control image.
                 auto f=atlas::Recorder::find(r.pose.schedule,r.pair,r.camera_cut,r.engine_frame);
@@ -3903,7 +3932,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                 } catch(...) {} // Optional comparison data, never required for presentation.
             }
             eye.sampled=std::min(bytes,eye.sample.size());
-            if(single && eye.paired_atlas) {
+            if(atlas::single() && eye.paired_atlas) {
                 const auto& rect=eye.scene;
                 const auto w=rect.extent.width/2, h=rect.extent.height;
                 if(!w || !h || rect.offset.x<0 || rect.offset.y<0 ||
@@ -3916,7 +3945,9 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
             } else if(bytes<eye.sample.size()) std::memcpy(eye.sample.data(),pixels,bytes);
             else StockEyeContinuity::sample(eye.sample,pixels,r.width,r.height);
             if(menu && host_menu)
-                eye.menu_painted=paint_stock_menu(menu, left_scene, eye.scene);
+                eye.menu_painted=mono ? StockSettingsMenu::paint(menu,
+                    {static_cast<std::byte*>(upload.mapped),bytes},1,upload.format,upload.extent,eye.scene) :
+                    paint_stock_menu(menu,left_scene,eye.scene);
         });
         if(!readback_receipt_current(r) || (atlas::enabled() && !r.eye && !eye.paired_atlas)) return false;
         eye.schedule=r.pose.schedule;
@@ -3931,20 +3962,28 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
             const auto& q=r.pose.relative_poses[i].orientation;
             eye.shot.eyes[i]={{p.x,p.y,p.z},{q.x,q.y,q.z,q.w}};
         }
+        eye.centered_mono=mono;
         upload.stock[r.eye]=eye;
         if(single) {
-            // Both views share the same acquired image, staging allocation,
-            // command stream and camera lease. Only their pixel regions differ.
+            // One source transaction: two tiles for Native, one full-width
+            // picture for Mono. Never manufacture a second camera receipt.
             auto& frame=*m_private_schedule;
-            if(!eye.paired_atlas || !other.sampled || !m_private_pair.retire_packed_source(r)) return false;
-            other.scene=eye.scene;
-            other.schedule=eye.schedule;
-            other.pair=eye.pair;
-            other.paired_atlas=true;
-            other.lane=eye.lane;
-            other.shot=eye.shot;
+            if(mono) {
+                if(!frame.mono_projection || !frame.mono_projection->matches(r.rendered_fov) ||
+                   !eye.sampled || !eye.scene.extent.width || !eye.scene.extent.height || eye.paired_atlas) return false;
+                other=eye;
+            } else {
+                if(!eye.paired_atlas || !other.sampled) return false;
+                other.scene=eye.scene;
+                other.schedule=eye.schedule;
+                other.pair=eye.pair;
+                other.paired_atlas=true;
+                other.lane=eye.lane;
+                other.shot=eye.shot;
+            }
+            if(!m_private_pair.retire_single_source(r)) return false;
             upload.stock[1]=other;
-            frame.atlas_source=r;
+            frame.single_source=r;
             frame.captured_eyes=3;
             frame.captured=true;
             frame.leases[0]->live.store(false,std::memory_order_release);
@@ -4238,7 +4277,7 @@ VkResult OpenXRRuntime::stock_copy_status_locked(const StockReadback& slot,int p
     using namespace std::chrono;
     const auto& c=m_game_scene_capture;
     const auto ready=c.get_fence_status(c.device,slot.fence);
-    const bool single=slot.gpu_copy && atlas::single();
+    const bool single=slot.gpu_copy && stock_single_source();
     if(ready!=VK_NOT_READY || present_status!=1 || !slot.serial || slot.poisoned ||
         !slot.receipt || slot.receipt->eye!=(single ? 0 : 1) || !c.wait_for_fences ||
         !m_private_schedule || !m_private_schedule->delivery_paced || m_private_schedule->captured_eyes!=(single ? 0 : 1))
@@ -4248,7 +4287,7 @@ VkResult OpenXRRuntime::stock_copy_status_locked(const StockReadback& slot,int p
     // on the actual right copy. Never borrow from the delivery guard.
     const auto start=steady_clock::now();
     const auto slack=m_private_schedule->stock_expiry-start;
-    // A packed pair finishes on its only producer. A GPU lane no longer
+    // A Native or Mono frame finishes on its only producer. A GPU lane no longer
     // needs to reserve time for the CPU's full image copy after that fence.
     const auto tail=slot.gpu_copy ? 2500us : duration_cast<microseconds>(m_delivery_monitor.assist_start(start));
     if(!m_stock_fence_assist.available(start,slot.queued,slot.serial,slack,tail,slot.gpu_copy) ||
@@ -4424,7 +4463,7 @@ void OpenXRRuntime::finish_stock_copies() {
                 // fails the pre-Wait guard. The final check still runs after
                 // staging for every admitted pair.
                 const bool too_late=state==1 && ready==VK_SUCCESS && m_private_schedule &&
-                    (eye || atlas::single() || m_private_schedule->stock_queued_eyes==3) &&
+                    (eye || stock_single_source() || m_private_schedule->stock_queued_eyes==3) &&
                     m_private_schedule->delivery_paced && readback_receipt_current(r) &&
                     Clock::now()+m_stock_delivery_budget.guard(m_private_schedule->state.predictedDisplayPeriod)
                         >=m_private_schedule->stock_expiry;
@@ -4723,7 +4762,9 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     const bool paired_atlas=stock && atlas::enabled() && m_scene_upload.stock[0].paired_atlas &&
         m_scene_upload.stock[0].schedule==m_scene_upload.stock[1].schedule &&
         m_scene_upload.stock[0].pair==m_scene_upload.stock[1].pair;
-    if(paired_atlas) scene=m_scene_upload.stock[0].scene;
+    const bool mono=stock && stock_mono();
+    const bool shared=paired_atlas || mono;
+    if(shared) scene=m_scene_upload.stock[0].scene;
     const auto source=m_scene_upload.extent;
     if(!scene.extent.width || !scene.extent.height || scene.offset.x<0 || scene.offset.y<0 ||
         scene.extent.width>source.width || scene.extent.height>source.height ||
@@ -4779,8 +4820,8 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     const auto xr_access=direct_resolve ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT;
     if(stock) {
         if(!handoff.add(m_scene_upload.stock[0].lane) ||
-           (!paired_atlas && !handoff.add(m_scene_upload.stock[1].lane)) ||
-           (paired_atlas && m_scene_upload.stock[0].lane!=m_scene_upload.stock[1].lane)) return false;
+           (!shared && !handoff.add(m_scene_upload.stock[1].lane)) ||
+           (shared && m_scene_upload.stock[0].lane!=m_scene_upload.stock[1].lane)) return false;
         for(uint32_t n=0;n<handoff.count;++n)
             gpu::Lane::transfer(handoff.pins[n]->xr,m_vk_cmd_pipeline_barrier,m_command_buffer,true,xr_access);
     }
@@ -4795,9 +4836,9 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         for(unsigned i=0;i<2;++i) {
             const auto& lane=m_scene_upload.stock[i].lane;
             inputs[i]=lane ? lane->xr.buffer : m_scene_upload.buffer;
-            offsets[i]=lane || paired_atlas ? 0 : i*m_scene_upload.byte_size;
+            offsets[i]=lane || shared ? 0 : i*m_scene_upload.byte_size;
         }
-        m_resolve.record(m_command_buffer,inputs,offsets,paired_atlas,shape,direct_resolve);
+        m_resolve.record(m_command_buffer,inputs,offsets,paired_atlas,shape,direct_resolve,mono);
     }
     // The intermediate image is reused only after the previous eye's blit
     // has finished reading it. Both eye swapchains remain acquired throughout.
@@ -4809,7 +4850,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         staging_to_copy.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         staging_to_copy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         staging_to_copy.buffer = m_scene_upload.buffer;
-        staging_to_copy.offset = paired_atlas ? 0 : eye*m_scene_upload.byte_size;
+        staging_to_copy.offset = shared ? 0 : eye*m_scene_upload.byte_size;
         const auto* gpu_source=stock ? m_scene_upload.stock[eye].lane.get() : nullptr;
         if(gpu_source) {
             staging_to_copy.buffer=gpu_source->xr.buffer;
@@ -4844,7 +4885,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         upload_region.imageExtent={source.width,source.height,1};
         if(resolve) {
             staging_to_copy.buffer=m_resolve.result;
-            upload_region.bufferOffset=eye*m_scene_upload.byte_size;
+            upload_region.bufferOffset=mono ? 0 : eye*m_scene_upload.byte_size;
             upload_region.imageExtent={shape.dst_width,shape.height,1};
             written[eye]={int32_t(shape.dst_width),int32_t(shape.height)};
         } else if(direct) {
@@ -4917,7 +4958,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             stats.blended+=shape.reuse;
             stats.wide_tiles+=shape.dst_width>shape.width;
         }
-        stats.host_sources+=(paired_atlas ? 1 : 2)-handoff.count;
+        stats.host_sources+=(shared ? 1 : 2)-handoff.count;
         gpu::Regions regions;
         stats.probe_bytes+=handoff.count*(regions.make(source,paired_atlas) ? regions.bytes : m_scene_upload.byte_size);
         for(auto& entry:m_scene_upload.stock) entry.lane.reset();
@@ -5335,17 +5376,21 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
             m_sequential_scene_bytes[1].size()==m_scene_upload.byte_size);
     const uint64_t display_batch=scheduled && scheduled->shared_stock() && scheduled->leases[1] ?
         scheduled->leases[1]->display_batch.load(std::memory_order_acquire) : 0;
-    const auto* packed=scheduled && scheduled->atlas_source ? &*scheduled->atlas_source : nullptr;
-    if(require_render_receipt && atlas::single()) {
-        if(!packed || !staged || !has_sequential_pair || !m_sequential_projection_valid ||
-           !m_private_pair_active || !m_scene_upload.stock[0].paired_atlas || !m_scene_upload.stock[1].paired_atlas ||
+    const auto* single_receipt=scheduled && scheduled->single_source ? &*scheduled->single_source : nullptr;
+    const bool mono_world=require_render_receipt && stock_mono();
+    if(require_render_receipt && stock_single_source()) {
+        if(!single_receipt || !staged || !has_sequential_pair || !m_sequential_projection_valid ||
+           !m_private_pair_active || !std::ranges::all_of(m_scene_upload.stock,[&](const auto& eye) {
+               return eye.centered_mono==mono_world && eye.paired_atlas!=mono_world;
+           }) || (mono_world && (!scheduled->mono_projection ||
+               !scheduled->mono_projection->matches(single_receipt->rendered_fov))) ||
            !scheduled->captured || !scheduled->leases[0] || scheduled->leases[1] || scheduled->stock_right ||
-           scheduled->stock_queued_eyes!=1 || scheduled->stock_left_acquisition!=packed->acquire_sequence ||
-           scheduled->key.engine_frame!=packed->engine_frame || !scheduled->target->matches(*packed) ||
-           !same_camera_render_pose(packed->pose,scheduled->pose) ||
-           packed->pose.session_epoch!=m_private_session_epoch || packed->pose.space_epoch!=m_private_space_epoch ||
-           frame_state.predictedDisplayTime<packed->pose.display_time ||
-           frame_state.predictedDisplayTime-packed->pose.display_time>maximum_projection_pair_age ||
+           scheduled->stock_queued_eyes!=1 || scheduled->stock_left_acquisition!=single_receipt->acquire_sequence ||
+           scheduled->key.engine_frame!=single_receipt->engine_frame || !scheduled->target->matches(*single_receipt) ||
+           !same_camera_render_pose(single_receipt->pose,scheduled->pose) ||
+           single_receipt->pose.session_epoch!=m_private_session_epoch || single_receipt->pose.space_epoch!=m_private_space_epoch ||
+           frame_state.predictedDisplayTime<single_receipt->pose.display_time ||
+           frame_state.predictedDisplayTime-single_receipt->pose.display_time>maximum_projection_pair_age ||
            std::chrono::steady_clock::now()>=scheduled->stock_expiry) {
             end_empty_frame();return false;
         }
@@ -5573,6 +5618,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
             vertical_half_angle, -vertical_half_angle};
     }
     std::array<XrCompositionLayerProjectionView, 2> projection_views{};
+    bool valid_crops=true;
     for (uint32_t eye = 0; eye < m_swapchains.size(); ++eye) {
         XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         const auto release_result = stock_driver_wait(delivery_paced && m_stock_ahead.has_value(),[&] {
@@ -5597,13 +5643,16 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         projection.subImage.swapchain = m_swapchains[eye].handle;
         projection.subImage.imageRect.offset = XrOffset2Di{0, 0};
         projection.subImage.imageRect.extent = written[eye];
+        if(mono_world && !scheduled->mono_projection->crop(eye,written[eye],projection.subImage.imageRect,projection.fov))
+            valid_crops=false;
     }
+    if(!valid_crops) { end_empty_frame(); return false; }
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     projection.space = m_local_space;
     projection.viewCount = static_cast<uint32_t>(projection_views.size());
     projection.views = projection_views.data();
     XrCompositionLayerQuad ui_quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    const bool stock_pair=require_render_receipt && (packed || (m_private_pair.complete() &&
+    const bool stock_pair=require_render_receipt && (single_receipt || (m_private_pair.complete() &&
         (*m_private_pair.complete())[0].stock_scene()));
     // Never overlay the retained pause/menu frame on stereo. Only the
     // settings pixels may be sent as a second layer on a stock pair.
@@ -5617,9 +5666,12 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
     }
     const bool ui_ready=ui_uploaded && (settings ?
         make_settings_quad(scheduled->stock_unfitted_views.value_or(views),ui_quad) : make_ui_quad(views,ui_quad));
+    StockMonoUi ui;
+    const bool projected=mono_world && ui_ready && m_mono_project_ui && scheduled->stock_unfitted_views &&
+        ui.project(ui_quad,*scheduled->stock_unfitted_views,m_local_space,m_view_space,m_ui_width,m_ui_height);
     std::array<const XrCompositionLayerBaseHeader*, 2> layers{
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
-        ui_ready
+        projected ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui.layer) : ui_ready
             ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui_quad)
             : nullptr,
     };
@@ -5683,16 +5735,27 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
     }
     if (end_result != XR_SUCCESS) {
         log_xr_result("xrEndFrame(scene)", end_result);
+        if(projected && StockMonoUi::rejected(end_result)) {
+            m_mono_project_ui=false;
+            clear_private_camera_frames();
+            log::write(log::Level::Warning,"Mono: settings projection rejected; using runtime quads next frame");
+            return false;
+        }
         if (scheduled && XR_FAILED(end_result)) {m_private_schedule_failed=true;clear_private_camera_frames();}
         return false;
     }
-    if(require_render_receipt && has_sequential_pair && (packed || m_private_pair.complete())) {
-        // A packed pair has one source transaction. Do not count two render
+    if(mono_world && ui_ready && !m_mono_settings_logged) {
+        m_mono_settings_logged=true;
+        log::write(log::Level::Info,projected ? "Mono settings accepted: per-eye projection" :
+            "Mono settings accepted: runtime quad");
+    }
+    if(require_render_receipt && has_sequential_pair && (single_receipt || m_private_pair.complete())) {
+        // Native and Mono have one source transaction. Do not count two render
         // passes or attribute the second tile to a nonexistent next tick.
-        const auto pair=packed ? std::span<const CameraRenderReceipt>(packed,1) :
+        const auto pair=single_receipt ? std::span<const CameraRenderReceipt>(single_receipt,1) :
             std::span<const CameraRenderReceipt>(*m_private_pair.complete());
         const std::array<uint64_t,3> key{m_private_session_epoch,m_private_space_epoch,pair[0].camera_cut};
-        const auto* right=scheduled ? scheduled->owner(packed ? 0 : 1) : nullptr;
+        const auto* right=scheduled ? scheduled->owner(single_receipt ? 0 : 1) : nullptr;
         const bool current_output=(!scheduled || (right && right->engine_frame==pair.back().engine_frame &&
             same_camera_render_pose(scheduled->pose,pair.back().pose))) &&
             std::ranges::all_of(pair,[](const auto& r) {
@@ -5704,7 +5767,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         if(current_output && pair[0].stock_scene()) {
             if(scheduled && scheduled->shared_stock()) {
                 m_stock_display_kind=StockFrameKind::World;
-                m_stock_outcomes.same_update+=display_batch!=0 || packed;
+                m_stock_outcomes.same_update+=display_batch!=0 || single_receipt;
                 if(display_batch && stock_display_launch.load(std::memory_order_relaxed)!=StockDisplayLaunch::Headset &&
                    StockPairedViewport::sample(pair[0].pair)) try {
                     const auto key_for=[&](unsigned eye) {
@@ -5738,8 +5801,9 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                 if(!delivery_paced) m_released_stock_projection=ReleasedStockProjection{projection_views,m_local_space,
                     m_private_session_epoch,m_private_space_epoch,pair[0].camera_cut,
                     frame_state.predictedDisplayTime,scheduled->stock_expiry,
-                    packed ? 0 : scheduled->claim_us[1]-scheduled->claim_us[0],
-                    settings && ui_ready ? std::optional{ui_quad} : std::nullopt};
+                    single_receipt ? 0 : scheduled->claim_us[1]-scheduled->claim_us[0],
+                    settings && ui_ready ? std::optional{ui_quad} : std::nullopt,
+                    projected ? scheduled->stock_unfitted_views : std::nullopt};
             }
             if(scheduled && scheduled->shared_stock() && m_stock_outcomes.last_pair!=pair[0].pair && pair[0].pair) {
                 const auto delivered=std::chrono::steady_clock::now();
@@ -5748,7 +5812,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                 const char outcome=age>std::chrono::nanoseconds(maximum_projection_pair_age) ? 'L' : 'T';
                 m_resolve.history.delivered(pair[0].pose.schedule,pair[0].engine_frame,staged && outcome=='T');
                 trace_stock_pair(*scheduled,outcome,delivered);
-                const auto tail=packed ? 0 : 1;
+                const auto tail=single_receipt ? 0 : 1;
                 m_delivery_monitor.record(scheduled->pose.schedule,outcome,
                     scheduled->claim_us[tail],scheduled->queued_us[tail],us,delivered);
                 if(age>std::chrono::nanoseconds(maximum_projection_pair_age)) {
@@ -5767,9 +5831,9 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                         const auto id=pair[0].pair;
                         const auto& marks=m_stock_hud_marks[id%m_stock_hud_marks.size()];
                         const bool gl=marks[0].grade.load(std::memory_order_relaxed)==id;
-                        const bool gr=packed ? gl : marks[1].grade.load(std::memory_order_relaxed)==id;
+                        const bool gr=single_receipt ? gl : marks[1].grade.load(std::memory_order_relaxed)==id;
                         const bool sl=marks[0].subtitle.load(std::memory_order_relaxed)==id;
-                        const bool sr=marks[1].subtitle.load(std::memory_order_relaxed)==id;
+                        const bool sr=mono_world ? sl : marks[1].subtitle.load(std::memory_order_relaxed)==id;
                         o.grade_pairs+=gl && gr;
                         o.grade_split+=gl!=gr;
                         for(const auto& mark:marks) o.immediate_eyes+=mark.immediate.load(std::memory_order_relaxed)==id;
@@ -5779,7 +5843,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                         using Event=StockSubtitleContinuity::Event;
                         const auto event=m_stock_subtitles.observe(pair[0].engine_frame,pair.back().engine_frame,
                             pair[0].camera_cut,gl && gr ? uint8_t(unsigned(sl)+2u*unsigned(sr)) : uint8_t(4),
-                            packed!=nullptr);
+                            single_receipt!=nullptr);
                         o.subtitle_edges+=event==Event::Edge;
                         o.subtitle_holes+=event==Event::Hole;
                         o.subtitle_other+=event==Event::Other;
@@ -5793,7 +5857,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                     const auto& eyes=m_scene_upload.stock;
                     if(staged && (eyes[1].menu_painted || (settings && ui_ready))) ++o.menu_pairs;
                     if(staged && eyes[0].sampled==eyes[0].sample.size() && eyes[1].sampled==eyes[1].sample.size()) {
-                        if(scheduled->stock_rmb_eyes==(packed ? 1u : 3u)) {
+                        if(scheduled->stock_rmb_eyes==(single_receipt ? 1u : 3u)) {
                             const auto format=m_scene_upload.format;
                             const bool bgra=format==VK_FORMAT_B8G8R8A8_SRGB || format==VK_FORMAT_B8G8R8A8_UNORM;
                             ++o.rmb_pairs;
@@ -5802,7 +5866,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                         } else if(scheduled->stock_rmb_eyes) ++o.rmb_edges;
                         const auto rect=stock_common_rect(m_scene_upload.extent,eyes[0].scene,eyes[1].scene);
                         m_stock_continuity.observe({pair[0].camera_cut,pair[0].engine_frame,pair[0].width,pair[0].height,
-                            rect.extent.width,rect.extent.height,rect.offset.x,rect.offset.y,packed ? 1u : 2u},
+                            rect.extent.width,rect.extent.height,rect.offset.x,rect.offset.y,single_receipt ? 1u : 2u},
                             eyes[0].sample,eyes[1].sample,o.tiles);
                     }
                     if(o.last_timely!=std::chrono::steady_clock::time_point{})
@@ -5825,11 +5889,17 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         }
         // Report one successful pair end-to-end. A desktop size request,
         // an intermediate raster or an upscaled XR texture alone is not proof.
-        if(current_output && packed && (resumed || new_cut || packed->pair%90==0)) try {
+        if(current_output && single_receipt && (resumed || new_cut || single_receipt->pair%90==0)) try {
             const auto& eye=m_scene_upload.stock[0];
             const auto& l=projection_views[0].subImage.imageRect.extent;
             const auto& r=projection_views[1].subImage.imageRect.extent;
-            if(eye.paired_atlas && eye.pair==packed->pair && eye.schedule==packed->pose.schedule) {
+            if(mono_world) {
+                std::ostringstream msg;
+                msg<<"Mono delivered: pair="<<eye.pair<<" source="<<eye.scene.extent.width<<'x'<<eye.scene.extent.height
+                   <<" xrLeft="<<l.width<<'x'<<l.height<<" xrRight="<<r.width<<'x'<<r.height
+                   <<" centered=1 uiFit="<<single_receipt->pose.mono_hud_fit;
+                log::write(log::Level::Info,msg.str());
+            } else if(eye.paired_atlas && eye.pair==single_receipt->pair && eye.schedule==single_receipt->pose.schedule) {
                 std::ostringstream msg;
                 msg<<"Native delivered: pair="<<eye.pair<<" depthEye="<<eye.world_depth.width<<'x'<<eye.world_depth.height
                     <<" colorEye="<<eye.world_color.width<<'x'<<eye.world_color.height
@@ -5840,9 +5910,10 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         } catch(...) {}
         if(current_output && (resumed || new_cut || (!m_logged_followup_pair && pair[0].pair!=m_first_logged_pair))) try {
             std::ostringstream out;
-            out<<"OpenXR accepted "<<(packed ? "native atlas" : display_batch ? "stock sync" : pair[0].stock_scene() ? "stock AFR" : "private")
+            out<<"OpenXR accepted "<<(mono_world ? "tracked mono" : single_receipt ? "native atlas" : display_batch ? "stock sync" : pair[0].stock_scene() ? "stock AFR" : "private")
                <<" projection pair="<<pair[0].pair<<" cut="<<pair[0].camera_cut;
-            if(packed) out<<" route=single-frame tick="<<packed->engine_frame<<" sourceImages=1"
+            if(mono_world) out<<" route=mono tick="<<single_receipt->engine_frame<<" sourceImages=1 scenes=1 views=2";
+            else if(single_receipt) out<<" route=single-frame tick="<<single_receipt->engine_frame<<" sourceImages=1"
                 <<" tiles="<<m_scene_upload.stock[0].scene.extent.width/2<<'x'<<m_scene_upload.stock[0].scene.extent.height
                 <<" secondSwapchain="<<m_swapchains[1].handle<<" secondImageIndex="<<acquired[1];
             if(display_batch) out<<" route=synced-sequential batch="<<display_batch
@@ -5914,7 +5985,8 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         m_sequential_scene_logged = true;
         log::write(
             log::Level::Info,
-            packed ? "OpenXR is presenting a single rendered Detroit image with independently rasterized left/right tiles" :
+            mono_world ? "OpenXR is presenting one tracked centered Detroit view with calibrated Mono crops" :
+            single_receipt ? "OpenXR is presenting a single rendered Detroit image with independently rasterized left/right tiles" :
             require_render_receipt && m_private_pair.complete() &&
                 (*m_private_pair.complete())[0].cadence==CameraRenderCadence::AlternateSimulation
                 ? "OpenXR is presenting a receipt-backed alternating-engine-frame (AFR) pair; simulation is not synchronized between eyes"
@@ -5992,7 +6064,12 @@ bool OpenXRRuntime::end_quad_frame_locked(const XrFrameState& frame,const std::a
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     const bool have_ui=views && upload_ui_overlay() && make_ui_quad(*views,quad);
     if (!ready() || !m_session_running) return false;
-    const XrCompositionLayerBaseHeader* layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    StockMonoUi ui;
+    const bool projected=have_ui && m_mono_project_ui &&
+        ui.project(quad,*views,m_local_space,m_view_space,m_ui_width,m_ui_height);
+    const XrCompositionLayerBaseHeader* layer=projected ?
+        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui.layer) :
+        reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = frame.predictedDisplayTime;
     end.environmentBlendMode = m_environment_blend_mode;
@@ -6000,6 +6077,11 @@ bool OpenXRRuntime::end_quad_frame_locked(const XrFrameState& frame,const std::a
     end.layers = have_ui ? &layer : nullptr;
     if(!have_ui && frame.shouldRender && m_stock_display_serial) ++m_stock_outcomes.empty;
     const auto result = m_end_frame(m_session, &end);
+    if(projected && StockMonoUi::rejected(result)) {
+        m_mono_project_ui=false;
+        log_xr_result("Mono panel projection rejected; reverting to runtime quad",result);
+        return false;
+    }
     if (XR_FAILED(result)) { m_private_schedule_failed = true; return false; }
     if (result!=XR_SUCCESS || !have_ui) return false;
     if(m_stock_display_serial && m_stock_display_kind!=StockFrameKind::World) {
@@ -6009,7 +6091,8 @@ bool OpenXRRuntime::end_quad_frame_locked(const XrFrameState& frame,const std::a
     if (!m_ui_logged) {
         m_ui_logged=true;
         std::ostringstream receipt;
-        receipt<<"OpenXR accepted Detroit's UI-only quad in "<<(m_ui_quad_head_locked ? "VIEW" : "LOCAL")
+        receipt<<"OpenXR accepted Detroit's UI-only "<<(projected ? "per-eye projection" : "quad")
+               <<" in "<<(m_ui_quad_head_locked ? "VIEW" : "LOCAL")
                <<" space; xrEndFrame=XR_SUCCESS layers=1 sequence="<<m_ui_capture_sequence
                <<" extent="<<quad.subImage.imageRect.extent.width<<'x'<<quad.subImage.imageRect.extent.height
                <<" content="<<(m_stock_display_serial ? (m_stock_display_kind==StockFrameKind::Recovery ?

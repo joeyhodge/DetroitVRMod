@@ -25,7 +25,7 @@ $files=@(
     'layers/DetroitVRLayer.dll','layers/DetroitVRLayer.json','layers/openxr_loader.dll'
     'layers/DetroitVRHeadset.exe','layers/ImGui-LICENSE.txt','layers/OpenXR-LICENSE.txt'
 )
-foreach ($mode in 'OpenXR','SteamVR','WMR','Simulator','Native','Synced','AFR') {$files+="Start-$mode.cmd"}
+foreach ($mode in 'OpenXR','SteamVR','WMR','Simulator','Native','Synced','AFR','Mono') {$files+="Start-$mode.cmd"}
 foreach ($name in 'DetroitVR','OpenVR','SafetyHook','SPIRV-Reflect','Vulkan-Headers','GLM','VMA','Zycore','Zydis','JsonCpp') {
     $files+="licenses/$name.txt"
 }
@@ -40,10 +40,10 @@ $profile=Get-PackageHash "$root\detroitvr.toml"
 if (!(Select-String -LiteralPath "$root\Launch.ps1" -SimpleMatch $profile -Quiet)) {throw 'Base profile does not match launcher'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $dest=[IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)).FullName
-$name='DetroitVR-r135-win64-'+$Revision.Substring(0,12)+'.zip'
+$name='DetroitVR-r136-win64-'+$Revision.Substring(0,12)+'.zip'
 $target=Join-Path $dest $name
 $temp="$target.$([Guid]::NewGuid().ToString('N')).tmp"
-$metadata=[ordered]@{series='r135';revision=$Revision;platform='windows-x64';configuration='Release';vulkanSDK=$SdkVersion;profileSHA256=$profile}
+$metadata=[ordered]@{series='r136';revision=$Revision;platform='windows-x64';configuration='Release';vulkanSDK=$SdkVersion;profileSHA256=$profile}
 try {
     $zip=[IO.Compression.ZipFile]::Open($temp,'Create')
     try {

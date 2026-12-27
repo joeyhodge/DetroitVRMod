@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[ref]$errors)
 if ($errors) {throw $errors[0]}
-foreach ($name in 'New-DetroitLaunch','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility',
+foreach ($name in 'New-DetroitLaunch','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
          'Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
     if (!$fn) {throw "Missing launcher function: $name"}
@@ -20,6 +20,8 @@ $layer=@{name='VK_LAYER_DETROIT_VR'}
 $runtime=Join-Path $PSScriptRoot 'steamxr_win64.json'
 $env:XR_RUNTIME_JSON='old.json'
 $env:DETROITVR_WMR_SYNC='1'
+$env:DETROITVR_WMR_MONO='1'
+$env:DETROITVR_MONO_UI='1'
 $env:DETROITVR_STEAMVR='1'
 $env:DETROITVR_OPENXR_MODE='Native'
 $env:DETROITVR_PROFILE_ID='old'
@@ -27,9 +29,18 @@ $env:SIMXR_AUTOMATION_ONLY='1'
 foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
     $sim=$Mode -eq 'Simulator'
     if ($sim) {$runtime=Join-Path $PSScriptRoot 'openxr_simulator.json'}
-    foreach ($renderer in 'Native','Synced','AFR') {
+    foreach ($renderer in 'Native','Synced','AFR','Mono') {
+        $MonoUI='Quad'
         $start=New-DetroitLaunch $renderer
         $v=$start.EnvironmentVariables
+        $MonoUI='Projection'
+        $alternate=New-DetroitLaunch $renderer
+        if ($v['DETROITVR_MONO_UI'] -or
+            ($alternate.EnvironmentVariables['DETROITVR_MONO_UI'] -eq '1') -ne ($renderer -eq 'Mono') -or
+            ($v['DETROITVR_WMR_MONO'] -eq '1') -ne ($Mode -eq 'WMR' -and $renderer -eq 'Mono') -or
+            ($v['DETROITVR_SIMULATOR_REPEAT'] -eq 'mono') -ne ($sim -and $renderer -eq 'Mono')) {
+            throw "Mono UI or runtime isolation: $Mode / $renderer"
+        }
         $pinned=$Mode -eq 'SteamVR'
         $generic=$pinned -or $Mode -eq 'OpenXR'
         if ($start.UseShellExecute -or $v['DETROITVR_PROFILE_ID'] -or
@@ -49,7 +60,7 @@ foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
 }
 $env:DETROITVR_CLARITY='1'
 foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive','Clarity') {
-    foreach($renderer in 'Native','Synced','AFR') {
+    foreach($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
         if (($e['DETROITVR_ADAPTIVE_COLOR'] -eq '1') -ne ($Resolve -eq 'Adaptive') -or
             ($e['DETROITVR_CLARITY'] -eq '1') -ne ($Resolve -eq 'Clarity') -or
@@ -63,7 +74,7 @@ if ($env:XR_RUNTIME_JSON -ne 'old.json') {throw 'Launcher changed its parent run
 
 $env:DETROITVR_SCENE_PERCENT='180'
 foreach ($SceneScale in 'Game','110','120','125','150') {
-    foreach ($renderer in 'Native','Synced','AFR') {
+    foreach ($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
         if ($SceneScale -eq 'Game') {
             if ($e['DETROITVR_SCENE_PERCENT']) {throw 'Inherited scene scale'}
@@ -76,7 +87,7 @@ $ProbeOnly=$false
 $SceneScale='Game'
 $env:DETROITVR_NATIVE_OUTPUT='1440'
 foreach($NativeOutput in 'Desktop','1296','1440') {
-    foreach($renderer in 'Native','Synced','AFR') {
+    foreach($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
         if ($renderer -eq 'Native' -and $NativeOutput -ne 'Desktop') {
             if ($e['DETROITVR_NATIVE_OUTPUT'] -ne $NativeOutput -or $e['DETROITVR_SCENE_PERCENT']) {
@@ -131,6 +142,7 @@ try {
 }
 
 $state=@{}
+$mono=$false
 $fade='Stock XR interval ms=2001 panels=0 newAfrPairs=59 matchedPairs=0 darkSample=59 equalRgbSample=59 empty=0'
 $lit=$fade.Replace('Sample=59','Sample=0')
 if (Get-DetroitStockDeliveryIssue $fade) {throw 'Brightness is not delivery failure'}
@@ -142,4 +154,11 @@ if ((Get-DetroitStockVisibility $fade $state) -notlike 'Dark eye samples*') {thr
 $state=@{}
 1..4 | ForEach-Object {$notice=Get-DetroitStockVisibility $fade $state}
 if ($notice -notlike 'Dark eye samples*') {throw 'Persistent darkness missed'}
+$mono=$true
+$one=$fade.Replace('darkSample=59','darkSample=0')
+if ((Get-DetroitStockVisibility $one @{}) -notlike 'Centered source*') {throw 'Expected equal Mono samples'}
+$stats=$one.Replace('panels=0','panels=0 recovery=0')+' longestGapUs=170000 menuOpens=1 menuRequested=1 menuPairs=57 menuQuadUploads=0 rmbPairs=4'
+$out=(Get-DetroitStockObservations $stats @{}) -join ' '
+if ($out -notmatch 'Quick settings.*centered' -or $out -notmatch 'Right-click sampled' -or
+    $out -notmatch '170 ms' -or $out -match 'stereo') {throw "Wrong Mono diagnostics: $out"}
 if (!(Get-DetroitStockTerminalIssue 'OpenXR refused: runtime or headset changed after preflight')) {throw 'Lost startup failure'}

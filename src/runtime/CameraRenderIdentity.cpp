@@ -55,7 +55,7 @@ bool same_camera_render_pose(const CameraRenderPose& a, const CameraRenderPose& 
             x.orientation.x == y.orientation.x && x.orientation.y == y.orientation.y &&
             x.orientation.z == y.orientation.z && x.orientation.w == y.orientation.w;
     };
-    if (a.calibration!=b.calibration || a.session_epoch != b.session_epoch || a.space_epoch != b.space_epoch || a.schedule != b.schedule ||
+    if (a.mono_hud_fit!=b.mono_hud_fit || a.calibration!=b.calibration || a.session_epoch != b.session_epoch || a.space_epoch != b.space_epoch || a.schedule != b.schedule ||
         a.sequence != b.sequence || a.display_time != b.display_time || a.flags != b.flags) return false;
     for (size_t eye = 0; eye < 2; ++eye) {
         const auto& x = a.views[eye].fov; const auto& y = b.views[eye].fov;
@@ -67,7 +67,7 @@ bool same_camera_render_pose(const CameraRenderPose& a, const CameraRenderPose& 
 }
 
 bool valid_camera_render_pose(const CameraRenderPose& p) noexcept {
-    if(!p.calibration.valid()) return false;
+    if(!p.calibration.valid() || !(p.mono_hud_fit>0 && p.mono_hud_fit<=1)) return false;
     constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     if (!p.session_epoch || !p.space_epoch || !p.sequence || p.display_time <= 0 || (p.flags & required) != required) return false;
     for (uint32_t eye = 0; eye < 2; ++eye) {
@@ -170,7 +170,7 @@ CameraPairResult CameraRenderPair::commit(const CameraRenderReceipt& r) noexcept
     return result;
 }
 
-bool CameraRenderPair::retire_packed_source(const CameraRenderReceipt& r) noexcept {
+bool CameraRenderPair::retire_single_source(const CameraRenderReceipt& r) noexcept {
     if(!r.stock_shared_pose || !r.image_generation || !r.output_execution || m_left || m_complete ||
        inspect(r)!=CameraPairResult::PendingLeft) return false;
     m_last_pair=r.pair;

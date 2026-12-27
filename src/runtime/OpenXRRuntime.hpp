@@ -4,6 +4,7 @@
 #include "runtime/StockEyeContinuity.hpp"
 #include "runtime/StockEyeResolve.hpp"
 #include "runtime/StockFraming.hpp"
+#include "runtime/StockMono.hpp"
 #include "runtime/StockSettingsMenu.hpp"
 
 #ifndef XR_USE_PLATFORM_WIN32
@@ -420,6 +421,7 @@ private:
     std::atomic_bool m_presentation_ready{};
     bool m_vulkan_enable2{};
     bool m_native_optics_warning{};
+    bool m_mono_project_ui{},m_mono_settings_logged{};
     bool m_failure_logged{};
     bool m_initialization_failed{};
     bool m_smoke_logged{};
@@ -547,7 +549,8 @@ private:
         std::optional<ScheduledEyeTarget> target;
         std::optional<CameraFrameKey> stock_right;
         // A packed render owns one camera transaction, not two AFR receipts.
-        std::optional<CameraRenderReceipt> atlas_source;
+        std::optional<CameraRenderReceipt> single_source;
+        std::optional<StockMonoProjection> mono_projection;
         std::chrono::steady_clock::time_point stock_sampled{};
         std::chrono::steady_clock::time_point stock_expiry{};
         std::array<int64_t,2> claim_us{},queued_us{};
@@ -835,6 +838,7 @@ private:
         std::chrono::steady_clock::time_point expiry{};
         int64_t eye_spacing_us{};
         std::optional<XrCompositionLayerQuad> settings;
+        std::optional<std::array<XrView,2>> settings_optics;
     };
     std::optional<ReleasedStockProjection> m_released_stock_projection;
     XrDuration stock_age_limit() const noexcept;
@@ -942,6 +946,7 @@ private:
             size_t sampled{};
             bool menu_painted{};
             bool paired_atlas{};
+            bool centered_mono{};
         };
         std::array<StagedEye,2> stock{};
     };

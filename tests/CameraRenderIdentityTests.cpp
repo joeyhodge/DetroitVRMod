@@ -202,18 +202,18 @@ int main() {
         if(fault==5) invalid.output_execution=0;
         if(fault==6) invalid.camera_cut++;
         pair.reset();
-        require(!pair.retire_packed_source(invalid),"packed source rejects incomplete or mismatched display evidence");
-        require(pair.retire_packed_source(packed),"one acquired image retires both regions without a second receipt");
-        require(!pair.retire_packed_source(packed),"cannot resubmit one packed display");
+        require(!pair.retire_single_source(invalid),"packed source rejects incomplete or mismatched display evidence");
+        require(pair.retire_single_source(packed),"one acquired image retires both regions without a second receipt");
+        require(!pair.retire_single_source(packed),"cannot resubmit one packed display");
         auto next=packed;
         ++next.pair;
-        require(!pair.retire_packed_source(next),"later pair cannot reuse a previous acquisition");
+        require(!pair.retire_single_source(next),"later pair cannot reuse a previous acquisition");
         ++next.acquire_sequence;++next.engine_frame;
-        require(pair.retire_packed_source(next),"next packed source can follow immediately");
+        require(pair.retire_single_source(next),"next packed source can follow immediately");
     }
     pair.reset();
     require(pair.commit(stock_left)==CameraPairResult::PendingLeft,"stock left retains a complete matrix witness");
-    require(!pair.retire_packed_source(packed),"packed retirement cannot displace a pending normal pair");
+    require(!pair.retire_single_source(packed),"packed retirement cannot displace a pending normal pair");
     require(pair.commit(scheduled_right)==CameraPairResult::Rejected,"stock left never pairs with a private right");
     auto missing_writer=stock_right;missing_writer.stock_matrix_writer={};
     require(pair.commit(missing_writer)==CameraPairResult::Rejected,"partial stock witness never pairs");

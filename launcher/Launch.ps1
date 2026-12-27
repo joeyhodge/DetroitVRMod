@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('OpenXR','SteamVR','WMR','Simulator')][string]$Mode='OpenXR',
-    [ValidateSet('Ask','Native','Synced','AFR')][string]$Stereo='Ask',
+    [ValidateSet('Ask','Native','Synced','AFR','Mono')][string]$Stereo='Ask',
+    [ValidateSet('Quad','Projection')][string]$MonoUI='Quad',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
     [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity')][string]$Resolve='Balanced',
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
@@ -17,6 +18,7 @@ param(
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+if ($MonoUI -ne 'Quad' -and $Stereo -ne 'Mono') {throw 'Per-eye UI projection needs -Stereo Mono.'}
 if ($SampleAtlas -and (!$sim -or $Stereo -ne 'Native')) {throw 'Use -SampleAtlas only with -Mode Simulator -Stereo Native.'}
 if ($NativeOutput -ne 'Desktop' -and ($Stereo -ne 'Native' -or $SceneScale -ne 'Game')) {
     throw 'High resolution Native output needs Native stereo and Scene scale = Game setting.'
@@ -208,13 +210,15 @@ if (!$CheckOnly -and !$ProbeOnly -and $Stereo -eq 'Ask') {
     Write-Host '1  Native (experimental)   Two tiles in one frame'
     Write-Host '2  Synced Sequential       Two render passes on one game update'
     Write-Host '3  AFR                     Eyes on consecutive game updates'
+    Write-Host '4  Mono (experimental)     One tracked view, no binocular scene depth'
     while ($Stereo -eq 'Ask') {
-        $answer=Read-Host 'Choose 1, 2 or 3 and press Enter (Q cancels)'
+        $answer=Read-Host 'Choose 1, 2, 3 or 4 and press Enter (Q cancels)'
         if ($null -eq $answer -or ([Console]::IsInputRedirected -and !$answer)) {return}
         switch ($answer.Trim()) {
             '1' {$Stereo='Native'}
             '2' {$Stereo='Synced'}
             '3' {$Stereo='AFR'}
+            '4' {$Stereo='Mono'}
             'Q' {return}
         }
     }
@@ -236,6 +240,7 @@ function New-DetroitLaunch {
     $vars['SteamAppId']='1222140'
     $vars['SteamGameId']='1222140'
     $vars['DETROITVR_CONFIG']=$profilePath
+    if ($render -eq 'Mono' -and $MonoUI -eq 'Projection') {$vars['DETROITVR_MONO_UI']='1'}
     if ($SceneScale -and $SceneScale -ne 'Game' -and !$ProbeOnly) {$vars['DETROITVR_SCENE_PERCENT']=$SceneScale}
     if ($NativeOutput -and $NativeOutput -ne 'Desktop' -and $render -eq 'Native' -and !$ProbeOnly) {
         $vars['DETROITVR_NATIVE_OUTPUT']=$NativeOutput
@@ -262,9 +267,11 @@ function New-DetroitLaunch {
             $vars['DETROITVR_SIMULATOR_TARGETS']='atlas'
             $vars['DETROITVR_SIMULATOR_REPEAT']='single'
         } elseif ($render -eq 'Synced') {$vars['DETROITVR_SIMULATOR_REPEAT']='locked'}
+        elseif ($render -eq 'Mono') {$vars['DETROITVR_SIMULATOR_REPEAT']='mono'}
     } elseif ($Mode -eq 'WMR') {
         if ($render -eq 'Native') {$vars['DETROITVR_WMR_NATIVE']='1'}
         if ($render -eq 'Synced') {$vars['DETROITVR_WMR_SYNC']='1'}
+        if ($render -eq 'Mono') {$vars['DETROITVR_WMR_MONO']='1'}
     } else {
         $vars['DETROITVR_OPENXR_MODE']=$render
         if ($Mode -eq 'SteamVR') {
@@ -308,8 +315,8 @@ function Get-HeadsetProfile([Diagnostics.ProcessStartInfo]$launch) {
 }
 
 # Canonical case matters to the layer even when PowerShell accepted lowercase.
-$renderers=@{Native='native atlas'; Synced='stock sync'; AFR='stock AFR'}
-foreach ($render in 'Native','Synced','AFR') {
+$renderers=@{Native='native atlas'; Synced='stock sync'; AFR='stock AFR'; Mono='tracked mono'}
+foreach ($render in 'Native','Synced','AFR','Mono') {
     if ($Stereo -ne 'Ask' -and $Stereo -ne $render) { continue }
     $start=New-DetroitLaunch $render
     Write-Host "DetroitVR / $Mode / $render"
@@ -340,6 +347,7 @@ $log=$vars['DETROITVR_LOG_PATH']
 $run=Split-Path -Parent $log
 $data=$vars['SIMXR_DATA_DIR']
 $native=$Stereo -eq 'Native'
+$mono=$Stereo -eq 'Mono'
 $accepted='OpenXR accepted '+$renderers[$Stereo]+' projection pair='
 Write-Host 'Insert: settings. F7 then F10: headset. F8: framing. Ctrl+Alt+R: recenter. Exit Detroit to switch renderers.'
 if (!$sim) {Write-Host 'Check the runtime preview before wearing the headset. Stop for flashing or persistent frame warnings.'}
@@ -354,10 +362,10 @@ function Get-DetroitStockTerminalIssue {
         return 'OpenXR startup failed; close Detroit and check the runtime, headset and GPU before retrying'
     }
     if ($Line -match 'Stock AFR recorder stopped:') {
-        return 'Vulkan recorder stopped; the panel cannot return to stereo this session'
+        return 'Vulkan recorder stopped; the panel cannot return to the tracked world this session'
     }
     if ($Line -match 'Private native camera ownership: .*\bquarantined=1\b|Stock eye: .*quarantined|Stock eye probe: (original visibility drained without an applied-eye receipt|fast visibility drained, but that branch has no late-eye receipt)') {
-        return 'camera placement disabled; a working panel is not stereo'
+        return 'camera placement disabled; a working panel does not confirm a tracked view'
     }
 }
 
@@ -377,20 +385,20 @@ function Get-DetroitStockDeliveryIssue {
 
     # An interval can start with good pairs and still end in a long stall.
     if ($Line -match ' longestGapUs=([1-9]\d{6,})\b') {
-        return ('fresh stereo gap {0} ms' -f [Math]::Round([double]$Matches[1] / 1000))
+        return ('fresh world frame gap {0} ms' -f [Math]::Round([double]$Matches[1] / 1000))
     }
     if ($Line -notmatch ' newAfrPairs=0\b') { return }
     if ($Line -match ' recovery=[1-9]\d*\b' -and $Line -match ' selectedR=[1-9]\d*\b' -and
         $Line -match ' (noUploadR|gapIdentity)=[1-9]\d*\b') {
-        return 'recovery without a new stereo pair after eye selection'
+        return 'recovery without a new world frame after eye selection'
     }
     if ($Line -match ' recovery=0\b' -and $Line -match ' (deliveryGuard|expired)=[1-9]\d*\b') {
-        return 'stereo stalled before delivery'
+        return 'world frame stalled before delivery'
     }
 }
 
 # Sample brightness is not an xrEndFrame result. A title fade can contain
-# several seconds of accepted, equally dark pairs in any of the three modes.
+# several seconds of accepted, equally dark pairs in any rendering mode.
 # Never use it to arm, consume or clear the independent delivery warning.
 function Get-DetroitStockVisibility {
     param([string]$Line, [hashtable]$State)
@@ -409,11 +417,12 @@ function Get-DetroitStockVisibility {
         if ($State.DarkMs -eq $ms) {
             return 'Dark opening samples. Keep the headset off and check the preview. A fade can trigger this; stop if unexpected or persistent.'
         }
-    } elseif (!$equal) {
+    } elseif (!$equal -or $mono) {
         if (!$State.Lit -or $State.DarkMs) {
             $State.Lit=$true
             $State.DarkMs=0
             $State.DarkStop=$false
+            if ($mono) {return "Centered source has visible samples ($fresh fresh frames). Verify both views in the preview."}
             return "Both eyes have visible, distinct samples ($fresh fresh pairs). Verify the image in the preview."
         }
     }
@@ -421,7 +430,8 @@ function Get-DetroitStockVisibility {
 
 # Supplemental launcher output. Do not consume the one-shot stop warning
 # for a short hitch, and do not call a menu request a rendered panel.
-function Get-DetroitStockObservations([string]$Line, [hashtable]$State) {
+function Get-DetroitStockObservations {
+    param([string]$Line, [hashtable]$State)
     if ($Line -notmatch 'Stock XR interval ms=') { return }
     if ($Line -match ' menuOpens=(\d+) menuRequested=([01]) menuPairs=(\d+) menuQuadUploads=(\d+)\b') {
         $opened = [long]$Matches[1] -gt 0
@@ -432,7 +442,8 @@ function Get-DetroitStockObservations([string]$Line, [hashtable]$State) {
         if ($opened -or $requested -or $State.MenuWasOpen) {
             if ($pairs -and $State.MenuPaint -ne 'pair') {
                 $State.MenuPaint = 'pair'
-                'Quick settings: drawn on a timely stereo pair (XR only).'
+                if ($mono) {'Quick settings: drawn over the centered world (XR only).'}
+                else {'Quick settings: drawn on a timely stereo pair (XR only).'}
             } elseif (!$pairs -and $uploads -and $State.MenuPaint -ne 'panel') {
                 $State.MenuPaint = 'panel'
                 'Quick settings: uploaded to the XR panel.'
@@ -450,7 +461,8 @@ function Get-DetroitStockObservations([string]$Line, [hashtable]$State) {
     if ($Line -match ' rmbPairs=(\d+)\b') {
         $count = [long]$Matches[1]
         if ($count -and !$State.ButtonPairs) {
-            'Right-click sampled on both copies of a timely stereo pair. Confirm the blue view visually.'
+            if ($mono) {'Right-click sampled on a centered world frame. Confirm the blue view visually.'}
+            else {'Right-click sampled on both copies of a timely stereo pair. Confirm the blue view visually.'}
         }
         $State.ButtonPairs = [long]$State.ButtonPairs + $count
     }
@@ -465,7 +477,7 @@ function Get-DetroitStockObservations([string]$Line, [hashtable]$State) {
         $gap = [long]$Matches[1]
         if ($gap -gt 100000 -and $gap -lt 1000000 -and !$State.ShortGap) {
             $State.ShortGap = $true
-            'Stereo timing: {0} ms without a fresh pair, above the 100 ms target. Check the runtime preview first.' -f [Math]::Round($gap / 1000, 1)
+            'World timing: {0} ms without a fresh frame, above the 100 ms target. Check the runtime preview first.' -f [Math]::Round($gap / 1000, 1)
         }
     }
 }
@@ -528,7 +540,7 @@ try {
                     $deliveryState.NativeSize=$observed
                 }
             }
-            if ($entry -match 'OpenXR requires XR_KHR_|OpenXR refused:|OpenXR bridge initialization failed|Native rejected this eye geometry|OpenXR HMD binding:|No compatible OpenXR|Missing or incompatible openxr_loader') {
+            if ($entry -match 'OpenXR requires XR_KHR_|OpenXR refused:|OpenXR bridge initialization failed|Mono rejected|Mono.*rejected;|Mono settings accepted:|Native rejected this eye geometry|OpenXR HMD binding:|No compatible OpenXR|Missing or incompatible openxr_loader') {
                 Write-Host $entry
             }
             if ($entry -match 'Stock XR interval ms=') {
@@ -551,7 +563,7 @@ try {
                 if ($why) {
                     $terminalStereoLoss = $true
                     $warnFrame = $true
-                    Write-Warning ($entry.Substring(11,8)+' Stereo stopped: '+$why+'. Close Detroit and keep the log.')
+                    Write-Warning ($entry.Substring(11,8)+' Tracked view stopped: '+$why+'. Close Detroit and keep the log.')
                 }
             }
             if ($entry -match 'Stock (dialogue|wide|full-field) framing requested|OpenXR recenter requested by ') {
@@ -559,8 +571,10 @@ try {
             } elseif ($entry -match ($accepted+'\d+ .* framing=(fitted|wide|raw) resumed=(\d)')) {
                 if ($framing -ne $Matches[1] -or $Matches[2] -eq '1') {
                     $framing=$Matches[1]
-                    Write-Host ($entry.Substring(11,8)+" Stereo accepted: $framing")
-                    if ($framing -eq "raw") {
+                    Write-Host ($entry.Substring(11,8)+" $Stereo accepted: $framing")
+                    if ($mono) {
+                        Write-Host 'Mono: two calibrated crops of one tracked view. No binocular scene depth.'
+                    } elseif ($framing -eq "raw") {
                         if ($entry -match ' lensFovMatch=1\b') {
                             Write-Host 'Full lens: both submitted FOVs match the headset.'
                         } else {
@@ -589,15 +603,16 @@ try {
                 (!$sim -and $actual -match 'Simulator')) {Write-Warning 'Unexpected runtime. Quit Detroit.'}
         }
         if (!$pair -and ($lines -match $accepted)) {
-            $pair=$true;Write-Host 'First stereo pair accepted. This does not confirm visual stability.'
+            $pair=$true;Write-Host "First $Stereo frame accepted. This does not confirm visual stability."
         }
         if (!$paced -and ($lines -match 'Stock XR delivery pacing: reserve camera first')) {
-            $paced=$true; Write-Host 'Complete-pair pacing active.'
+            $paced=$true; Write-Host 'World frame pacing active.'
         }
         if (!$taa) {
             if ($lines -match 'Stock AFR TAA submitted window=\d+ eye=0 current=[1-9]\d* native=0\b') {$eyes=$eyes -bor 1}
             if ($lines -match 'Stock AFR TAA submitted window=\d+ eye=1 current=[1-9]\d* native=0\b') {$eyes=$eyes -bor 2}
-            if (!$native -and $eyes -eq 3) {$taa=$true;Write-Host 'Current-color dispatch confirmed for both eyes.'}
+            if ($mono -and $eyes -eq 1) {$taa=$true;Write-Host 'Current-color dispatch confirmed for the centered source.'}
+            if (!$mono -and !$native -and $eyes -eq 3) {$taa=$true;Write-Host 'Current-color dispatch confirmed for both eyes.'}
             if ($native -and $eyes -eq 1) {$taa=$true;Write-Host 'Current-color dispatch confirmed for the packed image.'}
         }
         if ($pair -and !$checked) {
@@ -605,7 +620,7 @@ try {
             if ($world.Length) {
                 $checked=$true
                 if (!$paced -or !($world -match ' deliveryBegins=[1-9]\d*\b')) {
-                    Write-Warning 'Paced stereo handoff not confirmed. Stop and check the log.'
+                    Write-Warning 'Paced world frame handoff not confirmed. Stop and check the log.'
                 } else {Write-Host 'Paced world frames logged. This cannot detect a flash inside the headset.'}
             }
         }

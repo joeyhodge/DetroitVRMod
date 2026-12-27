@@ -222,7 +222,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     // Soft steps against hostile padding and different alpha/channel values
     // per eye. Compare the actual shader with and without clarity, on both
     // packed reconstruction and separate-eye input.
-    for(bool packed:{false,true}) {
+    for(int layout:{0,1,2}) {
+        const bool packed=layout==1,mono=layout==2;
         constexpr uint32_t rows=h-2;
         auto job=gpu::Shape::make({w,h},{{4,1},{128,rows}},packed,128,true);
         const uint32_t count=job.dst_width*rows;
@@ -245,7 +246,9 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
             vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
-            resolve.record(xr.cb,{host,host},{0,bytes},packed,job,packed && pass==1);
+            // Mono gets no right buffer. Both direct and staged resolves must
+            // operate on the full source while leaving the old right result alone.
+            resolve.record(xr.cb,{host,mono ? VK_NULL_HANDLE : host},{0,bytes},packed,job,(mono || packed) && pass==1,mono);
             VkBufferCopy out{0,0,2*bytes};
             vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&out);
             bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -255,7 +258,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             s.commandBufferCount=1;s.pCommandBuffers=&xr.cb;
             VK(vkQueueSubmit(xr.q,1,&s,{}));VK(vkQueueWaitIdle(xr.q));
             const auto* pixels=static_cast<const uint32_t*>(ptr);
-            for(unsigned eye=0;eye<2;++eye) {
+            if(mono && pass) CHECK(pixels[job.stride]==reference[job.stride]);
+            for(unsigned eye=0;eye<(mono ? 1u : 2u);++eye) {
                 bool darker=false,lighter=false;
                 for(unsigned k=eye*job.stride;k<eye*job.stride+count;++k) {
                     CHECK((pixels[k]&0xffffff00u)==(eye ? 0xc8642400u : 0x57984100u));
@@ -273,6 +277,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         }
     }
     resolve.release();
+    std::puts("Mono: full-width direct and staged single-view resolves passed");
     std::puts("Clarity: soft edges, alpha, crop, eye separation and stable history passed");
     std::puts("Native: separated tiles, bounded temporal reuse, camera cut, rejection and failed delivery passed");
     return 0;

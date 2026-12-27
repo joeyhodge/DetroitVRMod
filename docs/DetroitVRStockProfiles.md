@@ -29,21 +29,23 @@ and press Enter, or enter Q to cancel. Do not run two copies.
    comparing small text and fine detail with Native.
 3. **AFR**: renders the eyes on consecutive updates. Motion between updates
    can produce differences between the eyes.
+4. **Mono** (experimental): one head-tracked view, no binocular scene
+   depth. For two distinct world perspectives use one of the first three.
 
-One DLL and one verified base configuration serve all three choices. Do
+One DLL and one verified base configuration serve all four choices. Do
 not edit `render_mode` in the TOML or change Steam launch options. The base
 profile name `stock_afr` selects the shared camera path, not the final mode.
 The renderer is selected at launch, not in a scene. Exit Detroit and run the
 same launcher again to switch. F7 shows the current mode in the page header.
-To skip the prompt use `Start-Native.cmd`, `Start-Synced.cmd` or
-`Start-AFR.cmd` (active PC OpenXR runtime). From PowerShell you can also
-run `.\Launch.ps1 -Mode WMR -Stereo Native` (or use `Synced` or `AFR`).
+To skip the prompt use `Start-Native.cmd`, `Start-Synced.cmd`,
+`Start-AFR.cmd` or `Start-Mono.cmd` (active PC OpenXR runtime). From PowerShell you can also
+run `.\Launch.ps1 -Mode WMR -Stereo Native` (or use `Synced`, `AFR` or `Mono`).
 
 For SteamVR, connect the headset and wait until SteamVR reports it ready.
 Try `Start-SteamVR.cmd --probe` in a terminal to check which runtime, GPU
 and headset respond without starting Detroit. Pick 2 (Synced) first.
-To skip the picker, run `.\Start-SteamVR.cmd Synced` or pass `Native` or `AFR`.
-All three renderers share presets within each headset profile. Native's Desktop hold keeps a
+To skip the picker, run `.\Start-SteamVR.cmd Synced` or pass `Native`, `AFR` or `Mono`.
+All four renderers share presets within each headset profile. Native's Desktop hold keeps a
 previous packed frame on the monitor during short gaps. It does not submit
 that frame as a new eye pair. Per-run logs include the runtime and mode.
 
@@ -75,6 +77,31 @@ Auto can read shared buffers directly in the resolve shader when both
 devices and both inputs support storage reads. Otherwise it uses the
 previous copy path. Check `directResolves` in a 3D interval to distinguish
 these paths. Auto is still a GPU transfer, not a promise of zero copies.
+
+## Tracked Mono
+
+Select **Mono** before launch. This uses one camera at the midpoint of
+the tracked eyes. Rotation, translation, recentering and camera cuts still
+apply. The world is rendered once at game width, not as two narrow tiles.
+Each OpenXR view gets its own calibrated region of that image. The regions
+may differ on asymmetric lenses, but both describe the same perspective.
+This is not a flat theater screen, simulated depth, or a fallback when
+another renderer misses a frame. Leave Native output at its default.
+
+- **Graphics > Mono UI > Runtime quads** (default): let the runtime place
+  the menu and ImGui panels. Try this first.
+- **Per-eye projection (test)**: present those same panels using the actual
+  eye positions and a separate off-axis projection for each lens. Invalid
+  placements use a quad. If the runtime rejects the layer configuration,
+  subsequent submissions return to quads. This does not move the world.
+- Detroit paints subtitles and prompts into the scene. Mono frames them
+  inside the shared lens area and disables stereo marker offsets without
+  overwriting the stereo presets. They are not reconstructed in depth.
+
+PowerShell example: `.\Launch.ps1 -Mode OpenXR -Stereo Mono -MonoUI Projection`.
+Omit `-MonoUI Projection` to use quads. In a 3D chapter, look for
+`OpenXR accepted tracked mono` and `sourceImages=1 scenes=1 views=2` in the
+run log. Seeing a menu alone does not verify the tracked camera.
 
 ## Native output
 
@@ -274,7 +301,7 @@ These are separate, versioned files, not overrides of `detroitvr.toml` or game
 settings. A malformed file is ignored and not overwritten. To reset everything
 for one profile, exit Detroit and rename just its preferences file.
 
-F9 reports fresh stereo pairs/s, pose-to-queue p95, misses, longest gap and
+F9 reports fresh stereo pairs/s (centered frames/s for Mono), pose-to-queue p95, misses, longest gap and
 XR upload GPU time over the last report interval. Upload timing is not total
 game GPU time. The strip is off by default. At one game render per eye the
 ideal fresh pair rate cannot exceed half the PC game frame rate; neither

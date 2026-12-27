@@ -31,6 +31,7 @@ struct CameraRenderPose {
     // This is timing provenance, NOT camera admission or final-image proof.
     uint64_t schedule{};
     StockCameraTuning calibration{};
+    float mono_hud_fit{1.f}; // common visible reading area, before the two optical crops
 };
 
 struct CameraFrameKey {
@@ -163,8 +164,8 @@ public:
     CameraPairResult inspect(const CameraRenderReceipt& receipt) const noexcept;
     CameraPairResult commit(const CameraRenderReceipt& receipt) noexcept;
     // Preserve acquisition and pair monotonicity without manufacturing a
-    // second pass. Only the packed source owner can validate its two tiles.
-    bool retire_packed_source(const CameraRenderReceipt& receipt) noexcept;
+    // second pass. The source owner validates the atlas tiles or Mono view.
+    bool retire_single_source(const CameraRenderReceipt& receipt) noexcept;
     bool retire_before_cut(uint64_t cut) noexcept;
     void reset() noexcept;
     const std::optional<CameraRenderReceipt>& pending_left() const noexcept {return m_left;}

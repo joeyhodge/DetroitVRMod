@@ -26,10 +26,11 @@ static_assert(!instance_version(XR_MAKE_VERSION(1,1,0),XR_MAKE_VERSION(1,0,0),VK
 using Route=StockDisplayLaunch;
 constexpr bool portable_routes() {
     for(auto name: {"SteamVR/OpenXR","Oculus","Windows Mixed Reality Runtime","Other runtime"}) {
-        for(std::wstring_view mode: {L"Native",L"Synced",L"AFR"}) {
+        for(std::wstring_view mode: {L"Native",L"Synced",L"AFR",L"Mono"}) {
             const auto route=display_launch({},{},{},{},{},{},mode);
             const bool sync=mode==L"Synced";
-            if(route!=(sync ? Route::Headset : mode==L"Native" ? Route::NativeHeadset : Route::Off) ||
+            if(route!=(sync ? Route::Headset : mode==L"Native" ? Route::NativeHeadset :
+                       mode==L"Mono" ? Route::MonoHeadset : Route::Off) ||
                !display_runtime(route,sync,false,name,false,mode) ||
                 display_runtime(route,!sync,false,name,false,mode) ||
                 display_runtime(route,sync,true,name,false,mode) ||
@@ -42,6 +43,16 @@ constexpr bool portable_routes() {
 static_assert(portable_routes());
 constexpr auto valve=L"C:\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json";
 static_assert(display_launch({},{},{},valve,{},{},L"Native",L"1")==Route::NativeHeadset);
+static_assert(display_launch({},{},{},valve,{},{},L"Mono",L"1")==Route::MonoHeadset);
+static_assert(display_launch(L"mono",{},{},L"C:\\openxr_simulator.json",L"1")==Route::MonoSimulator);
+static_assert(display_launch(L"mono",{},L"atlas",L"C:\\openxr_simulator.json",L"1")==Route::Invalid);
+static_assert(display_launch({},{},{},{},{},{},{},{},L"1")==Route::MonoWmr);
+static_assert(display_launch({},{},{},{},{},{},L"Mono",{},L"1")==Route::Invalid);
+static_assert(display_runtime(Route::MonoWmr,false,false,"Windows Mixed Reality Runtime",false,{},false,true));
+static_assert(!display_runtime(Route::MonoWmr,false,false,"SteamVR/OpenXR",false,{},false,true));
+static_assert(!display_runtime(Route::MonoHeadset,false,false,"OpenXR Simulator Runtime",false,L"Mono"));
+static_assert(!display_runtime(Route::MonoSimulator,true,false,"OpenXR Simulator Runtime"));
+static_assert(!single_display(Route::MonoHeadset) && mono_display(Route::MonoHeadset));
 static_assert(display_launch({},{},{},valve,{},{},L"Synced",L"1")==Route::Headset);
 static_assert(display_launch({},{},{},valve,{},{},L"AFR",L"1")==Route::Off);
 static_assert(display_launch({},{},{},valve,{},{},L"AFR")==Route::Invalid);

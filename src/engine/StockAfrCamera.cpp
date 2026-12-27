@@ -245,7 +245,7 @@ std::optional<StockNativeRenderView> StockAfrCamera::select(StereoCameraRuntime&
         if(!continuing) m_upload_pacing={};
         // The first WSI acquire at a cut may still belong to the outgoing
         // shot. spectator_cut uses this only if take() actually deferred it.
-        if(continuing && atlas::single() && m_epoch->framing==epoch.framing &&
+        if(continuing && stock_single_source() && m_epoch->framing==epoch.framing &&
             m_epoch->calibration==epoch.calibration) slot->outgoing_cut=m_cut;
         m_epoch=epoch;
         ++m_cut;
@@ -257,7 +257,7 @@ std::optional<StockNativeRenderView> StockAfrCamera::select(StereoCameraRuntime&
     const auto eye=runtime.claim_private_alternate_eye(slot->key,pose,camera.camera,camera.camera_lifetime,
         m_cut,t.queue,t.swapchain,t.generation,t.width,t.height,t.format,CameraLeaseDomain::StockOpenXR,t.acquisition,
         crossing && restart_lease && !StockDisplayRepeat::current ? &replacement : nullptr);
-    if(!eye || (strict && eye->eye && !StockDisplayRepeat::current) || (atlas::single() && eye->eye)) return {};
+    if(!eye || (strict && eye->eye && !StockDisplayRepeat::current) || (stock_single_source() && eye->eye)) return {};
     if(auto* repeat=StockDisplayRepeat::current; repeat &&
         (eye->eye!=1 || replacement.schedule || !repeat->accept(camera,pose.schedule,authored))) return {};
     if(replacement.schedule) {
@@ -444,7 +444,15 @@ NativeCameraPreparations::Snapshot StockAfrCamera::uploaded(
     if(current) m_history[index]={slot->cut,index,s.cpu_frame,sources[0],sources[1],sources[4]};
     slot->upload=upload;
     if(hud && (slot->framing==StockFraming::Full || (atlas::enabled() && !index)))
-        *hud=stock_hud_lens(slot->pose,slot->pair,index,slot->hud);
+    {
+        auto tuning=slot->hud;
+        if(stock_mono()) {
+            // Preserve saved stereo preferences, but there is no disparity to correct.
+            tuning.marker_relief=0;
+            tuning.shared_markers=0;
+        }
+        *hud=stock_hud_lens(slot->pose,slot->pair,index,tuning);
+    }
     lease=slot->request.lease;
     lease->note_right(CameraRenderLease::Milestone::Uploaded);
     return p;
@@ -508,7 +516,7 @@ std::optional<StockAfrCamera::Ready> StockAfrCamera::take(const Target& present,
         // Some cuts change the viewport table before the new matrix upload.
         // Keep that *one* rejected acquisition from flashing the flat camera.
         // No image may cross a swapchain, lens or tracking-space change.
-        if(atlas::single() && pending.outgoing_cut && pending.cut==m_cut && !pending.request.eye &&
+        if(stock_single_source() && pending.outgoing_cut && pending.cut==m_cut && !pending.request.eye &&
            present.acquisition>pending.target.acquisition && present.acquisition-pending.target.acquisition<=2)
             out.outgoing_hold=pending.outgoing_cut;
 #ifdef DETROITVR_PROFILE

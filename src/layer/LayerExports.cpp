@@ -5231,7 +5231,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                                 // receipt. It is still a world gap, not a panel or a
                                 // missing right eye. Only the monitor may hold the
                                 // preceding image, subject to the same cut/WSI chain.
-                                const bool atlas_gap=atlas::single() && (!recovery || hold_world);
+                                const bool atlas_gap=detroitvr::stock_single_source() && (!recovery || hold_world);
                                 auto cut=right || dropped_left ? stock_frame->receipt.camera_cut :
                                     (!stock_frame || atlas_gap) ? camera.spectator_cut(*stock_target,&draining) : 0;
                                 if(atlas_gap && !right && !dropped_left && stock_frame && stock_frame->outgoing_hold &&

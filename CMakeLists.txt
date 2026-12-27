@@ -51,7 +51,7 @@ endif()
 configure_file(docs/DetroitVRStockProfiles.md "${bundle}/Controls.md" COPYONLY)
 configure_file(THIRD_PARTY_NOTICES.md "${bundle}/THIRD_PARTY_NOTICES.md" COPYONLY)
 foreach(script IN ITEMS Start-OpenXR.cmd Start-SteamVR.cmd Start-Native.cmd Start-Synced.cmd
-                        Start-AFR.cmd Start-WMR.cmd Start-Simulator.cmd)
+                        Start-AFR.cmd Start-Mono.cmd Start-WMR.cmd Start-Simulator.cmd)
     configure_file("launcher/${script}" "${bundle}/${script}" COPYONLY)
 endforeach()
 

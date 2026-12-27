@@ -66,12 +66,13 @@ void draw_panel(const Model& model) {
     list->AddText({32,23}, cyan, "DETROIT VR");
     const bool synced=stock_synced_sequential.load(std::memory_order_acquire);
     const bool native=single_display(stock_display_launch.load(std::memory_order_acquire));
+    const bool mono=stock_mono();
     const char* title=model.page==Page::Quick ? "Quick settings" :
         model.page==Page::Comfort ? "Motion / inset" :
         model.page==Page::Headset ? "Headset / OpenXR" :
         model.page==Page::Reading ? "Full lens / reading" :
         model.page==Page::Camera ? "Camera / comfort" :
-        model.page==Page::Rendering ? (native ? "Rendering / Native" : synced ? "Rendering / Sync seq" : "Rendering   /   AFR") : "Profiles / controller";
+        model.page==Page::Rendering ? (mono ? "Rendering / Mono" : native ? "Rendering / Native" : synced ? "Rendering / Sync seq" : "Rendering   /   AFR") : "Profiles / controller";
     list->AddText({width-32-ImGui::CalcTextSize(title).x,23}, white, title);
     list->AddRectFilled({24,68}, {width-24,70}, IM_COL32(51,77,94,255));
     if(model.hud_controls) {
@@ -150,12 +151,12 @@ void draw_panel(const Model& model) {
         const auto& r=model.requested;
         const auto& m=model.metrics;
         row(Row::RenderPage,"  Settings page","< Rendering >");
-        row(Row::RouteInfo,"  Route status",model.route_info==1 ?
+        row(Row::RouteInfo,"  Route status",mono ? "< Mono: centered >" : model.route_info==1 ?
             (synced ? "< Sync seq: active >" : "< Sync seq: off >") :
             model.route_info==2 ? (native ? "< Native: one frame >" : "< Native: off >") :
                 (synced || native ? "< AFR: off >" : "< AFR: active >"));
         const auto& active=model.running;
-        if(native)
+        if(native || mono)
             row(Row::Spectator,r.unmirrored==active.unmirrored ? "  Desktop hold" : "  Desktop hold *",
                 r.unmirrored ? "< Off >" : "< On >");
         else
@@ -218,7 +219,7 @@ void draw_panel(const Model& model) {
         row(Row::Hints,"  Hint lift",model.hud.hint_lift ? value : "< Default >");
         std::snprintf(value,sizeof value,"< %s %d >",model.hud.marker_relief<0 ? "Near" : "Far",
             model.hud.marker_relief<0 ? -model.hud.marker_relief : model.hud.marker_relief);
-        row(Row::Relief,"  Marker depth",model.hud.marker_relief ? value : "< Original >");
+        row(Row::Relief,mono ? "  Stereo preset depth" : "  Marker depth",model.hud.marker_relief ? value : "< Original >");
         std::snprintf(value,sizeof value,"< %d%% >",model.hud.marker_percent());
         row(Row::MarkerZoom,"  Choices + prompts",value);
         row(Row::MarkerInput,"  Sync / AFR marker input",model.hud.shared_markers ? "< Shared >" : "< Per eye >");
@@ -251,8 +252,9 @@ void draw_panel(const Model& model) {
     list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
     const char* help="Arrows / D-pad: move up/down, adjust left/right";
     if(model.row==Row::MarkerZoom) help="Zoom around view centre. Enter resets.";
-    if(model.row==Row::Relief) help="Left: nearer. Right: farther. Enter resets.";
-    if(model.row==Row::MarkerInput) help=native ? "Native always uses its own depth projection." :
+    if(model.row==Row::Relief) help=mono ? "Saved for stereo. No depth offset in Mono." : "Left: nearer. Right: farther. Enter resets.";
+    if(model.row==Row::MarkerInput) help=mono ? "One centered marker; no stereo depth offset." :
+        native ? "Native always uses its own depth projection." :
         "Try Shared only for doubled prompts.";
     if(model.page==Page::Comfort) help=model.row==Row::Vignette ?
         "Needs GPU resolve. Not applied to menus." : "Enter to reset. Head pose is not filtered.";
@@ -261,10 +263,10 @@ void draw_panel(const Model& model) {
     if(model.page==Page::Rendering) {
         help=model.requested!=model.running ? "* Restart Detroit to apply marked changes." :
             "Desktop, focus and TAA apply at next launch.";
-        if(model.row==Row::RouteInfo) help=model.route_info==1 ? "Two passes, one update. Choose at launch." :
+        if(model.row==Row::RouteInfo) help=mono ? "One centered view. Choose at launch." : model.route_info==1 ? "Two passes, one update. Choose at launch." :
             model.route_info==2 ? "Two eye tiles, one frame. Choose at launch." :
             "Adjacent game ticks. Choose at launch.";
-        if(native && model.row==Row::Spectator) help="Hold last packed image across short gaps.";
+        if((native || mono) && model.row==Row::Spectator) help="Hold last image across short gaps.";
     }
     list->AddText({32,496}, white, help);
     list->AddText({32,533}, secondary, model.page==Page::Rendering ?

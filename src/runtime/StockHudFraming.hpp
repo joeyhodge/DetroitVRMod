@@ -71,7 +71,7 @@ inline StockHudLens stock_hud_lens(const CameraRenderPose& pose,uint64_t pair,ui
         }
     }
     if(!(fit>=.5f)) return {};
-    selected.fit=fit;
+    selected.fit=std::min(fit,pose.mono_hud_fit);
     selected.common_x=common_x;
     selected.common_y=common_y;
     selected.tuning=tuning;

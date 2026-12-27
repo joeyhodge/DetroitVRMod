@@ -41,7 +41,8 @@ struct Panel {
     float u{1};
     int page{};
     static constexpr const char* pages[]{"Launch","Graphics","Camera","HUD & text","Profiles","Diagnostics"};
-    static constexpr const char* names[]{"Synced sequential","Native","AFR"};
+    static constexpr const char* names[]{"Synced","Native","AFR","Mono"};
+    static_assert(std::size(names)==std::size(modes));
     static constexpr const char* runtime_labels[]{"System OpenXR","SteamVR / OpenXR","Windows Mixed Reality","OpenXR Simulator"};
     void label(const char* s,float size=14,ImU32 color=muted) {
         ui::PushFont(bold,size);ui::PushStyleColor(ImGuiCol_Text,color);
@@ -71,6 +72,7 @@ struct Panel {
         if(mode==0) {box(9,0,29,19,muted);dl->AddRectFilled({p.x,p.y+6*u},{p.x+31*u,p.y+29*u},tile);box(0,7,29,20,ink);}
         if(mode==1) {box(0,3,40,22,ink);dl->AddLine({p.x+20*u,p.y+4*u},{p.x+20*u,p.y+24*u},ink,1.7f*u);}
         if(mode==2) {box(0,3,17,22,ink);box(23,3,17,22,muted);}
+        if(mode==3) {box(0,3,40,22,ink);dl->AddCircleFilled({p.x+20*u,p.y+14*u},4*u,ink);}
     }
     void sidebar(float height) {
         const auto p=ui::GetWindowPos();
@@ -102,7 +104,7 @@ struct Panel {
             at(24,height/u-117);label("INSERT",14,sea);
             at(24,height/u-95);label("In-headset settings",15);
             dl->AddLine(pt(24,height/u-58),pt(182,height/u-58),rule);
-            at(24,height/u-40);label("R135   /   WINDOWS X64",12);
+            at(24,height/u-40);label("R136   /   WINDOWS X64",12);
         }
     }
     void launch() {
@@ -136,10 +138,10 @@ struct Panel {
         } else hint(c.runtime==1 ? "Use SteamVR for this run only. The Windows default stays unchanged." :
             c.runtime==2 ? "Original WMR path. Start Mixed Reality Portal first." :
             "Uses the active PC runtime. Detection does not start Detroit.");
-        space(6);label("STEREO RENDERER");
-        const float w=(available()-20*u)/3;
+        space(6);label("RENDERING METHOD");
+        const float w=(available()-3*ui::GetStyle().ItemSpacing.x)/4;
         auto dl=ui::GetWindowDrawList();
-        for(int i=0;i<3;++i) {
+        for(int i=0;i<int(std::size(names));++i) {
             if(i) ui::SameLine();
             auto p=ui::GetCursorScreenPos();
             const ImVec2 end{p.x+w,p.y+118*u};
@@ -156,11 +158,12 @@ struct Panel {
             dl->AddText({p.x+15*u,p.y+57*u},text,names[i]);
             ui::PopFont();
             ui::PushFont(nullptr,15);
-            dl->AddText({p.x+15*u,p.y+84*u},ink,i==0 ? "Same game update" : i==1 ? "Experimental tiles" : "Alternating updates");
+            dl->AddText({p.x+15*u,p.y+84*u},ink,i==0 ? "Sequential" : i==1 ? "Two tiles" : i==2 ? "Alternating" : "One view");
             ui::PopFont();
         }
         hint(c.stereo==0 ? "Two passes from one game update. Start here for an unfamiliar headset." :
             c.stereo==1 ? "Both eyes share a frame. Each gets half the source width, not multiview." :
+            c.stereo==3 ? "Experimental. One head-tracked view, no binocular depth. UI options in Graphics." :
             "One eye per update. Moving subjects can differ slightly between eyes.");
         space(3);ui::Separator();space(0);
         label("OUTPUT");
@@ -194,6 +197,11 @@ struct Panel {
     void graphics() {
         auto& c=app.choice;
         label("SCENE DETAIL");
+        if(c.stereo==3) {
+            constexpr const char* compositions[]{"Runtime quads","Per-eye projection (test)"};
+            ui::SetNextItemWidth(260*u);ui::Combo("Mono UI",&c.mono_ui,compositions,2);
+            hint("Menus and settings only. Subtitles and prompts stay in the centered game view.");
+        }
         if(c.stereo==1) {
             constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440"};
             static_assert(std::size(outputs)==std::size(nativeOutputs));
@@ -219,7 +227,7 @@ struct Panel {
         hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
             "Prefers shared GPU buffers with automatic fallback to host memory.");
         hint(c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
-            c.resolve==1 ? "Native width reconstruction only. No effect on Synced or AFR." :
+            c.resolve==1 ? "Native width reconstruction only. No effect on other modes." :
             c.resolve==2 ? "Same-eye stabilization only. History resets at camera cuts." :
             c.resolve==4 ? "Adaptive suspends temporal filtering under sustained XR upload pressure. Tile width stays fixed." :
             c.resolve==5 ? "Balanced plus eye-local detail enhancement for distant scenery. Does not change the game resolution." :

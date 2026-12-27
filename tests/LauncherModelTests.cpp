@@ -18,7 +18,7 @@ int main() {
         std::chrono::steady_clock::now().time_since_epoch().count()));
     CHECK(fs::create_directory(dir));
     const auto config=dir/L"Desktop.ini";
-    for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<3;++mode)
+    for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<int(std::size(modes));++mode)
     for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<int(std::size(resolves));++resolve)
     for(int scene=0;scene<int(std::size(sceneScales));++scene)
     for(int output=0;output<int(std::size(nativeOutputs));++output) {
@@ -28,6 +28,8 @@ int main() {
         CHECK(o.args(Task::Detect).empty()!=o.portable());
         CHECK(o.args(Task::Launch).empty()==o.portable());
         auto args=o.args(Task::Launch,id);
+        CHECK((args.find(L"-Stereo Mono ")!=args.npos)==(mode==3));
+        CHECK(args.find(L"-MonoUI")==args.npos);
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
         CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
         CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
@@ -54,6 +56,14 @@ int main() {
         std::ofstream(config)<<"DetroitVR-Desktop-3 0 1 0 5 0 "<<suffix;
         CHECK(Options::read(config)==Options{});
     }
+    Options experimental{1,3,0,5,0,2,1};
+    CHECK(experimental.save(config) && Options::read(config)==experimental);
+    CHECK(experimental.args(Task::Launch,id).find(L"-MonoUI Projection")!=std::wstring::npos);
+    CHECK(experimental.args(Task::Launch,id).find(L"NativeOutput")==std::wstring::npos);
+    experimental.stereo=1;
+    CHECK(experimental.args(Task::Launch,id).find(L"MonoUI")==std::wstring::npos);
+    std::ofstream(config)<<"DetroitVR-Desktop-3 0 3 0 5 0 0";
+    CHECK(Options::read(config)==Options{});
     Options invalid;
     invalid.runtime=-1;
     CHECK(invalid.args(Task::Launch,id).empty() && !invalid.save(config));
