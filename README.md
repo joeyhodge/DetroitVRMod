@@ -104,7 +104,7 @@ use the same DLL, profile files and game checks.
 | --- | --- |
 | `Start-SteamVR.cmd` | SteamVR via OpenXR for this run only; the same picker. No Windows default change. |
 | `Start-OpenXR.cmd` | Active PC OpenXR runtime; pick 1 Native, 2 Synced, 3 AFR, 4 Mono or Q to cancel. |
-| `Start-Native.cmd` | Experimental side-by-side render in one frame, half horizontal samples per eye. Not Vulkan multiview. |
+| `Start-Native.cmd` | Side-by-side render in one frame, half horizontal samples per eye. Uses regular Native, without experimental multiview. |
 | `Start-Synced.cmd` | Sequential eye renders of the same update. Recommended starting point for an unfamiliar HMD. |
 | `Start-AFR.cmd` | Left and right on consecutive updates; moving objects can differ between the eyes. |
 | `Start-Mono.cmd` | One centered, head-tracked world view. No artificial depth or stereo fallback. |
@@ -147,8 +147,15 @@ The panel appears in the headset, not on the desktop mirror. The current
   controls and separate HUD and subtitle insets.
 
 See [controls, profiles and performance](docs/DetroitVRStockProfiles.md).
-For the r144 simulator comparison, limits of Ultra+ and the proposed
-multiview experiment, see [Native rendering notes](docs/Native-r144.md).
+For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
+
+[Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.
+Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
+check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. WMR requires
+**Balanced / Desktop**, **Game setting** (100% in Detroit), **Auto** transfer
+and **Balanced** color resolve. Only compatible geometry batches use multiview.
+It does not increase per-eye resolution. Leave it unchecked for regular Native.
+
 Settings are local: back up your `Preferences-*.ini` separately if desired.
 Do not edit `detroitvr.toml` in the package to change renderers.
 

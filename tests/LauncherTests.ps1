@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[ref]$errors)
 if ($errors) {throw $errors[0]}
-foreach ($name in 'New-DetroitLaunch','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
+foreach ($name in 'New-DetroitLaunch','Test-DetroitMultiview','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
          'Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
     if (!$fn) {throw "Missing launcher function: $name"}
@@ -26,6 +26,9 @@ $env:DETROITVR_STEAMVR='1'
 $env:DETROITVR_OPENXR_MODE='Native'
 $env:DETROITVR_PROFILE_ID='old'
 $env:SIMXR_AUTOMATION_ONLY='1'
+$env:DETROITVR_MULTIVIEW='2'
+$env:DETROITVR_WMR_MULTIVIEW='1'
+$Multiview='Off'
 foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
     $sim=$Mode -eq 'Simulator'
     if ($sim) {$runtime=Join-Path $PSScriptRoot 'openxr_simulator.json'}
@@ -33,6 +36,7 @@ foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
         $MonoUI='Quad'
         $start=New-DetroitLaunch $renderer
         $v=$start.EnvironmentVariables
+        if ($v['DETROITVR_MULTIVIEW'] -or $v['DETROITVR_WMR_MULTIVIEW']) {throw 'Inherited experimental multiview'}
         $MonoUI='Projection'
         $alternate=New-DetroitLaunch $renderer
         if ($v['DETROITVR_MONO_UI'] -or
@@ -114,6 +118,42 @@ $ProbeOnly=$true
 if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_NATIVE_OUTPUT']) {throw 'Probe inherited Native output'}
 $NativeOutput='Desktop'
 $ProbeOnly=$false
+$SceneScale='Game'
+foreach ($Multiview in 'On','Audit') {
+    $expected=if ($Multiview -eq 'On') {'2'} else {'1'}
+    $e=(New-DetroitLaunch Native).EnvironmentVariables
+    if ($e['DETROITVR_MULTIVIEW'] -ne $expected -or $e['DETROITVR_WMR_MULTIVIEW']) {throw 'Incorrect simulator multiview scope'}
+    if ((New-DetroitLaunch Synced).EnvironmentVariables['DETROITVR_MULTIVIEW']) {throw 'Multiview leaked to Synced'}
+    $sim=$false
+    if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_MULTIVIEW']) {throw 'Multiview leaked to headset'}
+    $sim=$true
+    $ProbeOnly=$true
+    if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_MULTIVIEW']) {throw 'Multiview leaked to probe'}
+    $ProbeOnly=$false
+    $NativeOutput='1800'
+    if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_MULTIVIEW']) {throw 'Multiview leaked to Ultra+'}
+    $NativeOutput='Desktop'
+}
+$Mode='WMR'; $sim=$false; $Resolve='Balanced'; $Transfer='Auto'; $Multiview='On'
+$e=(New-DetroitLaunch Native).EnvironmentVariables
+if ($e['DETROITVR_WMR_MULTIVIEW'] -ne '1' -or $e['DETROITVR_MULTIVIEW'] -or $e['XR_RUNTIME_JSON'] -or
+    $e['DETROITVR_WMR_NATIVE'] -ne '1' -or $e['DETROITVR_NATIVE_OUTPUT'] -or $e['DETROITVR_SCENE_PERCENT'] -or
+    $e['DETROITVR_GPU_COPY'] -ne '1' -or $e['DETROITVR_STABLE_COLOR'] -ne '1' -or $e['DETROITVR_EXPAND_TILES'] -ne '1') {
+    throw 'Incorrect WMR Desktop scope'
+}
+foreach ($renderer in 'Ask','Synced','Mono','AFR') {
+    if (Test-DetroitMultiview $renderer) {throw "Experimental WMR accepted $renderer"}
+}
+foreach ($bad in @(@{Mode='OpenXR'},@{Mode='SteamVR'},@{ProbeOnly=$true},@{Multiview='Audit'},
+                   @{Multiview='Off'},@{NativeOutput='1296'},@{SceneScale='110'},@{Resolve='Reproject'},@{Transfer='Host'})) {
+    & {
+        foreach ($key in $bad.Keys) {Set-Variable -Name $key -Value $bad[$key]}
+        if (Test-DetroitMultiview Native) {throw "Unexpected WMR scope: $key"}
+        $rejected=(New-DetroitLaunch Native).EnvironmentVariables
+        if ($rejected['DETROITVR_WMR_MULTIVIEW'] -or $rejected['DETROITVR_MULTIVIEW']) {throw "Bad child environment: $key"}
+    }
+}
+$Mode='Simulator';$sim=$true;$Multiview='Off'
 $SampleAtlas=$true
 if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS'] -ne '1' -or
     (New-DetroitLaunch Synced).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS']) {throw 'Incorrect simulator sample scope'}
@@ -171,6 +211,17 @@ if ((Get-DetroitStockVisibility $fade $state) -notlike 'Dark eye samples*') {thr
 $state=@{}
 1..4 | ForEach-Object {$notice=Get-DetroitStockVisibility $fade $state}
 if ($notice -notlike 'Dark eye samples*') {throw 'Persistent darkness missed'}
+$state=@{}
+$quiet='Stock XR interval ms=2000 panels=0 recovery=0 tileTriples=20 reboundL=0 reboundR=0 reboundBoth=0 maxRebound=28 flickerL=0 flickerR=0 flickerBoth=0 exposureSplit=0'
+if (Get-DetroitStockObservations $quiet $state) {throw 'Unexpected visual alert'}
+$lights=$quiet.Replace('reboundR=0','reboundR=1').Replace('flickerBoth=0','flickerBoth=2').Replace('exposureSplit=0','exposureSplit=10')
+$alerts=@(Get-DetroitStockObservations $lights $state)
+if ($alerts.Count -ne 3 -or $alerts[0] -notlike '*right 1*' -or $alerts[1] -notlike '*both 2*' -or
+    $alerts[2] -notlike '*10 samples*' -or (Get-DetroitStockObservations $lights $state)) {throw 'Incorrect visual alerts'}
+$guard='Native MV batch: opaque cap=0 cacheErrors=0 gpuOk=28 gpuFallback=0 poolCap=1'
+if (@(Get-DetroitStockObservations $guard $state).Count -ne 2 -or (Get-DetroitStockObservations $guard $state)) {
+    throw 'Missing or duplicate guard/cache notice'
+}
 $mono=$true
 $one=$fade.Replace('darkSample=59','darkSample=0')
 if ((Get-DetroitStockVisibility $one @{}) -notlike 'Centered source*') {throw 'Expected equal Mono samples'}

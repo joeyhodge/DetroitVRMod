@@ -1,0 +1,25 @@
+#version 450
+// Private copies only. The original 32-byte Detroit records stay intact.
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Commands {
+    uint fallback[16];
+    uint args[];
+};
+layout(push_constant) uniform Batch {
+    uint count;
+    uint limit;
+    uint slot;
+} batch;
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+    if(i>=batch.count) return;
+    uint base=i*5u;
+    uint instances=args[base+1];
+    uint first=args[base+4];
+    if(first>batch.limit || (instances>0u && instances-1u>batch.limit-first)) {
+        // No invalid argument may reach even a predicated multiview draw.
+        args[base+1]=0u;
+        args[base+4]=0u;
+        atomicOr(fallback[batch.slot],1u);
+    }
+}

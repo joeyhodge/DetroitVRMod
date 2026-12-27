@@ -23,6 +23,7 @@ struct Frame {
     Clock::time_point until{};
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
+    std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
     // A second lighting draw can target the same attachment. Do not infer
     // a second camera (or a mirror) from the draw count alone.
     std::atomic_uint64_t firstIblImage{};

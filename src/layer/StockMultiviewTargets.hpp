@@ -1,0 +1,240 @@
+#pragma once
+#include <vulkan/vulkan.h>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+
+namespace detroitvr::mv {
+constexpr unsigned Max=5;
+constexpr VkImageAspectFlags DepthStencil=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
+struct Pass {
+    unsigned count{},z{},colors{};
+    std::array<VkAttachmentDescription,Max> items{};
+    std::array<VkAttachmentReference,Max> refs{};
+    VkAttachmentReference depth{};
+    bool simple{};
+
+    bool compatible(const Pass& other) const noexcept {
+        if(!simple || !other.simple || count!=other.count || z!=other.z || colors!=other.colors) return false;
+        for(unsigned k=0;k<count;++k) if(items[k].format!=other.items[k].format) return false;
+        for(unsigned k=0;k<colors;++k) if(refs[k].attachment!=other.refs[k].attachment) return false;
+        return true;
+    }
+    bool eligible() const noexcept {
+        if(!simple || count>Max || z>=count || colors+1!=count ||
+           items[z].format!=VK_FORMAT_D32_SFLOAT_S8_UINT) return false;
+        unsigned used=1u<<z;
+        for(unsigned k=0;k<colors;++k) {
+            const auto a=refs[k].attachment;
+            if(a>=count || (used&(1u<<a))) return false;
+            used|=1u<<a;
+        }
+        for(unsigned k=0;k<count;++k) {
+            if(items[k].flags || items[k].samples!=VK_SAMPLE_COUNT_1_BIT) return false;
+        }
+        return true;
+    }
+};
+
+// This is an array of packed-width layers, not the final desktop surface.
+// Eye 0 writes the left half of layer 0, eye 1 the right half of layer 1.
+// Preserving FragCoord means materials can still read packed screen textures.
+struct Sidecar {
+    VkDevice d{};
+    VkImage image{};
+    VkDeviceMemory memory{};
+    VkImageView view{};
+    VkDeviceSize bytes{};
+    VkExtent2D extent{};
+    VkFormat format{};
+    VkImageAspectFlags aspects{};
+
+    template<class Api> void release(const Api& a) noexcept {
+        if(view) a.DestroyImageView(d,view,nullptr);
+        if(image) a.DestroyImage(d,image,nullptr);
+        if(memory) a.FreeMemory(d,memory,nullptr);
+        *this={};
+    }
+    template<class Api> bool prepare(const Api& a,VkDevice dev,VkExtent2D size,VkFormat fmt,
+                                     bool depth,VkMemoryRequirements& req) noexcept {
+        d=dev;extent=size;format=fmt;
+        aspects=depth?DepthStencil:VK_IMAGE_ASPECT_COLOR_BIT;
+        VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        i.imageType=VK_IMAGE_TYPE_2D;i.format=fmt;i.extent={size.width,size.height,1};
+        i.mipLevels=1;i.arrayLayers=2;i.samples=VK_SAMPLE_COUNT_1_BIT;
+        i.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|
+            (depth?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        VkImage created{};
+        if(a.CreateImage(dev,&i,nullptr,&created)!=VK_SUCCESS) return false;
+        image=created;
+        a.GetImageMemoryRequirements(dev,image,&req);
+        bytes=req.size;
+        return bytes!=0;
+    }
+    template<class Api> bool bind(const Api& a,const VkPhysicalDeviceMemoryProperties& props,
+                                  const VkMemoryRequirements& req) noexcept {
+        for(unsigned n=0;n<props.memoryTypeCount;++n) {
+            const auto flags=props.memoryTypes[n].propertyFlags;
+            if(!(req.memoryTypeBits&(1u<<n)) || !(flags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+               (flags&(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT|VK_MEMORY_PROPERTY_PROTECTED_BIT))) continue;
+            VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,nullptr,image};
+            VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,&dedicated,bytes,n};
+            VkDeviceMemory allocation{};
+            if(a.AllocateMemory(d,&alloc,nullptr,&allocation)!=VK_SUCCESS) return false;
+            memory=allocation;
+            if(a.BindImageMemory(d,image,memory,0)!=VK_SUCCESS) return false;
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image=image;vi.format=format;vi.viewType=VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            vi.subresourceRange={aspects,0,1,0,2};
+            VkImageView created{};
+            if(a.CreateImageView(d,&vi,nullptr,&created)!=VK_SUCCESS) return false;
+            view=created;
+            return true;
+        }
+        return false;
+    }
+    template<class Api> bool create(const Api& a,VkDevice dev,const VkPhysicalDeviceMemoryProperties& props,
+                                   VkExtent2D size,VkFormat fmt,bool depth,VkDeviceSize budget) noexcept {
+        VkMemoryRequirements req{};
+        return prepare(a,dev,size,fmt,depth,req) && bytes<=budget && bind(a,props,req);
+    }
+};
+using Images=std::array<VkImage,Max>;
+using Clears=std::array<VkClearValue,Max>;
+using Sides=std::array<const Sidecar*,Max>;
+
+template<class Api> inline VkRenderPass create_pass(const Api& api,VkDevice device,const Pass& p) noexcept {
+    if(!p.eligible()) return {};
+    auto items=p.items;
+    auto refs=p.refs;
+    auto z=p.depth;
+    constexpr auto ds=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    constexpr auto col=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    z.layout=ds;
+    for(unsigned k=0;k<p.colors;++k) refs[k].layout=col;
+    for(unsigned k=0;k<p.count;++k) {
+        auto& item=items[k];
+        item.initialLayout=item.finalLayout=k==p.z?ds:col;
+        item.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+        if(k==p.z) item.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    VkSubpassDescription sub{};
+    sub.colorAttachmentCount=p.colors;sub.pColorAttachments=refs.data();sub.pDepthStencilAttachment=&z;
+    constexpr uint32_t both=3;
+    VkRenderPassMultiviewCreateInfo mv{VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO};
+    mv.subpassCount=1;mv.pViewMasks=&both;mv.correlationMaskCount=1;mv.pCorrelationMasks=&both;
+    VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,&mv,0,p.count,items.data(),1,&sub};
+    VkRenderPass out{};
+    return api.CreateRenderPass(device,&ci,nullptr,&out)==VK_SUCCESS?out:VK_NULL_HANDLE;
+}
+template<class Api> inline VkFramebuffer create_frame(const Api& api,VkDevice dev,VkRenderPass pass,
+                                                      const Sides& sides,unsigned count) noexcept {
+    std::array<VkImageView,Max> views{};
+    for(unsigned i=0;i<count;++i) views[i]=sides[i]->view;
+    const auto size=sides[0]->extent;
+    VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,nullptr,0,pass,count,views.data(),size.width,size.height,1};
+    VkFramebuffer out{};
+    return api.CreateFramebuffer(dev,&info,nullptr,&out)==VK_SUCCESS?out:VK_NULL_HANDLE;
+}
+
+struct Targets {
+    Pass pass{};
+    VkRenderPass renderPass{};
+    VkFramebuffer framebuffer{};
+    Sides sides{};
+    Images originals{};
+    Clears clear{};
+    VkExtent2D size{};
+
+    static VkImageMemoryBarrier barrier(VkImage h,VkImageAspectFlags aspects,unsigned layers,
+                                        VkImageLayout from,VkImageLayout to,VkAccessFlags src,VkAccessFlags dst) noexcept {
+        return {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,nullptr,src,dst,from,to,
+                VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,h,{aspects,0,1,0,layers}};
+    }
+    bool load(unsigned k) const noexcept {
+        return pass.items[k].loadOp==VK_ATTACHMENT_LOAD_OP_LOAD ||
+               (k==pass.z && pass.items[k].stencilLoadOp==VK_ATTACHMENT_LOAD_OP_LOAD);
+    }
+    bool save(unsigned k) const noexcept {
+        return pass.items[k].storeOp==VK_ATTACHMENT_STORE_OP_STORE ||
+               (k==pass.z && pass.items[k].stencilStoreOp==VK_ATTACHMENT_STORE_OP_STORE);
+    }
+    template<class Api> void transfer(const Api& a,VkCommandBuffer cb,unsigned k,bool unpack) const noexcept {
+        const auto& item=pass.items[k];
+        const auto& side=*sides[k];
+        std::array<VkImageCopy,4> copies{};
+        unsigned count{};
+        const auto copy=[&](VkImageAspectFlags aspect) {
+            for(unsigned eye:{0u,1u}) {
+                auto& c=copies[count++];
+                c.srcOffset=c.dstOffset={int32_t(eye*size.width/2),0,0};
+                c.srcSubresource={aspect,0,unpack?0:eye,1};
+                c.dstSubresource={aspect,0,unpack?eye:0,1};
+                c.extent={size.width/2,size.height,1};
+            }
+        };
+        if(unpack ? item.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD : item.storeOp==VK_ATTACHMENT_STORE_OP_STORE)
+            copy(k==pass.z?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT);
+        if(k==pass.z && (unpack ? item.stencilLoadOp==VK_ATTACHMENT_LOAD_OP_LOAD :
+                                  item.stencilStoreOp==VK_ATTACHMENT_STORE_OP_STORE))
+            copy(VK_IMAGE_ASPECT_STENCIL_BIT);
+        if(count) a.CmdCopyImage(cb,unpack?originals[k]:side.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+              unpack?side.image:originals[k],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,count,copies.data());
+    }
+
+    // Called immediately after the original, now empty, load/store pass.
+    // All resources and draws have been checked before skipping its secondaries.
+    template<class Api,class Draw> void record(const Api& a,VkCommandBuffer cb,Draw draw,
+                                              VkSubpassContents contents=VK_SUBPASS_CONTENTS_INLINE) const noexcept {
+        constexpr auto src=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dst=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        constexpr auto tr=VK_ACCESS_TRANSFER_READ_BIT,tw=VK_ACCESS_TRANSFER_WRITE_BIT;
+        constexpr auto rw=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+        constexpr auto all=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
+        std::array<VkImageMemoryBarrier,2*Max> bs{};
+        unsigned n=0;
+        const auto flush=[&](VkPipelineStageFlags before,VkPipelineStageFlags after) {
+            if(n) a.CmdPipelineBarrier(cb,before,after,0,0,nullptr,0,nullptr,n,bs.data());
+            n=0;
+        };
+        auto layout=[&](unsigned k) {return k==pass.z?VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+                                                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;};
+        for(unsigned k=0;k<pass.count;++k) {
+            auto& s=*sides[k];
+            if(!load(k)) continue;
+            bs[n++]=barrier(originals[k],s.aspects,1,pass.items[k].finalLayout,src,rw,tr);
+            bs[n++]=barrier(s.image,s.aspects,2,VK_IMAGE_LAYOUT_UNDEFINED,dst,0,tw);
+        }
+        flush(all,copy);
+        for(unsigned k=0;k<pass.count;++k) {
+            auto& s=*sides[k];
+            if(load(k)) {
+                transfer(a,cb,k,true);
+                // A read-only depth binding may still refer to the packed
+                // image while the multiview framebuffer is active.
+                bs[n++]=barrier(originals[k],s.aspects,1,src,pass.items[k].finalLayout,tr,rw);
+            }
+            bs[n++]=barrier(s.image,s.aspects,2,load(k)?dst:VK_IMAGE_LAYOUT_UNDEFINED,layout(k),load(k)?tw:0,rw);
+        }
+        flush(all,all);
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,nullptr,renderPass,framebuffer,
+                                    {{0,0},size},pass.count,clear.data()};
+        a.CmdBeginRenderPass(cb,&begin,contents);
+        draw();
+        a.CmdEndRenderPass(cb);
+        for(unsigned k=0;k<pass.count;++k) {
+            auto& s=*sides[k];
+            auto orig=pass.items[k].finalLayout;
+            if(save(k)) {
+                bs[n++]=barrier(s.image,s.aspects,2,layout(k),src,rw,tr);
+                bs[n++]=barrier(originals[k],s.aspects,1,orig,dst,rw,tw);
+            }
+        }
+        flush(all,copy);
+        for(unsigned k=0;k<pass.count;++k) if(save(k)) {
+            transfer(a,cb,k,false);
+            bs[n++]=barrier(originals[k],sides[k]->aspects,1,dst,pass.items[k].finalLayout,tw,rw);
+        }
+        flush(copy,all);
+    }
+};
+} // namespace detroitvr::mv

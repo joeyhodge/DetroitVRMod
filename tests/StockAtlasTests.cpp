@@ -5,6 +5,8 @@
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
 #include "layer/StockAtlasPortal.hpp"
+#include "layer/StockMultiview.hpp"
+#include "layer/StockMultiviewGuard.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -22,6 +24,123 @@ static std::vector<uint32_t> read_spv(const fs::path& file) {
     return words;
 }
 int main(int argc,char** argv) {
+    {
+        using Route=StockDisplayLaunch;
+        using Trial=mv::Trial;
+        const auto wmr=[](std::wstring_view key) {
+            return key==L"DETROITVR_WMR_NATIVE" || key==L"DETROITVR_WMR_MULTIVIEW" ||
+                   key==L"DETROITVR_GPU_COPY" || key==L"DETROITVR_STABLE_COLOR" ||
+                   key==L"DETROITVR_EXPAND_TILES" ? L'1' : L'\0';
+        };
+        CHECK(mv::trial(Route::NativeHeadset,wmr)==Trial::WmrDesktop);
+        for(auto route:{Route::NativeFrame,Route::Atlas,Route::Headset,Route::MonoWmr,Route::Off,Route::Invalid})
+            CHECK(mv::trial(route,wmr)==Trial::Off);
+        for(auto key:{L"DETROITVR_WMR_NATIVE",L"DETROITVR_WMR_MULTIVIEW",L"DETROITVR_MULTIVIEW",
+                      L"DETROITVR_NATIVE_OUTPUT",L"DETROITVR_SCENE_PERCENT",L"DETROITVR_OPENXR_MODE",
+                      L"SIMXR_DATA_DIR",L"XR_RUNTIME_JSON",L"DETROITVR_GPU_COPY",L"DETROITVR_EXPAND_TILES",
+                      L"DETROITVR_STABLE_COLOR",L"DETROITVR_ADAPTIVE_COLOR",L"DETROITVR_CLARITY",L"DETROITVR_REPROJECT"}) {
+            const auto changed=[&](std::wstring_view k){return k==key ? (wmr(k) ? L'\0' : L'?') : wmr(k);};
+            CHECK(mv::trial(Route::NativeHeadset,changed)==Trial::Off);
+        }
+        for(auto level:{L'1',L'2',L'?'}) {
+            const auto sim=[&](std::wstring_view k) {
+                return k==L"DETROITVR_MULTIVIEW" ? level : k==L"SIMXR_DATA_DIR" ? L'?' : L'\0';
+            };
+            CHECK(mv::trial(Route::NativeFrame,sim)==(level==L'1' ? Trial::Audit : level==L'2' ? Trial::Simulator : Trial::Off));
+            CHECK(mv::trial(Route::NativeHeadset,sim)==Trial::Off);
+        }
+        CHECK(mv::within_extent(true,1850,1041) && mv::within_extent(true,1920,1080));
+        CHECK(!mv::within_extent(true,1922,1080) && !mv::within_extent(true,1920,1081));
+        CHECK(!mv::within_extent(true,1919,1080) && !mv::within_extent(true,0,1080));
+        CHECK(mv::within_extent(false,2560,1440) && !mv::within_extent(false,2880,1620));
+    }
+    {
+        struct Driver {
+            VkPipeline base=reinterpret_cast<VkPipeline>(uintptr_t(1));
+            VkPipeline stereo=reinterpret_cast<VkPipeline>(uintptr_t(2));
+            unsigned mask{};
+            mutable unsigned calls{},released{};
+            VkResult CreateGraphicsPipelines(VkDevice,VkPipelineCache,uint32_t count,
+                const VkGraphicsPipelineCreateInfo*,const void*,VkPipeline* out) const {
+                ++calls;
+                if(count==1) {
+                    out[0]=base;
+                    return VK_SUCCESS;
+                }
+                if(mask&1) out[0]=base;
+                if(mask&2) out[1]=stereo;
+                if(mask==4) return VK_ERROR_DEVICE_LOST;
+                return mask==3?VK_SUCCESS:VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            void DestroyPipeline(VkDevice,VkPipeline p,const void*) const {released+=p==stereo?1:100;}
+        };
+        for(unsigned mask=0;mask<=4;++mask) {
+            Driver d;d.mask=mask;
+            auto paired=d.stereo;
+            auto fallback=mv::create_pair(d,{},{},{},paired);
+            CHECK(fallback==(mask==4?VK_NULL_HANDLE:d.base));
+            CHECK(paired==(mask==3?d.stereo:VK_NULL_HANDLE));
+            CHECK(d.calls==((mask==0 || mask==2)?2:1) && d.released==(mask==2?1:0));
+        }
+    }
+    {
+        VkPhysicalDeviceDedicatedAllocationImageAliasingFeaturesNV tail{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEDICATED_ALLOCATION_IMAGE_ALIASING_FEATURES_NV};
+        VkPhysicalDeviceConditionalRenderingFeaturesEXT cond{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT,&tail,VK_TRUE,VK_FALSE};
+        VkPhysicalDeviceDescriptorIndexingFeatures indexing{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,&cond};
+        indexing.runtimeDescriptorArray=VK_TRUE;
+        VkLayerDeviceCreateInfo loader{VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,&indexing};
+        VkLayerDeviceCreateInfo link{VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,&loader};
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT scale{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT,&link,VK_TRUE};
+        mv::ConditionChain chain;
+        chain.condition.conditionalRendering=chain.condition.inheritedConditionalRendering=VK_TRUE;
+        CHECK(chain.link(&scale,true)==&chain.scale);
+        CHECK(chain.scale.pNext==&chain.loaders[1] && chain.loaders[1].pNext==&chain.loaders[0]);
+        CHECK(chain.loaders[0].pNext==&chain.indexing && chain.indexing.pNext==&chain.condition);
+        CHECK(chain.indexing.runtimeDescriptorArray && chain.condition.pNext==&tail);
+        CHECK(!cond.inheritedConditionalRendering && loader.pNext==&indexing && indexing.pNext==&cond);
+        VkBaseInStructure unknown{VK_STRUCTURE_TYPE_APPLICATION_INFO,reinterpret_cast<const VkBaseInStructure*>(&cond)};
+        CHECK(!mv::ConditionChain{}.link(&unknown,true));
+        cond.inheritedConditionalRendering=VK_TRUE;
+        CHECK(mv::ConditionChain{}.link(&unknown,true)==&unknown);
+        mv::IndirectInputs inputs;
+        auto a=reinterpret_cast<VkBuffer>(uintptr_t(1)), b=reinterpret_cast<VkBuffer>(uintptr_t(2));
+        CHECK(!inputs.append(a,64,UINT64_MAX-3,1,32));
+        CHECK(!inputs.append(a,64,0,0,32));
+        CHECK(!inputs.append(a,64,0,2,20));
+        CHECK(!inputs.append(a,63,12,2,32));
+        CHECK(inputs.append(a,64,12,2,32));
+        CHECK(!inputs.append(b,64,0,1,32));
+        CHECK(inputs.regions.size()==2 && inputs.regions[1].srcOffset==44 &&
+              inputs.regions[1].dstOffset==mv::IndirectInputs::base+20);
+    }
+    if(argc==4 && std::string_view(argv[1])=="--multiview") {
+        const auto convert=[](const fs::path& in,const fs::path& output) {
+            auto words=read_spv(in);
+            auto mv=vertex_variant(words,true);
+            if(!mv) return false;
+            if(!vertex_variant(words) || vertex_variant(mv->code,true)) throw std::runtime_error("unexpected variant");
+            std::ofstream file(output,std::ios::binary);
+            file.exceptions(std::ios::badbit|std::ios::failbit);
+            file.write(reinterpret_cast<const char*>(mv->code.data()),mv->code.size()*4);
+            return true;
+        };
+        if(fs::is_regular_file(argv[2])) {
+            CHECK(convert(argv[2],argv[3]));
+            return 0;
+        }
+        fs::create_directories(argv[3]);
+        unsigned count=0;
+        for(const auto& file:fs::directory_iterator(argv[2])) {
+            if(file.path().extension()==".spv" && convert(file.path(),fs::path(argv[3])/file.path().filename())) ++count;
+        }
+        std::cout<<"Multiview geometry variants: "<<count<<"\n";
+        CHECK(count);
+        return 0;
+    }
     {
         ClipRowIndex<12> index;
         for(unsigned i=0;i<12;++i) {

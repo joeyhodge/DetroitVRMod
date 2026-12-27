@@ -3937,6 +3937,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                         if(f) {
                             const auto z=f->depthEye.read(),rgb=f->colorEye.read();
                             msg<<" depthEye="<<z.width<<'x'<<z.height<<" colorEye="<<rgb.width<<'x'<<rgb.height;
+                            if(f->mvPasses) msg<<" mvPasses="<<f->mvPasses<<" mvDepth="<<f->mvDepth<<" mvOpaque="<<f->mvOpaque;
                         }
                         log::write(log::Level::Info,msg.str());
                     }

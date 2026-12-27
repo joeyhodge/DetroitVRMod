@@ -57,6 +57,7 @@ struct Session {
     }
     void reset() {
         checked=false;
+        choice.multiview=false;
         id.clear();
         output.clear();
         profile.load(root,choice);
@@ -148,6 +149,7 @@ struct Session {
         CloseHandle(pi.hThread);
         task=request;
         process=pi.hProcess;
+        if(!probe) choice.multiview=false;
         note(probe ? "Checking the Steam build and runtime..." : "Session console open. Exit Detroit before switching modes.");
         if(!probe) ShowWindow(window,SW_MINIMIZE);
     }

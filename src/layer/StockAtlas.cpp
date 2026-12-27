@@ -6,6 +6,7 @@
 #include "common/Log.hpp"
 #include "common/NativeOutput.hpp"
 
+#include <chrono>
 #include <cstring>
 #include <sstream>
 #include <unordered_map>
@@ -32,6 +33,7 @@ struct Api {
 struct Pass {bool z{};uint32_t colors{};};
 struct Program {
     VkPipeline original{},alternate{};
+    mv::Program multiview{};
     bool depth{},color{},blend{},cloth{};
     LightProgram light{};
 };
@@ -41,6 +43,7 @@ struct Record {
     Program p;
     Ticket ticket;
     uint32_t draws{};
+    mv::Count replaced{};
     bool reserved{};
     void inherit(const Ticket& f,uint32_t n) {
         if(!f || !n) return;
@@ -52,6 +55,8 @@ struct Record {
 struct State {
     Api api;
     VkDevice device{};
+    uint64_t cloneUs{},pairedUs{};
+    uint32_t maxCloneUs{},maxPairedUs{},pairedCount{};
     VkBuffer stream{};
     VkDeviceMemory memory{};
     void* data{};
@@ -67,6 +72,7 @@ struct State {
         return offset;
     }
     std::unordered_map<VkShaderModule,std::shared_ptr<const Variant>> variants;
+    std::unordered_map<VkShaderModule,std::shared_ptr<const Variant>> views;
     std::unordered_map<VkShaderModule,LightProgram> effects;
     std::unordered_map<VkRenderPass,Pass> passes;
     std::unordered_map<VkPipeline,Program> programs;
@@ -76,7 +82,10 @@ struct State {
 std::mutex gate;
 void clear() {
     auto& s=state;
-    for(auto& [_,p]:s.programs) if(p.alternate) s.api.DestroyPipeline(s.device,p.alternate,nullptr);
+    for(auto& [_,p]:s.programs) {
+        if(p.alternate) s.api.DestroyPipeline(s.device,p.alternate,nullptr);
+        if(p.multiview.handle) s.api.DestroyPipeline(s.device,p.multiview.handle,nullptr);
+    }
     if(s.data) s.api.UnmapMemory(s.device,s.memory);
     if(s.stream) s.api.DestroyBuffer(s.device,s.stream,nullptr);
     if(s.memory) s.api.FreeMemory(s.device,s.memory,nullptr);
@@ -111,7 +120,8 @@ bool setup(const DeviceState& dev) {
     return false;
 }
 
-VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Variant& vertex,const Variant* fragment) {
+VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Variant& vertex,const Variant* fragment,
+                 mv::Program* paired=nullptr,const Variant* stereo=nullptr) {
     const auto* input=src.pVertexInputState;
     const auto* viewport=src.pViewportState;
     const auto* dyn=src.pDynamicState;
@@ -166,13 +176,27 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
     ci.pStages=stages;ci.pVertexInputState=&vi;
     ci.flags=0;ci.basePipelineHandle={};ci.basePipelineIndex=-1;
     VkPipeline result{};
-    const auto status=s.api.CreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&ci,nullptr,&result);
+    VkShaderModule viewModule{};
+    if(paired && paired->pass && stereo) {
+        code.codeSize=stereo->code.size()*4;code.pCode=stereo->code.data();
+        if(s.api.CreateShaderModule(s.device,&code,nullptr,&viewModule)!=VK_SUCCESS) viewModule={};
+    }
+    if(viewModule) {
+        auto doubleViewport=*viewport;
+        doubleViewport.viewportCount=doubleViewport.scissorCount=2;
+        doubleViewport.pViewports=nullptr;doubleViewport.pScissors=nullptr;
+        VkPipelineShaderStageCreateInfo viewStages[2]{stages[0],stages[1]};
+        viewStages[vs].module=viewModule;
+        auto both=ci;
+        both.renderPass=paired->pass;both.pViewportState=&doubleViewport;both.pStages=viewStages;
+        result=mv::create_pair(s.api,s.device,ci,both,paired->handle);
+        s.api.DestroyShaderModule(s.device,viewModule,nullptr);
+    } else if(s.api.CreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&ci,nullptr,&result)!=VK_SUCCESS) {
+        if(result) s.api.DestroyPipeline(s.device,result,nullptr);
+        result={};
+    }
     if(pixel) s.api.DestroyShaderModule(s.device,pixel,nullptr);
     s.api.DestroyShaderModule(s.device,module,nullptr);
-    if(status!=VK_SUCCESS) {
-        if(result) s.api.DestroyPipeline(s.device,result,nullptr);
-        return {};
-    }
     return result;
 }
 } // namespace
@@ -202,6 +226,7 @@ void pass(VkDevice d,VkRenderPass h,const VkRenderPassCreateInfo* p) noexcept tr
 } catch(...) {}
 void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) noexcept try {
     std::shared_ptr<const Variant> v;
+    std::shared_ptr<const Variant> pair;
     LightProgram fx{};
     if(info && !info->flags && !info->pNext && info->pCode && !(info->codeSize%4)) {
         const std::span<const uint32_t> words{info->pCode,info->codeSize/4};
@@ -209,12 +234,16 @@ void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) no
         auto adjusted=marker_coverage_variant(words);
         if(!adjusted) adjusted=fx==LightProgram::Reflection || light_program(words,false)==LightProgram::Reflection ?
             reflection_variant(words,fx==LightProgram::Reflection) : vertex_variant(words);
+        if(adjusted && mv::enabled() && adjusted->light==LightProgram::None) {
+            if(auto stereo=vertex_variant(words,true)) pair=std::make_shared<Variant>(std::move(*stereo));
+        }
         if(adjusted) v=std::make_shared<Variant>(std::move(*adjusted));
     }
     std::scoped_lock guard(gate);
     if(d!=state.device) return;
     if(v) {state.variants[h]=std::move(v);++state.modules;}
     else state.variants.erase(h);
+    if(pair) state.views[h]=std::move(pair);else state.views.erase(h);
     if(fx!=LightProgram::None) state.effects[h]=fx;
     else state.effects.erase(h);
 } catch(...) {}
@@ -222,8 +251,10 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     std::unique_lock guard(gate);
     auto& s=state;
     if(d!=s.device) return;
-    if(auto node=s.programs.extract(h);node && node.mapped().alternate)
-        s.api.DestroyPipeline(d,node.mapped().alternate,nullptr);
+    if(auto node=s.programs.extract(h);node) {
+        if(node.mapped().alternate) s.api.DestroyPipeline(d,node.mapped().alternate,nullptr);
+        if(node.mapped().multiview.handle) s.api.DestroyPipeline(d,node.mapped().multiview.handle,nullptr);
+    }
     if(!p || !p->pStages) return;
     unsigned vs=0;
     while(vs<p->stageCount && p->pStages[vs].stage!=VK_SHADER_STAGE_VERTEX_BIT) ++vs;
@@ -231,6 +262,8 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     auto entry=s.variants.find(p->pStages[vs].module);
     if(entry==s.variants.end()) {++s.refused;return;}
     auto vertex=entry->second;
+    std::shared_ptr<const Variant> pair;
+    if(mv::enabled()) if(auto i=s.views.find(p->pStages[vs].module);i!=s.views.end()) pair=i->second;
     std::shared_ptr<const Variant> fragment;
     Program prog{};
     prog.original=h;
@@ -277,7 +310,13 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
        p->pColorBlendState->pAttachments)
         prog.blend=p->pColorBlendState->pAttachments[0].blendEnable!=0;
     guard.unlock();
-    prog.alternate=clone(*p,vs,*vertex,fragment.get());
+    using Clock=std::chrono::steady_clock;
+    const bool measure=mv::enabled();
+    const auto start=measure?Clock::now():Clock::time_point{};
+    if(pair && !fragment && !prog.blend && prog.light==LightProgram::None)
+        prog.multiview=mv::candidate(*p);
+    prog.alternate=clone(*p,vs,*vertex,fragment.get(),&prog.multiview,pair.get());
+    const auto done=measure?Clock::now():start;
     // Never lose stereo placement just because an optional coverage shader
     // was rejected. Keep the same per-eye vertex path with stock shading.
     if(!prog.alternate && fragment && prog.light==LightProgram::Marker) {
@@ -285,6 +324,15 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
         prog.alternate=clone(*p,vs,*vertex,nullptr);
     }
     guard.lock();
+    if(measure) {
+        const auto us=[](auto span){return uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(span).count());};
+        const auto t=us(done-start);
+        if(prog.multiview.handle) {
+            s.pairedUs+=t;s.maxPairedUs=std::max(s.maxPairedUs,t);++s.pairedCount;
+        } else {
+            s.cloneUs+=t;s.maxCloneUs=std::max(s.maxCloneUs,t);
+        }
+    }
     if(prog.alternate) ++s.created;
     else ++s.failures;
     s.programs.emplace(h,prog);
@@ -295,6 +343,10 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
             <<" reflection="<<bool(fragment && prog.alternate && prog.light==LightProgram::Reflection)
             <<" portalMask="<<bool(prog.alternate && prog.light==LightProgram::PortalMask)
             <<" markerCoverage="<<bool(fragment && prog.alternate && prog.light==LightProgram::Marker);
+        if(measure) msg<<" paired="<<s.pairedCount
+                       <<" singleUs="<<s.cloneUs<<" batchUs="<<s.pairedUs
+                       <<" maxSingleUs="<<s.maxCloneUs<<" maxBatchUs="<<s.maxPairedUs;
+        guard.unlock();
         log::write(log::Level::Info,msg.str());
     }
 } catch(...) {}
@@ -335,6 +387,14 @@ void executed(VkCommandBuffer cb,std::span<const VkCommandBuffer> seconds) noexc
     i->second.unset();
     for(auto h:seconds) if(auto j=db.find(h);j!=db.end()) i->second.inherit(j->second.ticket,j->second.draws);
 }
+void replaced(VkCommandBuffer cb,mv::Count n) noexcept {
+    if(!n.passes) return;
+    std::scoped_lock guard(gate);
+    if(auto i=state.recordings.find(cb);i!=state.recordings.end()) {
+        auto& c=i->second.replaced;
+        c.passes+=n.passes;c.depth+=n.depth;c.opaque+=n.opaque;
+    }
+}
 void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
     std::scoped_lock guard(gate);
     auto& db=state.recordings;
@@ -345,6 +405,9 @@ void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
             if(frame.graphics && frame.graphics!=id) frame.conflict=true;
             frame.graphics=id;
             frame.submitted+=i->second.draws;
+            if(auto& n=i->second.replaced;n.passes) {
+                frame.mvPasses+=n.passes;frame.mvDepth+=n.depth;frame.mvOpaque+=n.opaque;
+            }
         }
     }
 }
@@ -410,6 +473,7 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     if(r.p.blend) ++f->alpha;
     if(r.p.cloth) ++f->cloth;
     Raster raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
+    raster.multiview=r.p.multiview;raster.stream=state.stream;
     if(fullscreen) {
         // Never nest the atlas gate and the resource ledger. Only the pinned
         // IBL shader pair needs the active render area, not every world draw.

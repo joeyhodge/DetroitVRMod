@@ -21,6 +21,13 @@ inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
 enum class Task { Check, Detect, Launch };
 struct Options {
     int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{}, mono_ui{}, texture{}, rate{};
+    // A trial applies to one launch on one runtime, never to Desktop.ini.
+    bool multiview{};
+    bool can_multiview() const {
+        if(stereo!=1) return false;
+        if(runtime==2) return !output && !scene && !resolve && !transfer;
+        return runtime==3 && output<=2 && (large_native() || !scene);
+    }
     bool operator==(const Options&) const = default;
     bool portable() const {return runtime<2;}
     bool large_native() const {return stereo==1 && output!=0;}
@@ -76,6 +83,7 @@ struct Options {
             if(rate && (resolve==4 || resolve==6)) s+=" -BudgetHz "+std::string(rates[rate]);
             if(large_native()) s+=" -NativeOutput "+std::string(nativeOutputs[output]);
             else if(scene) s+=" -SceneScale "+std::string(sceneScales[scene]);
+            if(multiview && can_multiview()) s+=" -Multiview On";
         }
         if(task==Task::Detect) s+=" -ProbeOnly";
         if(task==Task::Check) s+=" -CheckOnly";
@@ -188,9 +196,26 @@ struct Quality {
     }
 };
 
+struct MultiviewReport {
+    bool armed{},audit{},batch{};
+    unsigned passed{},fallback{},peak{},pressure{},errors{},pool{};
+    void observe(std::string_view line) {
+        if(line.find("Native MV: paired geometry armed")!=line.npos) armed=true;
+        if(line.find("Native MV: audit only;")!=line.npos) audit=true;
+        if(line.find("Native MV batch:")==line.npos) return;
+        // Guard decisions are cumulative, not per-interval counters.
+        const auto ok=metric<unsigned>(line," gpuOk="),alt=metric<unsigned>(line," gpuFallback=");
+        const auto bytes=metric<unsigned>(line," peakMiB="),cap=metric<unsigned>(line," cap=");
+        const auto failed=metric<unsigned>(line," cacheErrors="),limit=metric<unsigned>(line," poolCap=");
+        if(!ok || !alt || !bytes || !cap || !failed || !limit) return;
+        batch=true;passed=*ok;fallback=*alt;peak=*bytes;pressure=*cap;errors=*failed;pool=*limit;
+    }
+};
+
 struct Interval {
     int ms{},pairs{},gap_us{},queue_ms{},upload_us{},gpu{},host{},direct{};
     int handoff_us{},temporal{},motion{},contrast{};
+    int triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
@@ -200,7 +225,9 @@ struct Interval {
         const auto field=[&](std::string_view key) {return std::max(0,metric(line,key).value_or(0));};
         Interval i{field(" ms="),field(" newAfrPairs="),field(" longestGapUs="),field(" queueP95Ms="),
             field(" uploadGpuUs="),field(" gpuSources="),field(" hostSources="),field(" directResolves="),
-            field(" deliveryMaxEndUs="),field(" temporalPairs="),field(" motionPairs="),field(" contrastPairs=")};
+            field(" deliveryMaxEndUs="),field(" temporalPairs="),field(" motionPairs="),field(" contrastPairs="),
+            field(" tileTriples="),field(" reboundL="),field(" reboundR="),field(" reboundBoth="),
+            field(" flickerL="),field(" flickerR="),field(" flickerBoth="),field(" exposureSplit=")};
         if(!i.ms || !i.pairs) return {};
         return i;
     }
@@ -259,6 +286,7 @@ struct Report {
     std::optional<SceneRaster> raster;
     std::optional<Delivered> delivered;
     Quality quality;
+    MultiviewReport multiview;
     bool areaColor{};
     void refresh(const fs::path& dir) {
         *this={};
@@ -279,13 +307,17 @@ struct Report {
         if(start) {
             in.seekg(0);
             const auto end=std::min<std::streamoff>(start,256*1024);
-            while(in && in.tellg()<end && std::getline(in,line) && !in.eof()) quality.observe(line);
+            while(in && in.tellg()<end && std::getline(in,line) && !in.eof()) {
+                quality.observe(line);
+                multiview.observe(line);
+            }
             in.clear();
         }
         in.seekg(start);
         if(start) std::getline(in,line);
         while(std::getline(in,line)) if(!in.eof()) {
             quality.observe(line);
+            multiview.observe(line);
             if(auto i=Interval::parse(line)) samples.push_back(*i);
             if(auto r=SceneRaster::parse(line)) raster=r;
             if(line.find("Native delivered: pair=")!=line.npos) delivered=Delivered::parse(line);

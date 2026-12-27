@@ -18,6 +18,14 @@ int main() {
         std::chrono::steady_clock::now().time_since_epoch().count()));
     CHECK(fs::create_directory(dir));
     const auto config=dir/L"Desktop.ini";
+    Options paired{3,1};
+    paired.multiview=true;
+    CHECK(paired.save(config) && !Options::read(config).multiview);
+    CHECK(paired.args(Task::Check).find(L"-Multiview On")!=std::wstring::npos);
+    CHECK(paired.args(Task::Launch).find(L"-Multiview On")!=std::wstring::npos);
+    paired.runtime=2;
+    CHECK(paired.save(config) && !Options::read(config).multiview);
+    CHECK(paired.args(Task::Check).find(L"-Multiview On")!=std::wstring::npos);
     for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<int(std::size(modes));++mode)
     for(int transfer=0;transfer<2;++transfer) for(int resolve=0;resolve<int(std::size(resolves));++resolve)
     for(int scene=0;scene<int(std::size(sceneScales));++scene)
@@ -28,6 +36,13 @@ int main() {
         CHECK(o.args(Task::Detect).empty()!=o.portable());
         CHECK(o.args(Task::Launch).empty()==o.portable());
         auto args=o.args(Task::Launch,id);
+        CHECK(args.find(L"Multiview")==args.npos);
+        auto test=o;
+        test.multiview=true;
+        const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2)) ||
+            (runtime==2 && !transfer && !resolve && !scene && !output));
+        CHECK((test.args(Task::Launch,id).find(L"-Multiview On")!=args.npos)==eligible);
+        CHECK((test.args(Task::Check).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((args.find(L"-Stereo Mono ")!=args.npos)==(mode==3));
         CHECK(args.find(L"-MonoUI")==args.npos);
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
@@ -143,18 +158,30 @@ int main() {
     CHECK(report.raster && report.raster->width==1110 && report.areaColor);
     std::ofstream(log)<<"Native budget: requested=2160 selected=1800 heapMiB=7987 availableMiB=7219\n"
         <<"Texture filter: original=2 maxLod=31 applied=16 bias=-0.25\n"
+        <<"Native MV: paired geometry armed\n"
+        <<"Native MV batch: opaque cap=0 cacheErrors=0 peakMiB=100 gpuOk=8 gpuFallback=1 poolCap=0\n"
         <<"Stock XR interval ms=2000 panels=0 newAfrPairs=20\n"
         <<std::string(1100000,' ')<<'\n'<<delivered<<"tile=1280x1440"<<targets<<"\n"
-        <<"Stock XR interval ms=2000 panels=0 newAfrPairs=75\n"
+        <<"Native MV batch: opaque cap=1 cacheErrors=0 peakMiB=244 gpuOk=28 gpuFallback=1 poolCap=0\n"
+        <<"Native MV batch: depth cap=0 gpuOk=999\n"
+        <<"Stock XR interval ms=2000 panels=0 newAfrPairs=75 tileTriples=73 reboundL=1 reboundR=2 reboundBoth=3 "
+        <<"flickerL=4 flickerR=5 flickerBoth=6 exposureSplit=7\n"
         <<"Stock XR interval ms=2000 panels=0 newAfrPairs=2";
     report.refresh(dir);
     CHECK(report.quality.requested==2160 && report.quality.selected==1800 && report.quality.available_mib==7219);
     CHECK(report.quality.sampler==16 && report.quality.bias==-.25f && !report.quality.fallback);
     CHECK(report.delivered && report.samples.size()==1 && report.samples[0].pairs==75);
+    const auto& mv=report.multiview;
+    CHECK(mv.armed && !mv.audit && mv.batch && mv.passed==28 && mv.fallback==1 && mv.pressure==1 &&
+          !mv.errors && !mv.pool && mv.peak==244);
+    const auto& sample=report.samples.front();
+    CHECK(sample.triples==73 && sample.reboundL==1 && sample.reboundR==2 && sample.reboundBoth==3 &&
+          sample.flickerL==4 && sample.flickerR==5 && sample.flickerBoth==6 && sample.split==7);
     std::ofstream(log)<<"Texture filter: original=1 maxLod=31 requested=16 bias=0\n"
         <<"Texture filter: allocation fallback; using stock for affected samplers\n";
     report.refresh(dir);
     CHECK(report.quality.fallback && !report.quality.sampler && !report.quality.requested && !report.delivered);
+    CHECK(!report.multiview.batch && !report.multiview.armed);
     CHECK(fs::remove(log) && fs::remove(recorded));
     StockPerformance before{600,10,15,1,80,true},after{200,10,40,1,53,true};
     before.append({});

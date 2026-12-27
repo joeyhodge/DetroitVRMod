@@ -70,7 +70,7 @@ struct Driver {
     VkCommandPool pool{};
     VkCommandBuffer cb{};
     VkPhysicalDeviceMemoryProperties props{};
-    int init() {
+    int init(bool multiview=false) {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.apiVersion=VK_API_VERSION_1_1;
         VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -98,6 +98,26 @@ struct Driver {
         VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         device.pQueueCreateInfos=&queue;device.queueCreateInfoCount=1;
         device.ppEnabledExtensionNames=gpu::required;device.enabledExtensionCount=2;
+        VkPhysicalDeviceMultiviewFeatures features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+        VkPhysicalDeviceFeatures core{};
+        const char* extensions[]={VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME};
+        VkPhysicalDeviceConditionalRenderingFeaturesEXT pred{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
+        if(multiview) {
+            features.pNext=&pred;
+            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&features};
+            vkGetPhysicalDeviceFeatures2(pd,&query);
+            if(!features.multiview || !query.features.multiViewport || !pred.conditionalRendering ||
+               !pred.inheritedConditionalRendering) return 77;
+            VK(vkEnumerateDeviceExtensionProperties(pd,nullptr,&n,nullptr));
+            std::vector<VkExtensionProperties> exts(n);
+            VK(vkEnumerateDeviceExtensionProperties(pd,nullptr,&n,exts.data()));
+            for(auto extension:extensions)
+                if(std::none_of(exts.begin(),exts.end(),[&](auto& e){return !strcmp(e.extensionName,extension);})) return 77;
+            features.multiviewGeometryShader=features.multiviewTessellationShader=VK_FALSE;
+            core.multiViewport=VK_TRUE;
+            device.ppEnabledExtensionNames=extensions;device.enabledExtensionCount=2;
+            device.pEnabledFeatures=&core;device.pNext=&features;
+        }
         VK(vkCreateDevice(pd,&device,nullptr,&d));
         vkGetDeviceQueue(d,family,0,&q);
         VkCommandPoolCreateInfo po{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -353,8 +373,14 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
 }
 
 int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
+int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
 
 int main(int argc,char** argv) {
+    if(argc==4 && !strcmp(argv[1],"--multiview")) {
+        Driver gpu;
+        if(int ret=gpu.init(true)) return ret;
+        return check_mv_gpu(gpu.d,gpu.q,gpu.cb,gpu.pool,gpu.props,argv[2],argv[3]);
+    }
     if(argc==3) {
         Driver gpu;
         if(int ret=gpu.init()) return ret;

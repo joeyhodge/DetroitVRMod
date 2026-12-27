@@ -162,7 +162,8 @@ struct Panel {
             ui::PopFont();
         }
         hint(c.stereo==0 ? "Two passes from one game update. Start here for an unfamiliar headset." :
-            c.stereo==1 ? "Both eyes share a frame. Each gets half the source width, not multiview." :
+            c.stereo==1 && c.multiview ? "Multiview requested for this launch only. Other passes keep the usual Native path." :
+            c.stereo==1 ? "Both eyes share a frame. Each gets half the source width." :
             c.stereo==3 ? "Experimental. One head-tracked view, no binocular depth. UI options in Graphics." :
             "One eye per update. Moving subjects can differ slightly between eyes.");
         space(3);ui::Separator();space(0);
@@ -221,6 +222,16 @@ struct Panel {
         ui::EndDisabled();
         if(!c.large_native()) hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
+        if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
+            ui::BeginDisabled(!c.can_multiview());
+            if(ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview)) app.checked=false;
+            ui::EndDisabled();
+            if(c.runtime==2) hint(c.can_multiview() ?
+                "WMR test for one launch. Set Detroit scaling to 100%. Only compatible passes up to 1920 x 1080 use multiview." :
+                "WMR needs Balanced / Desktop, Game setting, Auto transfer and Balanced color resolve.");
+            else hint(!c.can_multiview() ? "Use Game setting and Balanced, Quality or Ultra." :
+                "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
+        }
         space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
@@ -424,20 +435,37 @@ struct Panel {
         }
         if(q.sampler) ui::Text("Confirmed texture sampler: %.1fx   /   Mip bias %.2f",q.sampler,q.bias);
         if(q.fallback) hint("Some filters could not be applied. Affected samplers kept the game settings.");
+        const auto& mv=report.multiview;
+        if(mv.batch) {
+            ui::Text("Multiview guard: %u passed   /   %u used Native   /   Peak scratch %u MiB",mv.passed,mv.fallback,mv.peak);
+            if(mv.pressure || mv.pool || mv.errors)
+                ui::TextColored(ui::ColorConvertU32ToFloat4(gold),"Cache pressure %u    Tracking limit %u    Allocation failures %u",mv.pressure,mv.pool,mv.errors);
+        } else if(mv.audit) hint("Multiview audit only. Rendering stayed on regular Native.");
+        else if(mv.armed) hint("Multiview armed. No completed GPU guard counts in this log sample.");
         if(report.samples.empty()) hint("No complete 3D intervals in the latest log tail.");
         else {
             float samples[90]{},peak=60;
             int n=0;
             int64_t elapsed{},pairs{};
+            int64_t triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
             int longest{},handoff{};
             for(const auto& i:report.samples) {
                 samples[n++]=i.rate();peak=std::max(peak,i.rate());
                 elapsed+=i.ms;pairs+=i.pairs;
+                triples+=i.triples;split+=i.split;
+                reboundL+=i.reboundL;reboundR+=i.reboundR;reboundBoth+=i.reboundBoth;
+                flickerL+=i.flickerL;flickerR+=i.flickerR;flickerBoth+=i.flickerBoth;
                 longest=std::max(longest,i.gap_us);handoff=std::max(handoff,i.handoff_us);
             }
             ui::PlotHistogram("##pairs",samples,n,0,"Fresh pairs / second",0,peak*1.1f,{-1,102*u});
             ui::Text("Chart: %.1f pairs/s over %.1f s    Max gap %.1f ms    Max XR handoff %.1f ms",
                 1000.0*pairs/elapsed,elapsed*.001,longest*.001,handoff*.001);
+            if(triples || split) {
+                ui::Text("Brightness checks: %lld three-frame samples   /   %lld broad eye differences",triples,split);
+                ui::Text("Left / right / both:   reversals %lld / %lld / %lld     alternating %lld / %lld / %lld",
+                    reboundL,reboundR,reboundBoth,flickerL,flickerR,flickerBoth);
+                hint("Sampled before overlays, not inside the headset. Camera movement can also trigger these counts.");
+            }
             const auto& s=report.samples.back();
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
@@ -494,6 +522,10 @@ struct Panel {
         switch(page) {
         case 0: launch();break;case 1: graphics();break;case 2: camera();break;
         case 3: hud();break;case 4: profiles();break;case 5: diagnostics();break;
+        }
+        if(app.choice.multiview && !app.choice.can_multiview()) {
+            app.choice.multiview=false;
+            app.checked=false;
         }
         ui::EndDisabled();ui::PopID();
         ui::EndChild();ui::PopID();
