@@ -16,6 +16,7 @@ void bind(VkCommandBuffer,VkPipeline) noexcept;
 void reserve_vertex_input(VkCommandBuffer,uint32_t first,uint32_t count) noexcept;
 void viewport(VkCommandBuffer,const VkViewport*) noexcept;
 void scissor(VkCommandBuffer,const VkRect2D*) noexcept;
+void stencil(VkCommandBuffer,VkDynamicState,VkStencilFaceFlags,uint32_t) noexcept;
 void executed(VkCommandBuffer,std::span<const VkCommandBuffer>) noexcept;
 void submitted(VkQueue,std::span<const VkSubmitInfo>) noexcept;
 void replaced(VkCommandBuffer,mv::Count) noexcept;

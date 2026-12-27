@@ -3797,6 +3797,13 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
         if(eye && !m_simulator_stop_file.empty() && atlas::enabled() &&
            (eye->pair==180 || eye->pair==630 || eye->pair==1080 || eye->pair==1800 || eye->pair==2880))
             slot.export_atlas=!atlas::single() || GetEnvironmentVariableW(L"DETROITVR_SAMPLE_ATLAS",nullptr,0);
+        // Capture a short, bounded sample of the actual clipped lighting pass,
+        // independent of the checkpoint's load time. Never arm this on a headset.
+        if(eye && !m_simulator_stop_file.empty() && atlas::single() && m_clipped_samples<32 &&
+           GetEnvironmentVariableW(L"DETROITVR_SAMPLE_ATLAS",nullptr,0)) {
+            const auto f=atlas::Recorder::find(eye->pose.schedule,eye->pair,eye->camera_cut,eye->engine_frame);
+            if(f && f->pairedIblClip && f->paired() && m_clipped_samples++%10==0) slot.export_atlas=true;
+        }
         if(eye && eye->stock_shared_pose && !slot.uncached && settings_surface_available() &&
            (!atlas::enabled() || atlas::single())) select_stock_transfer(game,slot);
         // The copy waits on the game's exact finished-image waits. For a
@@ -3906,6 +3913,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
             // resulting crop and samples *after* revalidating the lease.
             DVR_ZONE("AFR measure eye");
             eye.scene=stock_eye_rect(upload.extent,{pixels,bytes});
+            atlas::Ticket light_frame;
             if(atlas::single() || (atlas::enabled() && !m_simulator_stop_file.empty())) {
                 // Both runtimes need a submitted draw ticket. Only the simulator
                 // reference comparison can export a shaded control image.
@@ -3917,9 +3925,10 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                         eye.world_depth=f->depthEye.read();
                         eye.world_color=f->colorEye.read();
                         eye.lighting={f->reflections>1,f->distinctIblImage,f->unknownIblImage,
-                            f->pairedIblClip,f->unknownIblClip};
+                            f->pairedIblClip,f->unknownIblClip,f->projectedIbl};
+                        light_frame=f;
                     }
-                    if(r.pair<12 || r.pair%90==0 || (!eye.paired_atlas && r.pair%7==0)) {
+                    if(slot.export_atlas || r.pair<12 || r.pair%90==0 || (!eye.paired_atlas && r.pair%7==0)) {
                         std::ostringstream msg;
                         msg<<"Native atlas base: pair="<<r.pair<<" tick="<<r.engine_frame
                            <<" ticket="<<bool(f)<<" split="<<eye.paired_atlas<<" area="<<eye.scene.offset.x
@@ -3931,6 +3940,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                             <<" ibl="<<f->reflections<<" sameQueue="<<(f->graphics==r.queue)<<" conflict="<<f->conflict
                             <<" iblImage="<<f->firstIblImage<<" iblDistinct="<<f->distinctIblImage
                             <<" iblUnknown="<<f->unknownIblImage<<" iblClip="<<f->pairedIblClip
+                            <<" iblProjected="<<f->projectedIbl
                             <<" iblUnverified="<<f->unknownIblClip
                             <<" portalMasks="<<f->portalMasks
                             <<" rows="<<f->rows.x[0]<<':'<<f->rows.x[2]<<':'<<f->rows.x[3];
@@ -3958,8 +3968,22 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                    uint64_t(rect.offset.y)+h>r.height) {eye.paired_atlas=false;return;}
                 const auto* first=pixels+4*(size_t(rect.offset.y)*r.width+rect.offset.x);
                 StockEyeContinuity::sample(eye.sample,first,w,h,r.width);
-                StockEyeContinuity::sample(other.sample,first+4*(rect.extent.width-w),w,h,r.width);
+                const auto* second=first+4*(rect.extent.width-w);
+                StockEyeContinuity::sample(other.sample,second,w,h,r.width);
                 other.sampled=eye.sampled;
+                // Read only the pinned rows for this exact paired ticket.
+                // Check every candidate and clipped pass, plus periodic
+                // controls so exposure changes can also be found independently.
+                using Monitor=StockEyeContinuity;
+                if(light_frame && eye.world_color.height &&
+                   std::abs(float(w)/h-float(eye.world_color.width)/eye.world_color.height)<.005f &&
+                   (eye.lighting.clipped || r.pair%60==0 ||
+                    Monitor::broad_difference({Monitor::measure(eye.sample),Monitor::measure(other.sample)}))) {
+                    DVR_ZONE("Native match lighting");
+                    const auto& rows=light_frame->rows;
+                    eye.lighting.match=StockLightMatch::measure<Monitor::side>(first,second,w,h,r.width,
+                        rows.x,rows.y,light_frame->maxInvW);
+                }
             } else if(bytes<eye.sample.size()) std::memcpy(eye.sample.data(),pixels,bytes);
             else StockEyeContinuity::sample(eye.sample,pixels,r.width,r.height);
             if(menu && host_menu)
@@ -4160,6 +4184,9 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" unknownIblPairs="<<o.tiles.unknown_ibl<<" clippedIblPairs="<<o.tiles.clipped_ibl
        <<" unverifiedIblPairs="<<o.tiles.unverified_ibl<<" splitMultiIbl="<<o.tiles.split_multiple_ibl
        <<" splitClippedIbl="<<o.tiles.split_clipped_ibl
+       <<" reprojectedIbl="<<o.tiles.reprojected_ibl<<" matchedChecks="<<o.tiles.matched_checks
+       <<" matchedPoints="<<o.tiles.matched_points<<" matchedExposure="<<o.tiles.matched_exposure
+       <<" unmatchedSplits="<<o.tiles.unmatched_splits
        <<" gapMiss="<<m_stock_gap_missed.exchange(0)<<" suppressedPanels="<<m_suppressed_stock_panels.exchange(0)
        <<" gapBusy="<<m_gap_busy.exchange(0)<<" gapIdentity="<<m_gap_identity.exchange(0)
        <<" gapSlot="<<m_gap_slot.exchange(0)<<" gapAfterLeft="<<m_gap_after_left.exchange(0)
@@ -4805,7 +4832,8 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     if(filtered) shape.clarity=detail.sharp ? strength[detail.sharp] : uint32_t(m_resolve.clarity);
     shape.motion=temporal && m_resolve.previous;
     shape.weight=uint32_t(detail.stability);
-    if(stock && detail.contrast && m_resolve.temporal) {
+    shape.native_light=paired_atlas && temporal;
+    if(stock && (detail.contrast || shape.native_light) && m_resolve.temporal) {
         const auto id=m_scene_upload.stock[0].pair;
         const auto& marks=m_stock_hud_marks[id%m_stock_hud_marks.size()];
         const auto strip=[&](unsigned eye)->uint32_t {
@@ -6838,6 +6866,7 @@ void OpenXRRuntime::shutdown_runtime_locked() {
     m_stock_delivery_budget={};
     m_display_observed={};
     m_simulator_stop_file.clear();
+    m_clipped_samples=0;
     m_simulator_stop_signal.reset();
     destroy_session();
     destroy_vulkan_device();

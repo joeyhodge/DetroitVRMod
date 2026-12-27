@@ -4222,6 +4222,12 @@ PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_tar
            a.image.subresource.layerCount!=1) return {};
         return {scope->area,a.image.image_generation};
     }
+    // A depth-only aperture can share the same scissor correction, but
+    // must never become evidence for a color-producing reflection draw.
+    for(const auto& a:scope->attachments)
+        if(a.roles==DepthStencil && a.image.image_generation && !a.image.swapchain &&
+           a.image.samples==VK_SAMPLE_COUNT_1_BIT && a.image.subresource.layerCount==1)
+            return {scope->area,0};
     return {};
 } catch(...) {return {};}
 

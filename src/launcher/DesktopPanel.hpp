@@ -448,11 +448,13 @@ struct Panel {
             int n=0;
             int64_t elapsed{},pairs{};
             int64_t triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
+            int64_t checks{},exposure{},unresolved{};
             int longest{},handoff{};
             for(const auto& i:report.samples) {
                 samples[n++]=i.rate();peak=std::max(peak,i.rate());
                 elapsed+=i.ms;pairs+=i.pairs;
                 triples+=i.triples;split+=i.split;
+                checks+=i.checks;exposure+=i.exposure;unresolved+=i.unresolved;
                 reboundL+=i.reboundL;reboundR+=i.reboundR;reboundBoth+=i.reboundBoth;
                 flickerL+=i.flickerL;flickerR+=i.flickerR;flickerBoth+=i.flickerBoth;
                 longest=std::max(longest,i.gap_us);handoff=std::max(handoff,i.handoff_us);
@@ -460,8 +462,9 @@ struct Panel {
             ui::PlotHistogram("##pairs",samples,n,0,"Fresh pairs / second",0,peak*1.1f,{-1,102*u});
             ui::Text("Chart: %.1f pairs/s over %.1f s    Max gap %.1f ms    Max XR handoff %.1f ms",
                 1000.0*pairs/elapsed,elapsed*.001,longest*.001,handoff*.001);
-            if(triples || split) {
-                ui::Text("Brightness checks: %lld three-frame samples   /   %lld broad eye differences",triples,split);
+            if(triples || split || checks) {
+                ui::Text("Brightness: %lld triplets   /   %lld screen differences (%lld inconclusive)",triples,split,unresolved);
+                if(checks) ui::Text("Stereo lighting: %lld differences in %lld matched views",exposure,checks);
                 ui::Text("Left / right / both:   reversals %lld / %lld / %lld     alternating %lld / %lld / %lld",
                     reboundL,reboundR,reboundBoth,flickerL,flickerR,flickerBoth);
                 hint("Sampled before overlays, not inside the headset. Camera movement can also trigger these counts.");

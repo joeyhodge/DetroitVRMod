@@ -449,6 +449,11 @@ void observe_fixed_draw(VkCommandBuffer cb,const char* name,VkDynamicState state
     if(resources && observe_camera_imports(LayerState::instance().config())) {
         const auto fn=recording_call<Command>(device,name,resources);
         if(fn.forward_only()) return fn(cb,args...);
+        if constexpr(std::is_same_v<Fn,PFN_vkCmdSetStencilCompareMask>) {
+            if(fn && atlas::enabled() && (state==VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK ||
+                                          state==VK_DYNAMIC_STATE_STENCIL_REFERENCE))
+                atlas::stencil(cb,state,args...);
+        }
         if(mv::enabled() && fn) {
             if constexpr(std::is_same_v<Fn,PFN_vkCmdBindIndexBuffer>) mv::index(cb,args...);
             else if constexpr(std::is_same_v<Fn,PFN_vkCmdSetDepthBias>) mv::bias(cb,args...);

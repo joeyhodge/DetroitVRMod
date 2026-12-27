@@ -307,5 +307,35 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
             CHECK(!test.measure(true,eye,x*.5f+50,146,100,64,x*.5f+50,146));
     }
     std::puts("Reflection scissor and full-width sampling: 6 eye checks passed");
+    // A shifted aperture, bounded from infinity through the near plane.
+    // Width 1808: bias -1/4 translates 113px, T/W sweeps another 113px.
+    {
+        const VkRect2D clip{{602,114},{200,64}};
+        const ClipRows shift{{1,0,-.25f,-.0625f},{0,1,0,0}};
+        auto tiles=split_viewport(viewport,clip,area.extent);
+        CHECK(tiles && reflection_clip(viewport,clip,area,*tiles,&shift,4)==ReflectionClip::Projected);
+        CHECK(!test.draw(q,cb,tiles->data(),{},.5f,false,true));
+        CHECK(!test.measure(true,0,351,146,100,64,351,146));
+        CHECK(!test.measure(true,1,181.5f,146,213,64,181.5f,146));
+    }
+    std::puts("Projected reflection retains packed coordinates in both eyes");
+    // A vertical lens shift expands only the right eye's lower boundary:
+    // ceil(800 + 1017/32) = 832. Flipping the viewport flips the fetch Y
+    // coordinate, not the scissor, which is always in framebuffer space.
+    for(bool flipped:{false,true}) {
+        auto v=viewport;
+        if(flipped) {v.y=v.height;v.height=-v.height;}
+        const VkRect2D clip{{0,0},{w,800}};
+        const ClipRows shift{{1,0,0,0},{0,1,flipped ? -.0625f : .0625f,0}};
+        auto tiles=split_viewport(v,clip,area.extent);
+        CHECK(tiles && !scissor_covers(v,clip,true));
+        CHECK(reflection_clip(v,clip,area,*tiles,&shift,10)==ReflectionClip::Projected);
+        CHECK(!test.draw(q,cb,tiles->data(),{},.5f,false,true));
+        for(unsigned eye:{0u,1u}) {
+            const float y=eye ? 416.f : 400.f;
+            CHECK(!test.measure(true,eye,452,y,904,2*y,452,flipped ? h-y : y));
+        }
+    }
+    std::puts("Bottom-only reflection clip: upright and inverted eye coordinates passed");
     return 0;
 }

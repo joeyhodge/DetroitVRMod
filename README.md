@@ -156,6 +156,11 @@ check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. WMR requires
 and **Balanced** color resolve. Only compatible geometry batches use multiview.
 It does not increase per-eye resolution. Leave it unchecked for regular Native.
 
+Both paths use [r146 lighting stabilization](docs/Native-r146.md) to correct
+clipped reflections per eye and smooth small brightness changes on low-detail
+surfaces. The Diagnostics panel reports raw screen differences separately
+from brightness differences on matching scene details.
+
 Settings are local: back up your `Preferences-*.ini` separately if desired.
 Do not edit `detroitvr.toml` in the package to change renderers.
 

@@ -165,7 +165,7 @@ int main() {
         <<"Native MV batch: opaque cap=1 cacheErrors=0 peakMiB=244 gpuOk=28 gpuFallback=1 poolCap=0\n"
         <<"Native MV batch: depth cap=0 gpuOk=999\n"
         <<"Stock XR interval ms=2000 panels=0 newAfrPairs=75 tileTriples=73 reboundL=1 reboundR=2 reboundBoth=3 "
-        <<"flickerL=4 flickerR=5 flickerBoth=6 exposureSplit=7\n"
+        <<"flickerL=4 flickerR=5 flickerBoth=6 exposureSplit=7 matchedChecks=10 matchedExposure=2 unmatchedSplits=1\n"
         <<"Stock XR interval ms=2000 panels=0 newAfrPairs=2";
     report.refresh(dir);
     CHECK(report.quality.requested==2160 && report.quality.selected==1800 && report.quality.available_mib==7219);
@@ -177,6 +177,7 @@ int main() {
     const auto& sample=report.samples.front();
     CHECK(sample.triples==73 && sample.reboundL==1 && sample.reboundR==2 && sample.reboundBoth==3 &&
           sample.flickerL==4 && sample.flickerR==5 && sample.flickerBoth==6 && sample.split==7);
+    CHECK(sample.checks==10 && sample.exposure==2 && sample.unresolved==1);
     std::ofstream(log)<<"Texture filter: original=1 maxLod=31 requested=16 bias=0\n"
         <<"Texture filter: allocation fallback; using stock for affected samplers\n";
     report.refresh(dir);

@@ -216,6 +216,7 @@ struct Interval {
     int ms{},pairs{},gap_us{},queue_ms{},upload_us{},gpu{},host{},direct{};
     int handoff_us{},temporal{},motion{},contrast{};
     int triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
+    int checks{},exposure{},unresolved{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
@@ -227,7 +228,9 @@ struct Interval {
             field(" uploadGpuUs="),field(" gpuSources="),field(" hostSources="),field(" directResolves="),
             field(" deliveryMaxEndUs="),field(" temporalPairs="),field(" motionPairs="),field(" contrastPairs="),
             field(" tileTriples="),field(" reboundL="),field(" reboundR="),field(" reboundBoth="),
-            field(" flickerL="),field(" flickerR="),field(" flickerBoth="),field(" exposureSplit=")};
+            field(" flickerL="),field(" flickerR="),field(" flickerBoth="),field(" exposureSplit="),
+            field(" matchedChecks="),field(" matchedExposure="),field(" unmatchedSplits=")};
+        if(!metric(line," unmatchedSplits=")) i.unresolved=i.split;
         if(!i.ms || !i.pairs) return {};
         return i;
     }

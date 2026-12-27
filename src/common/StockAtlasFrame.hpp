@@ -18,6 +18,7 @@ struct Frame {
     uint64_t schedule{},pair{},cut{},tick{};
     VkExtent2D size{};
     ClipRows rows{},probe{};
+    float maxInvW{};
     std::optional<ClipRows> marker;
     std::array<StockHudLens,2> lenses{};
     Clock::time_point until{};
@@ -28,6 +29,7 @@ struct Frame {
     // a second camera (or a mirror) from the draw count alone.
     std::atomic_uint64_t firstIblImage{};
     std::atomic_bool distinctIblImage{},unknownIblImage{},pairedIblClip{},unknownIblClip{};
+    std::atomic_bool projectedIbl{};
     void observe_ibl(uint64_t generation,ReflectionClip clip) noexcept {
         if(!generation) unknownIblImage=true;
         else {
@@ -35,7 +37,8 @@ struct Frame {
             if(!firstIblImage.compare_exchange_strong(first,generation) && first!=generation)
                 distinctIblImage=true;
         }
-        if(clip==ReflectionClip::Paired) pairedIblClip=true;
+        if(clip==ReflectionClip::Paired || clip==ReflectionClip::Projected) pairedIblClip=true;
+        if(clip==ReflectionClip::Projected) projectedIbl=true;
         if(clip==ReflectionClip::Unverified) unknownIblClip=true;
         ++reflections;
     }
@@ -136,6 +139,7 @@ struct Recorder {
         f->schedule=schedule;f->pair=pair;f->cut=cut;f->tick=tick;
         f->size=size;f->rows=*rows;
         f->probe=probe_rows(*family,*rows);
+        f->maxInvW=inverse_near(family->eyes[0].projection);
         f->marker=marker_rows(*family,*rows);
         f->lenses=lenses;
         f->until=Frame::Clock::now()+std::chrono::milliseconds(120);
