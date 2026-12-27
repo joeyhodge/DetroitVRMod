@@ -57,15 +57,13 @@ struct State {
     void* data{};
     // Constant attributes use a zero stride. Append only, so even a pending
     // or resubmitted secondary can never see a rewritten camera value.
-    std::array<ClipRows,capacity> rows{};
-    unsigned used{};
+    ClipRowIndex<capacity> rows;
     unsigned scenePercent{100};
     std::optional<VkDeviceSize> row(const ClipRows& in) {
-        for(unsigned i=0;i<used;++i) if(rows[i].same(in)) return i*sizeof(ClipRows);
-        if(used==capacity) return {};
-        const auto offset=used*sizeof(ClipRows);
-        rows[used++]=in;
-        std::memcpy(static_cast<std::byte*>(data)+offset,&in,sizeof(in));
+        const auto slot=rows.find_or_append(in);
+        if(!slot) return {};
+        const auto offset=slot->index*sizeof(ClipRows);
+        if(slot->appended) std::memcpy(static_cast<std::byte*>(data)+offset,&in,sizeof(in));
         return offset;
     }
     std::unordered_map<VkShaderModule,std::shared_ptr<const Variant>> variants;

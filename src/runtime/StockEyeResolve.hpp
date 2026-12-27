@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/StockFraming.hpp"
 #include <vulkan/vulkan.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -49,7 +50,22 @@ struct Shot {
 struct Shape {
     uint32_t pitch{},stride{},left0{},right0{},width{},height{},dst_width{},reuse{};
     uint32_t vignette{},clarity{};
+    uint32_t motion{},weight{},contrast{},strip[2]{};
     bool operator==(const Shape&) const = default;
+    void subtitles(uint32_t left,uint32_t right,uint32_t level) noexcept {
+        contrast=strip[0]=strip[1]=0;
+        if(!pitch || !height || !left || !right || !level || level>3) return;
+        const uint32_t full=stride/pitch, crop=left0/pitch;
+        auto pixels=[&](uint32_t y){return (y*full+32767u)/65535u;};
+        const auto band=[&](uint32_t normalized) -> uint32_t {
+            const auto a=pixels(normalized&65535u),b=pixels(normalized>>16);
+            if(a<crop || b>crop+height || b<=a || b-a>(full+3)/4) return 0;
+            return ((b-crop)<<16)|(a-crop);
+        };
+        // Never darken a guessed region or one eye on its own.
+        const auto l=band(left),r=band(right);
+        if(l && r) {strip[0]=l;strip[1]=r;contrast=level;}
+    }
     static Shape make(VkExtent2D src,VkRect2D area,bool packed,uint32_t max_width,bool expand) noexcept {
         if(!src.width || !src.height || src.width>16384 || src.height>16384 ||
             !area.extent.width || !area.extent.height || area.offset.x<0 || area.offset.y<0 ||
@@ -65,6 +81,7 @@ struct Shape {
     }
 };
 
+static_assert(sizeof(Shape)==60);
 struct History {
     Shot last{};
     Shape layout{};
@@ -81,20 +98,29 @@ struct History {
     }
 };
 
-// Opt-in. Only shed the history filter, never vary the lens, eye layout,
-// or reconstruction width. Outliers (including one-off cuts) don't count.
+// Adapt only post-render work. Never resize Detroit or change its lenses
+// during a shot. Reduce Native reconstruction in steps, not below source.
 struct ResolveBudget {
     bool adaptive{},paused{};
     uint32_t expensive{},light{};
+    uint32_t reference_hz{},step{};
+    void limit(Shape& s) const noexcept {
+        if(adaptive && step && s.dst_width>s.width)
+            s.dst_width=s.width+(s.dst_width-s.width)*(2-std::min(2u,step))/2;
+    }
     void sample(double ms,uint32_t hz_x10) noexcept {
         if(!adaptive || !(ms>0 && ms<1000)) return;
-        const auto limit=hz_x10>=600 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
-        if(!paused) {
-            expensive=ms>limit ? expensive+1 : 0;
-            if(expensive>=8) {paused=true; light=0;}
-        } else {
-            light=ms<.55*limit ? light+1 : 0;
-            if(light>=180) {paused=false; expensive=0;}
+        if(reference_hz) hz_x10=10*reference_hz;
+        const auto threshold=hz_x10>=450 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
+        expensive=ms>threshold ? expensive+1 : 0;
+        light=ms<.62*threshold ? light+1 : 0;
+        if(expensive>=(paused ? 24u : 8u)) {
+            if(paused) step=std::min(2u,step+1);
+            paused=true; expensive=0;
+        } else if(light>=180) {
+            if(step) --step;
+            else paused=false;
+            light=0;
         }
     }
 };
@@ -105,11 +131,11 @@ struct Resolve {
     VkDevice device{};
     PFN_vkGetDeviceProcAddr get{};
     VkDeviceSize bytes{};
-    VkBuffer source{},result{};
-    VkDeviceMemory input_mem{},output_mem{};
+    VkBuffer source{},result{},previous{};
+    VkDeviceMemory input_mem{},output_mem{},previous_mem{};
     VkDescriptorPool pool{};
     VkDescriptorSetLayout layout{};
-    VkDescriptorSet set{};
+    VkDescriptorSet set{},alternate{};
     VkPipelineLayout pipeline_layout{};
     VkPipeline pipeline{};
     PFN_vkUpdateDescriptorSets update{};
@@ -126,7 +152,7 @@ struct Resolve {
     template<class T> T fn(const char* name) const {return reinterpret_cast<T>(get(device,name));}
     bool warm(VkDevice,PFN_vkGetDeviceProcAddr);
     void release_images();
-    bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize);
+    bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize,bool motion=false);
     void release();
     void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,
                 bool direct=false,bool mono=false);

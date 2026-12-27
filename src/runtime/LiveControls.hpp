@@ -19,21 +19,27 @@ public:
         Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
         NextPage = 1U << 17, RenderingMenu = 1U << 18
     };
-    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Count };
+    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Detail, Rig, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
         ReadingPage, Hints, Relief, MarkerZoom, MarkerInput, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
         ProfilesPage, Slot, Save, Load, Tap, Hold, Duration, KeysReset, ProfilesClose,
         RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose,
         HeadsetPage, EyeScale, HeadsetStats, HeadsetClose,
-        ComfortPage, Horizon, Damping, Vignette, Inset, SubtitleFit, ComfortReset, ComfortClose };
+        ComfortPage, Horizon, Damping, Vignette, Inset, SubtitleFit, ComfortReset, ComfortClose,
+        DetailPage, Sharp, Stability, Contrast, InspectZoom, HudDepth, DetailReset, DetailClose,
+        RigPage, Yaw, Lateral, Dolly, Bump, RigReset, RigClose };
     static constexpr Row first_row(Page p) noexcept {
+        if(p==Page::Detail) return Row::DetailPage;
+        if(p==Page::Rig) return Row::RigPage;
         if(p==Page::Comfort) return Row::ComfortPage;
         if(p==Page::Headset) return Row::HeadsetPage;
         return p==Page::Quick ? Row::Center : p==Page::Reading ? Row::ReadingPage :
                p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
     }
     static constexpr Row last_row(Page p) noexcept {
+        if(p==Page::Detail) return Row::DetailClose;
+        if(p==Page::Rig) return Row::RigClose;
         if(p==Page::Comfort) return Row::ComfortClose;
         if(p==Page::Headset) return Row::HeadsetClose;
         return p==Page::Quick ? Row::Close : p==Page::Reading ? Row::ReadingClose :
@@ -58,6 +64,7 @@ public:
         bool restore_framing{}, save_requested{}, pad_recenter{};
         StockFraming framing{};
         StockRendering running{}, requested{};
+        StockDetail detail{};
         bool depth_option{};
         uint8_t route_info{};
     };
@@ -108,6 +115,7 @@ public:
         out.inspect=input.foreground && input.inspect;
         out.read_boost=m_boost;
         out.camera=m_preferences.current.camera;
+        out.detail=m_preferences.current.detail;
         out.shortcuts=m_preferences.shortcuts;
         out.framing=m_preferences.current.framing;
         out.performance=m_performance && enable_menu && input.foreground;
@@ -177,6 +185,7 @@ public:
                 } else if (step || activate) {
                     out.menu_action = true;
                     auto& camera=m_preferences.current.camera;
+                    auto& detail=m_preferences.current.detail;
                     auto& keys=m_preferences.shortcuts;
                     const auto cycle=[&](int v,int n) {return (v+n+(step<0 ? -1 : 1))%n;};
                     const auto change=[&](int8_t& v,int min,int max) {
@@ -227,10 +236,26 @@ public:
                     case Row::HeadsetStats:
                     case Row::PairStats: m_performance=!m_performance; break;
                     case Row::RenderReset: if(activate) m_preferences.rendering={}; break;
-                    case Row::ResetHud: if(activate) {m_hud={};m_boost=0;} break;
+                    case Row::ResetHud:
+                        if(activate) {
+                            m_hud={};m_boost=0;
+                            detail.inspect_zoom=detail.contrast=camera.hud_depth=0;
+                        }
+                        break;
                     case Row::Horizon: change(camera.horizon,0,2); break;
                     case Row::Damping: change(camera.damping,0,3); break;
                     case Row::Vignette: change(camera.vignette,0,3); break;
+                    case Row::Sharp: change(detail.sharp,0,4); break;
+                    case Row::Stability: change(detail.stability,0,3); break;
+                    case Row::Contrast: change(detail.contrast,0,3); break;
+                    case Row::InspectZoom: change(detail.inspect_zoom,0,3); break;
+                    case Row::HudDepth: change(camera.hud_depth,-1,5); break;
+                    case Row::DetailReset: if(activate) {detail={};camera.hud_depth=0;} break;
+                    case Row::Yaw: change(camera.yaw,-4,4); break;
+                    case Row::Lateral: change(camera.lateral,-20,20); break;
+                    case Row::Dolly: change(camera.dolly,-10,15); break;
+                    case Row::Bump: change(camera.bump,0,3); break;
+                    case Row::RigReset: if(activate) camera.yaw=camera.lateral=camera.dolly=camera.bump=0; break;
                     case Row::Inset: change(m_hud.inset,0,3); break;
                     case Row::SubtitleFit: change(m_hud.subtitle_fit,0,3); break;
                     case Row::ComfortReset:
@@ -243,7 +268,9 @@ public:
                     case Row::Travel: change(camera.travel,-5,2); break;
                     case Row::Vertical: change(camera.height,-10,10); break;
                     case Row::Forward: change(camera.forward,-10,10); break;
-                    case Row::CameraReset: if(activate) camera={}; break;
+                    case Row::CameraReset:
+                        if(activate) camera.world=camera.travel=camera.height=camera.forward=0;
+                        break;
                     case Row::Slot: m_preferences.selected=uint8_t(cycle(out.selected,3)); break;
                     case Row::Save:
                         if(activate) {
@@ -263,6 +290,8 @@ public:
                     case Row::Hold: keys.hold=StickAction(cycle(int(keys.hold),int(StickAction::Count))); break;
                     case Row::Duration: keys.tenths=uint8_t(activate ? 8 : std::clamp(keys.tenths+step,5,15)); break;
                     case Row::KeysReset: if(activate) keys={}; break;
+                    case Row::DetailClose:
+                    case Row::RigClose:
                     case Row::ComfortClose:
                     case Row::HeadsetClose:
                     case Row::RenderClose:
@@ -306,6 +335,7 @@ public:
         m_preferences.performance=m_performance;
         out.framing=preset.framing;
         out.camera=preset.camera;
+        out.detail=preset.detail;
         out.shortcuts=m_preferences.shortcuts;
         out.selected=m_preferences.selected;
         out.occupied=m_preferences.occupied;

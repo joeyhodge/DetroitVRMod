@@ -696,7 +696,7 @@ void note_stock_hud(const detroitvr::StockHudDraw& hud) noexcept try {
     static std::atomic_uint samples[3][2]{};
     const bool marker=hud.kind==detroitvr::StockHudKind::Marker;
     const bool strip=hud.kind==detroitvr::StockHudKind::Strip;
-    if(strip) if(auto* xr=LayerState::instance().stereo_if_started()) xr->note_stock_subtitle(hud.pair,hud.eye);
+    if(strip) if(auto* xr=LayerState::instance().stereo_if_started()) xr->note_stock_subtitle(hud.pair,hud.eye,hud.subtitle_band());
     const auto n=++samples[marker ? 2 : int(strip)][hud.eye];
     if(n>2 && n%600) return;
     const auto& v=hud.adjusted;
@@ -1154,9 +1154,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     // Qualify application fences before the layer requests presentation
     // scaling. We never add present fences or replace any fence payloads.
     bool scale_output=false;
+    unsigned output_height{};
     if(is_game_device) if(auto inst=LayerState::instance().get_instance(game_instance);inst && inst->output_height) {
         scale_output=ordinary_upload_fences(*create_info) &&
-            detroitvr::output::device_support(*inst,physical_device,*create_info);
+            detroitvr::output::device_support(*inst,physical_device,*create_info,output_height);
         if(scale_output) requested_device_extensions.emplace_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
         else detroitvr::log::write(detroitvr::log::Level::Warning,
             "Native output: device scaling unsupported, using desktop resolution");
@@ -1185,6 +1186,18 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     state.physical_device = physical_device;
     state.gpu_access=access;
     state.output_scaling=scale_output;
+    state.output_height=output_height;
+    if(is_game_device && config.enabled && config.uses_openxr() && config.uses_stock_stereo()) {
+        wchar_t preset[2]{};
+        if(GetEnvironmentVariableW(L"DETROITVR_TEXTURES",preset,2)==1 && preset[0]>=L'1' && preset[0]<=L'4') {
+            const auto props=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(next_gipa(game_instance,"vkGetPhysicalDeviceProperties"));
+            if(props && detroitvr::private_camera_device_feature(adjusted_create_info,&VkPhysicalDeviceFeatures::samplerAnisotropy)) {
+                VkPhysicalDeviceProperties p{};
+                props(physical_device,&p);
+                state.textures={unsigned(preset[0]-L'0'),p.limits.maxSamplerAnisotropy,p.limits.maxSamplerLodBias};
+            } else detroitvr::log::write(detroitvr::log::Level::Warning,"Texture filter: anisotropy not enabled by game; using stock");
+        }
+    }
     state.precise_coverage_enabled=detroitvr::PrivateReflectionCoverage::enabled(adjusted_create_info);
     if(config.uses_stock_stereo()) {
         bool multiview=false;
@@ -2198,9 +2211,37 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(VkDevice device, const VkSamplerC
     auto* resources = private_resource_observer(device);
     const auto next=recording_call<vkCreateSampler>(device,"vkCreateSampler",resources);
     if(next.forward_only()) { return next(device, info, allocator, sampler); }
-    auto lock = resources ? resources->lock() : detroitvr::PrivateCameraResources::Lock{};
-    const auto result = next ? next(device, info, allocator, sampler) : VK_ERROR_INITIALIZATION_FAILED;
-    if (resources && result == VK_SUCCESS && info && sampler) resources->sampler(*sampler, *info);
+    std::optional<VkSamplerCreateInfo> filtered;
+    if(info && resources && detroitvr::StockTextureQuality::eligible(*info)) {
+        if(const auto state=LayerState::instance().get_device(device);state && state->textures.preset)
+            filtered=state->textures.apply(*info);
+    }
+    const auto* actual=filtered ? &*filtered : info;
+    VkResult result=VK_ERROR_INITIALIZATION_FAILED;
+    {
+        auto lock = resources ? resources->lock() : detroitvr::PrivateCameraResources::Lock{};
+        if(next) result=next(device,actual,allocator,sampler);
+        if(filtered && (result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_TOO_MANY_OBJECTS)) {
+            actual=info;
+            result=next(device,info,allocator,sampler);
+        }
+        if(resources && result==VK_SUCCESS && actual && sampler) resources->sampler(*sampler,*actual);
+    }
+    // Do not advertise the requested filter as applied if creation failed or
+    // the game had to use its original sampler. Keep I/O outside the recorder.
+    if(filtered && result==VK_SUCCESS && sampler) {
+        static std::atomic_uint notes{};
+        static std::atomic_bool warned{};
+        if(actual==info) {
+            if(!warned.exchange(true)) detroitvr::log::write(detroitvr::log::Level::Warning,
+                "Texture filter: allocation fallback; using stock for affected samplers");
+        } else if(notes.load(std::memory_order_relaxed)<8 && notes.fetch_add(1)<8) {
+            std::ostringstream msg;
+            msg<<"Texture filter: original="<<(info->anisotropyEnable ? info->maxAnisotropy : 1.f)
+               <<" maxLod="<<info->maxLod<<" applied="<<actual->maxAnisotropy<<" bias="<<actual->mipLodBias;
+            detroitvr::log::write(detroitvr::log::Level::Info,msg.str());
+        }
+    }
     return result;
 }
 

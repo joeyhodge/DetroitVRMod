@@ -22,6 +22,8 @@ include(cmake/Shaders.cmake)
 include(cmake/Renderer.cmake)
 
 set(bundle "${CMAKE_BINARY_DIR}/bin")
+set(DETROITVR_SERIES 144)
+file(GENERATE OUTPUT "${bundle}/Series.txt" CONTENT "r${DETROITVR_SERIES}\n")
 set(DETROITVR_LAYER_NAME "VK_LAYER_DETROIT_VR")
 # The Windows Vulkan loader needs a backslash to resolve a relative DLL
 # against its manifest, not Detroit's working directory. Escape it for JSON.
@@ -71,6 +73,7 @@ add_executable(DetroitVRLauncher WIN32 src/launcher/Desktop.cpp
     dependencies/vendor/imgui/backends/imgui_impl_dx11.cpp)
 target_include_directories(DetroitVRLauncher PRIVATE src dependencies/vendor/imgui)
 target_compile_definitions(DetroitVRLauncher PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+    DETROITVR_SERIES="R${DETROITVR_SERIES}"
     IMGUI_DISABLE_WIN32_DEFAULT_CLIPBOARD_FUNCTIONS IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS
     IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_link_libraries(DetroitVRLauncher PRIVATE DetroitVRSettings d3d11 d3dcompiler dxgi dwmapi comdlg32 shell32)

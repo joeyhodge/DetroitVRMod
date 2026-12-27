@@ -85,7 +85,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$') {throw 'Expected vMAJOR.MINOR.PATCH'}
-          $zip=Get-Item "dist/DetroitVR-r136-win64-$($env:GITHUB_SHA.Substring(0,12)).zip"
+          $rev=$env:GITHUB_SHA.Substring(0,12)
+          $files=@(Get-ChildItem -LiteralPath dist -File | Where-Object { $_.Name -cmatch "^DetroitVR-r[1-9][0-9]{2,4}-win64-$rev\.zip$" })
+          if ($files.Count -ne 1) {throw 'Expected exactly one release ZIP for this revision'}
+          $zip=$files[0]
           $checksum=$zip.FullName+'.sha256'
           if ((Get-Content -LiteralPath $checksum -Raw).Trim() -ne "$( (Get-FileHash $zip).Hash )  $($zip.Name)") {throw 'ZIP checksum mismatch'}
           gh release create $env:GITHUB_REF_NAME $zip.FullName $checksum --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes

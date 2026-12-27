@@ -5,7 +5,8 @@ param(
     [string]$Manifest=$env:DETROITVR_SIMULATOR_MANIFEST,
     [string]$SdkBin="$env:VULKAN_SDK\Bin",
     [switch]$CpuSync,
-    [switch]$Clarity
+    [switch]$Clarity,
+    [switch]$Reproject
 )
 $ErrorActionPreference='Stop'
 if (!$Manifest -or (Split-Path $Manifest -Leaf) -ine 'openxr_simulator.json') {
@@ -39,7 +40,8 @@ foreach ($binding in 'current','legacy') {
         $vars['SIMXR_DATA_DIR']=$dir.FullName
         $vars['SIMXR_AUTOMATION_ONLY']='1'
         if ($CpuSync) {$vars['SIMXR_VK_NO_TIMELINE']='1'}
-        if ($Clarity) {$vars['DETROITVR_CLARITY']='1'}
+        if ($Clarity -or $Reproject) {$vars['DETROITVR_CLARITY']='1'}
+        if ($Reproject) {$vars['DETROITVR_REPROJECT']='1'}
         $vars['VK_INSTANCE_LAYERS']='VK_LAYER_KHRONOS_validation'
         $vars['VK_LAYER_PATH']=$layer.DirectoryName
         $vars['VK_LAYER_VALIDATE_SYNC']='1'

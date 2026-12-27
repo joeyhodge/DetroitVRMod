@@ -17,10 +17,27 @@ inline bool calibrate_stock_pair(CameraRenderPose& pose, StockCameraTuning tunin
     if(!valid_camera_render_pose(pose)) return false;
     const auto position=[](const auto& p) {return glm::vec3{p.position.x,p.position.y,p.position.z};};
     const auto center=.5f*(position(pose.relative_poses[0])+position(pose.relative_poses[1]));
-    const auto offset=glm::vec3{0,tuning.height*.01f,-tuning.forward*.01f};
+    const auto offset=glm::vec3{tuning.lateral*.01f,tuning.height*.01f,-tuning.forward*.01f-tuning.dolly*.1f};
     auto eyes=pose.relative_poses;
+    glm::quat extra{1,0,0,0};
+    if(tuning.yaw) {
+        glm::vec3 ray{};
+        for(const auto& eye:eyes) {
+            const auto& q=eye.orientation;
+            ray+=glm::quat(q.w,q.x,q.y,q.z)*glm::vec3{0,0,-.5f};
+        }
+        // Smooth through +/-180 degrees. Rotate the whole rig, not two
+        // independent eyes; never modify the actual xrLocateViews poses.
+        extra=glm::angleAxis(-.05f*tuning.yaw*ray.x,glm::vec3{0,1,0});
+    }
     for(auto& eye:eyes) {
-        const auto p=position(eye);
+        auto p=position(eye);
+        if(tuning.yaw) {
+            p=center+extra*(p-center);
+            auto& q=eye.orientation;
+            const auto orientation=extra*glm::quat{q.w,q.x,q.y,q.z};
+            q={orientation.x,orientation.y,orientation.z,orientation.w};
+        }
         const auto translated=(p+center*(.1f*tuning.travel))*(100.f/tuning.world_percent())+offset;
         if(!(glm::length(p)<=3.f && glm::length(translated)<=3.f)) return false;
         eye.position={translated.x,translated.y,translated.z};
@@ -30,7 +47,7 @@ inline bool calibrate_stock_pair(CameraRenderPose& pose, StockCameraTuning tunin
     return true;
 }
 
-// Project one common reading point two metres ahead of the eye midpoint.
+// Project one common reading point ahead of the eye midpoint.
 // Validate both eyes even when only one is being recorded this engine tick.
 inline StockHudLens stock_hud_lens(const CameraRenderPose& pose,uint64_t pair,uint32_t eye,
     StockHudTuning tuning={}) noexcept {
@@ -41,7 +58,7 @@ inline StockHudLens stock_hud_lens(const CameraRenderPose& pose,uint64_t pair,ui
         const auto& q=p.orientation;
         return glm::normalize(glm::quat{q.w,q.x,q.y,q.z});
     };
-    const auto forward=rot(center)*glm::vec3{0,0,-2};
+    const auto forward=rot(center)*glm::vec3{0,0,-pose.calibration.reading_distance()};
     const auto point=pos(center)+forward;
     StockHudLens selected{};
     float fit=1,common_x{},common_y{};

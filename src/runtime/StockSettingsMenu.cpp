@@ -34,6 +34,7 @@ struct Model {
     bool depth_option{};
     uint8_t route_info{};
     HeadsetInfo headset{};
+    StockDetail detail{};
     bool operator==(const Model&) const = default;
 };
 
@@ -69,6 +70,8 @@ void draw_panel(const Model& model) {
     const bool mono=stock_mono();
     const char* title=model.page==Page::Quick ? "Quick settings" :
         model.page==Page::Comfort ? "Motion / inset" :
+        model.page==Page::Detail ? "Detail / reading" :
+        model.page==Page::Rig ? "Rig / motion" :
         model.page==Page::Headset ? "Headset / OpenXR" :
         model.page==Page::Reading ? "Full lens / reading" :
         model.page==Page::Camera ? "Camera / comfort" :
@@ -92,7 +95,37 @@ void draw_panel(const Model& model) {
         ImGui::PopStyleColor();
         list->AddText({width-44-ImGui::CalcTextSize(value).x,y+(pitch-32)*.5f}, selected ? base : cyan, value);
     };
-    if(model.page==Page::Comfort) {
+    if(model.page==Page::Detail) {
+        const auto& d=model.detail;
+        if(!d.valid()) {ImGui::End();return;}
+        constexpr const char* sharp[]{"< Preset >","< Off >","< Mild >","< Clarity >","< Strong >"};
+        constexpr const char* temporal[]{"< Preset >","< Off >","< Light >","< Smooth >"};
+        constexpr const char* levels[]{"< Off >","< Low >","< Mid >","< High >"};
+        row(Row::DetailPage,"  Settings page","< Detail >");
+        row(Row::Sharp,"  Sharpening",sharp[d.sharp]);
+        row(Row::Stability,"  History blend",temporal[d.stability]);
+        row(Row::Contrast,"  Subtitle contrast",levels[d.contrast]);
+        char text[40];
+        std::snprintf(text,sizeof text,"< +%d%% >",20*d.inspect_zoom);
+        row(Row::InspectZoom,"  Inspect: extra prompt size",text);
+        std::snprintf(text,sizeof text,"< %.1f m >",model.camera.reading_distance());
+        row(Row::HudDepth,"  HUD reading plane",text);
+        row(Row::DetailReset,"  Reset detail","Enter / A");
+        row(Row::DetailClose,"  Close settings","Back / B");
+    } else if(model.page==Page::Rig) {
+        row(Row::RigPage,"  Settings page","< Rig >");
+        char text[40];
+        std::snprintf(text,sizeof text,"< %d%% >",100+5*model.camera.yaw);
+        row(Row::Yaw,"  Head turn gain",text);
+        std::snprintf(text,sizeof text,"< %+d cm >",int(model.camera.lateral));
+        row(Row::Lateral,"  Side offset",text);
+        std::snprintf(text,sizeof text,"< %+.1f m >",model.camera.dolly*.1);
+        row(Row::Dolly,"  Camera dolly",text);
+        std::snprintf(text,sizeof text,"< %d / 3 >",int(model.camera.bump));
+        row(Row::Bump,"  Game camera bump filter",text);
+        row(Row::RigReset,"  Reset rig","Enter / A");
+        row(Row::RigClose,"  Close settings","Back / B");
+    } else if(model.page==Page::Comfort) {
         const auto level=[](int i) {return i==3 ? "< High >" : i==2 ? "< Mid >" : i==1 ? "< Low >" : "< Off >";};
         row(Row::ComfortPage,"  Settings page","< Comfort >");
         row(Row::Horizon,"  Horizon assist",model.camera.horizon==2 ? "< Z up >" :
@@ -252,6 +285,13 @@ void draw_panel(const Model& model) {
     list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
     const char* help="Arrows / D-pad: move up/down, adjust left/right";
     if(model.row==Row::MarkerZoom) help="Zoom around view centre. Enter resets.";
+    if(model.page==Page::Detail) help="Color controls need a GPU resolve preset.";
+    if(model.row==Row::InspectZoom) help="LB / right mouse. Total zoom capped at 200%.";
+    if(model.row==Row::HudDepth) help="Full lens only. Does not move 3D targets.";
+    if(model.row==Row::Contrast) help="Only active on a matched subtitle strip.";
+    if(model.row==Row::Dolly) help="Offset only. May clip walls. Enter resets.";
+    if(model.row==Row::Yaw) help="Near center. 100% keeps 1:1 tracking.";
+    if(model.row==Row::Bump) help="Filters short rig movements, not your head.";
     if(model.row==Row::Relief) help=mono ? "Saved for stereo. No depth offset in Mono." : "Left: nearer. Right: farther. Enter resets.";
     if(model.row==Row::MarkerInput) help=mono ? "One centered marker; no stereo depth offset." :
         native ? "Native always uses its own depth projection." :
@@ -416,7 +456,7 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         !input.menu_open, input.menu_open && input.page!=Page::Rendering && input.page!=Page::Headset ? StockPerformance{} : metrics,
         input.page,input.read_boost,input.performance,input.menu_open && input.page==Page::Reading && input.inspect,
         input.camera,input.shortcuts,input.selected,input.occupied,
-        input.running,input.requested,input.depth_option,input.route_info,headset};
+        input.running,input.requested,input.depth_option,input.route_info,headset,input.detail};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);

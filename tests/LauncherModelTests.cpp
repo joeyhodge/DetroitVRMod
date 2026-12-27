@@ -44,6 +44,16 @@ int main() {
         CHECK((args.find(L"-SceneScale 120")!=args.npos)==(scene==2 && !high));
         CHECK(args.find_first_not_of(L" -0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")==args.npos);
     }
+    Options ultra{2,1,0,6,4,5,0,4,5};
+    CHECK(ultra.save(config) && Options::read(config)==ultra);
+    auto args=ultra.args(Task::Launch);
+    CHECK(args.find(L"-Resolve Reproject -Textures FinePlus -BudgetHz 90 -NativeOutput 2160")!=args.npos);
+    ultra.resolve=5;
+    CHECK(ultra.args(Task::Check).find(L"-BudgetHz")==args.npos);
+    for(auto suffix:{"6 0 0 0","5 0 5 0","4 0 0 7","2 0 0","0 0 0 0 -File bad"}) {
+        std::ofstream(config)<<"DetroitVR-Desktop-5 0 1 0 6 0 "<<suffix;
+        CHECK(Options::read(config)==Options{});
+    }
     std::ofstream(config)<<"DetroitVR-Desktop-1 0 0 0 0 -File test";
     CHECK(Options::read(config)==Options{});
     std::ofstream(config)<<"DetroitVR-Desktop-1 0 1 0 5";
@@ -72,6 +82,8 @@ int main() {
     CHECK(!profile.writable && !profile.save());
     StockPreferences seed{};
     seed.current.hud.hint_lift=2;
+    seed.current.camera.hud_depth=4;
+    seed.current.detail={2,3,1,2};
     CHECK(preferences::save(dir/L"Preferences-OpenXR.ini",seed));
     profile.load(dir,Options{},id);
     CHECK(!profile.dirty() && profile.value==seed && !profile.existed);
@@ -79,6 +91,7 @@ int main() {
     for(auto which:{Preset::Seated,Preset::Standing,Preset::Cinema,Preset::Close}) {
         apply(profile.value.current,which);
         CHECK(profile.value.valid() && profile.value.current.hud==seed.current.hud);
+        CHECK(profile.value.current.camera.hud_depth==4 && profile.value.current.detail==seed.current.detail);
     }
     CHECK(profile.dirty() && profile.save() && !profile.dirty());
     CHECK(preferences::save(profile.file,seed));
@@ -93,9 +106,13 @@ int main() {
     CHECK(profile.writable && profile.file.filename()==L"Preferences-Simulator.ini");
     auto i=Interval::parse("log Stock XR interval ms=2000 panels=0 newAfrPairs=121 longestGapUs=110000 directResolves=110");
     CHECK(i && i->rate()==60.5f && i->gap_us==110000 && i->direct==110);
+    i=Interval::parse("Stock XR interval ms=2003 panels=0 deliveryMaxEndUs=928363 newAfrPairs=50 temporalPairs=47 motionPairs=45 contrastPairs=2\r");
+    CHECK(i && i->handoff_us==928363 && i->temporal==47 && i->motion==45 && i->contrast==2);
+    CHECK(!Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=121x"));
+    CHECK(!Interval::parse("Stock XR interval ms=2000 panels=? newAfrPairs=121"));
     CHECK(!Interval::parse("Stock XR interval ms=1000 panels=1 newAfrPairs=43"));
-    CHECK(!Interval::parse("Stock XR interval ms=0 newAfrPairs=99"));
-    CHECK(!Interval::parse("Stock XR interval ms=5 newAfrPairs=4294967296"));
+    CHECK(!Interval::parse("Stock XR interval ms=0 panels=0 newAfrPairs=99"));
+    CHECK(!Interval::parse("Stock XR interval ms=5 panels=0 newAfrPairs=4294967296"));
     const std::string base="Native atlas base: pair=122 split=1 conflict=0 depthEye=1110x1250 ";
     const auto raster=SceneRaster::parse(base+"colorEye=1110x1250\r");
     CHECK(raster && raster->width==1110 && raster->height==1250);
@@ -107,6 +124,7 @@ int main() {
     const std::string targets=" xrLeft=1280x1400 xrRight=1280x1400\r";
     const auto full=Delivered::parse(delivered+"tile=1280x1440"+targets);
     CHECK(full && full->world==full->tile && full->tile.width==1280 && full->tile.height==1440);
+    CHECK(full->left==full->right && full->left.width==1280 && full->left.height==1400);
     const auto reduced=Delivered::parse(delivered+"tile=925x1041"+targets);
     CHECK(reduced && reduced->world!=reduced->tile);
     CHECK(!Delivered::parse(delivered+"tile=1280x1440 xrLeft=1280x1400"));
@@ -123,6 +141,20 @@ int main() {
     std::ofstream(log)<<base<<"colorEye=1110x1250\nStock AFR TAA submitted window=3 areaColor=1 schedule=1\n";
     report.refresh(dir);
     CHECK(report.raster && report.raster->width==1110 && report.areaColor);
+    std::ofstream(log)<<"Native budget: requested=2160 selected=1800 heapMiB=7987 availableMiB=7219\n"
+        <<"Texture filter: original=2 maxLod=31 applied=16 bias=-0.25\n"
+        <<"Stock XR interval ms=2000 panels=0 newAfrPairs=20\n"
+        <<std::string(1100000,' ')<<'\n'<<delivered<<"tile=1280x1440"<<targets<<"\n"
+        <<"Stock XR interval ms=2000 panels=0 newAfrPairs=75\n"
+        <<"Stock XR interval ms=2000 panels=0 newAfrPairs=2";
+    report.refresh(dir);
+    CHECK(report.quality.requested==2160 && report.quality.selected==1800 && report.quality.available_mib==7219);
+    CHECK(report.quality.sampler==16 && report.quality.bias==-.25f && !report.quality.fallback);
+    CHECK(report.delivered && report.samples.size()==1 && report.samples[0].pairs==75);
+    std::ofstream(log)<<"Texture filter: original=1 maxLod=31 requested=16 bias=0\n"
+        <<"Texture filter: allocation fallback; using stock for affected samplers\n";
+    report.refresh(dir);
+    CHECK(report.quality.fallback && !report.quality.sampler && !report.quality.requested && !report.delivered);
     CHECK(fs::remove(log) && fs::remove(recorded));
     StockPerformance before{600,10,15,1,80,true},after{200,10,40,1,53,true};
     before.append({});

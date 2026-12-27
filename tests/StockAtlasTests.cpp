@@ -1,5 +1,6 @@
 #include "common/StockAtlasFrame.hpp"
 #include "common/NativeOutput.hpp"
+#include "common/StockTextureQuality.hpp"
 #include "runtime/StockEyeContinuity.hpp"
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
@@ -22,10 +23,73 @@ static std::vector<uint32_t> read_spv(const fs::path& file) {
 }
 int main(int argc,char** argv) {
     {
+        ClipRowIndex<12> index;
+        for(unsigned i=0;i<12;++i) {
+            const auto fresh=index.find_or_append({{float(i)}});
+            CHECK(fresh && fresh->index==i && fresh->appended);
+        }
+        for(unsigned i=0;i<1000;++i) {
+            const auto hit=index.find_or_append({{float(i%4)}});
+            CHECK(hit && !hit->appended && hit->index==i%4);
+        }
+        CHECK(!index.find_or_append({{12}}));
+        CHECK(!index.find_or_append({{NAN}}));
+        ClipRowIndex<3> eps;
+        CHECK(eps.find_or_append({})->index==0);
+        CHECK(eps.find_or_append({{1.5e-6f}})->index==1);
+        CHECK(eps.find_or_append({{.8e-6f}})->index==0);
+        CHECK(eps.find_or_append({{1.5e-6f}})->index==1);
+    }
+    {
+        const uint64_t mib=1024*1024;
+        VkPhysicalDeviceLimits l{};
+        l.maxImageDimension2D=l.maxFramebufferWidth=l.maxFramebufferHeight=4096;
+        l.maxViewportDimensions[0]=l.maxViewportDimensions[1]=4096;
+        l.maxStorageBufferRange=128*1024*1024;
+        CHECK(output::affordable(2160,10240*mib,6656*mib,l)==2160);
+        CHECK(output::affordable(2160,8192*mib,7000*mib,l)==1800);
+        CHECK(output::affordable(1800,8192*mib,4200*mib,l)==1620);
+        CHECK(output::affordable(1620,8192*mib,7000*mib,l)==1620);
+        CHECK(output::affordable(1800,8192*mib,0,l)==1440);
+        l.maxViewportDimensions[0]=3000;
+        CHECK(output::affordable(2160,16384*mib,9000*mib,l)==1620);
+        l.maxStorageBufferRange=32*1024*1024;
+        CHECK(output::affordable(2160,16384*mib,9000*mib,l)==1440);
+        CHECK(output::affordable(1296,0,0,l)==1296 && !output::affordable(1700,0,0,l));
+    }
+    {
+        VkSamplerCreateInfo src{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        src.minFilter=src.magFilter=VK_FILTER_LINEAR;
+        src.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        src.maxLod=VK_LOD_CLAMP_NONE;
+        StockTextureQuality filter{2,16.f,2.f};
+        const auto high=filter.apply(src);
+        CHECK(high && high->anisotropyEnable && high->maxAnisotropy==16 && !high->mipLodBias);
+        CHECK(!src.anisotropyEnable && !filter.apply(*high));
+        filter.preset=1;
+        CHECK(!filter.apply(*high) && filter.apply(src)->maxAnisotropy==8);
+        filter={4,4.f,.125f};
+        CHECK(filter.apply(src)->maxAnisotropy==4 && filter.apply(src)->mipLodBias==-.125f);
+        for(unsigned i=0;i<8;++i) {
+            auto copy=src;
+            switch(i) {
+            case 0:copy.compareEnable=1;break;
+            case 1:copy.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;break;
+            case 2:copy.maxLod=2;break;
+            case 3:copy.minLod=1;break;
+            case 4:copy.mipLodBias=.125f;break;
+            case 5:copy.minFilter=VK_FILTER_NEAREST;break;
+            case 6:copy.pNext=&src;break;
+            case 7:filter.max_anisotropy=1;break;
+            }
+            CHECK(!filter.apply(copy));
+        }
+    }
+    {
         constexpr auto high=output::size(1440);
         constexpr VkExtent2D physical{1904,1041};
         static_assert(output::same(high,{2560,1440}) && output::same(output::size(1296),{2304,1296}));
-        static_assert(output::size(2160).width==0);
+        static_assert(output::size(2160).width==3840 && output::size(2000).width==0);
         static_assert(output::eligible(physical,high) && output::eligible({1920,1017},high));
         static_assert(!output::eligible({0,0},high) && !output::eligible({1024,576},high) &&
                       !output::eligible({~0u,~0u},high) && !output::eligible({1080,1920},high) &&

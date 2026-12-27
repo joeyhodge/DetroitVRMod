@@ -103,7 +103,7 @@ public:
     virtual void release_stock_swapchain(VkDevice device,VkSwapchainKHR swapchain) = 0;
     virtual bool hold_stock_world() noexcept = 0;
     virtual void note_stock_grade(uint64_t pair,uint32_t eye,bool immediate) noexcept = 0;
-    virtual void note_stock_subtitle(uint64_t pair,uint32_t eye) noexcept = 0;
+    virtual void note_stock_subtitle(uint64_t pair,uint32_t eye,uint32_t band=0) noexcept = 0;
     virtual void stock_inspection_input(bool held) noexcept = 0;
     virtual StockFraming cycle_stock_framing(bool backwards=false) noexcept = 0;
     virtual void update_stock_menu(const LiveControls::Update& input) noexcept = 0;

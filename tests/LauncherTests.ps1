@@ -59,13 +59,27 @@ foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
     }
 }
 $env:DETROITVR_CLARITY='1'
-foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive','Clarity') {
+$env:DETROITVR_REPROJECT='1'
+$env:DETROITVR_TEXTURES='4'
+$env:DETROITVR_BUDGET_HZ='60'
+$BudgetHz='90'
+foreach ($filter in 'Game','AF8','AF16','Fine','FinePlus') {
+    $Textures=$filter
+    $e=(New-DetroitLaunch Native).EnvironmentVariables
+    if ([string]$e['DETROITVR_TEXTURES'] -ne @{Game='';AF8='1';AF16='2';Fine='3';FinePlus='4'}[$filter]) {
+        throw "Incorrect texture preset: $filter"
+    }
+}
+$Textures='Game'
+foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive','Clarity','Reproject') {
     foreach($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
-        if (($e['DETROITVR_ADAPTIVE_COLOR'] -eq '1') -ne ($Resolve -eq 'Adaptive') -or
-            ($e['DETROITVR_CLARITY'] -eq '1') -ne ($Resolve -eq 'Clarity') -or
-            ($e['DETROITVR_STABLE_COLOR'] -eq '1') -ne ($Resolve -in 'Adaptive','Balanced','Clarity','Temporal') -or
-            ($e['DETROITVR_EXPAND_TILES'] -eq '1') -ne ($renderer -eq 'Native' -and $Resolve -in 'Adaptive','Balanced','Clarity','Spatial')) {
+        if (($e['DETROITVR_ADAPTIVE_COLOR'] -eq '1') -ne ($Resolve -in 'Adaptive','Reproject') -or
+            ($e['DETROITVR_REPROJECT'] -eq '1') -ne ($Resolve -eq 'Reproject') -or
+            [string]$e['DETROITVR_BUDGET_HZ'] -ne $(if ($Resolve -in 'Adaptive','Reproject') {'90'} else {''}) -or
+            ($e['DETROITVR_CLARITY'] -eq '1') -ne ($Resolve -in 'Clarity','Reproject') -or
+            ($e['DETROITVR_STABLE_COLOR'] -eq '1') -ne ($Resolve -in 'Adaptive','Balanced','Clarity','Temporal','Reproject') -or
+            ($e['DETROITVR_EXPAND_TILES'] -eq '1') -ne ($renderer -eq 'Native' -and $Resolve -in 'Adaptive','Balanced','Clarity','Spatial','Reproject')) {
             throw "Incorrect color profile: $Resolve / $renderer"
         }
     }
@@ -86,7 +100,7 @@ if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SCENE_PERCENT']) 
 $ProbeOnly=$false
 $SceneScale='Game'
 $env:DETROITVR_NATIVE_OUTPUT='1440'
-foreach($NativeOutput in 'Desktop','1296','1440') {
+foreach($NativeOutput in 'Desktop','1296','1440','1620','1800','2160') {
     foreach($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
         if ($renderer -eq 'Native' -and $NativeOutput -ne 'Desktop') {
@@ -149,6 +163,9 @@ if (Get-DetroitStockDeliveryIssue $fade) {throw 'Brightness is not delivery fail
 if ((Get-DetroitStockVisibility $fade $state) -notlike 'Dark opening*') {throw 'Missing opening notice'}
 if (Get-DetroitStockVisibility $fade $state) {throw 'Repeated opening notice'}
 if (!(Get-DetroitStockDeliveryIssue ($fade.Replace('empty=0','empty=1')))) {throw 'Hidden empty submission'}
+$stall=$lit+' longestGapUs=1037547 deliveryMaxEndUs=928363'
+if ((Get-DetroitStockDeliveryIssue $stall) -notlike '*1038 ms*handoff*928 ms') {throw 'Missing runtime handoff timing'}
+if ((Get-DetroitStockDeliveryIssue ($lit+' longestGapUs=1037547 deliveryMaxEndUs=2500')) -like '*handoff*') {throw 'Misattributed frame gap'}
 if ((Get-DetroitStockVisibility $lit $state) -notlike 'Both eyes*') {throw 'Missing lit sample'}
 if ((Get-DetroitStockVisibility $fade $state) -notlike 'Dark eye samples*') {throw 'Hidden subsequent dark samples'}
 $state=@{}

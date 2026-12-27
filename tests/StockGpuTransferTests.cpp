@@ -172,6 +172,21 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(adaptive.paused);
     adaptive.sample(.5,900);
     CHECK(!adaptive.paused);
+    adaptive.reference_hz=60;
+    for(int n=0;n<64;++n) adaptive.sample(2.5,900);
+    CHECK(!adaptive.paused);
+    for(int n=0;n<32;++n) adaptive.sample(4.0,900);
+    auto limited=shape;
+    adaptive.limit(limited);
+    CHECK(adaptive.step==1 && limited.dst_width==81 && adaptive.paused);
+    for(int n=0;n<24;++n) adaptive.sample(4.0,900);
+    limited=shape;
+    adaptive.limit(limited);
+    CHECK(limited.dst_width==limited.width && adaptive.step==2);
+    for(int n=0;n<539;++n) adaptive.sample(.5,900);
+    CHECK(adaptive.paused && !adaptive.step);
+    adaptive.sample(.5,900);
+    CHECK(!adaptive.paused);
     gpu::Resolve resolve;
     CHECK(resolve.warm(xr.d,vkGetDeviceProcAddr));
     const auto pipeline=resolve.pipeline;
@@ -276,7 +291,61 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             reference.assign(pixels,pixels+2*w*h);
         }
     }
+    resolve.release_images();
+    CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,bytes,true));
+    CHECK(resolve.previous && resolve.previous!=resolve.result);
+    auto grade=gpu::Shape::make({w,h},{{4,1},{128,h-2}},true,64,false);
+    const auto norm=[](uint32_t y){return (y*65535u+23)/47;};
+    const uint32_t strip=(norm(24)<<16)|norm(13);
+    grade.subtitles(strip,0,3);
+    CHECK(!grade.contrast && !grade.strip[0] && !grade.strip[1]);
+    grade.subtitles(strip,0xffff0000u,3);
+    CHECK(!grade.contrast);
+    grade.subtitles(strip,strip,3);
+    CHECK(grade.contrast==3 && grade.strip[0]==((23u<<16)|12u) && grade.strip[0]==grade.strip[1]);
+    grade.motion=1;
+    grade.weight=3;
+    for(unsigned pass=0;pass<4;++pass) {
+        std::vector<uint32_t> pattern(w*h,0xff00ff00u);
+        for(unsigned eye=0;eye<2;++eye) {
+            const auto base=eye ? grade.right0 : grade.left0;
+            for(unsigned y=0;y<grade.height;++y) for(unsigned x=0;x<grade.width;++x) {
+                const auto v=(eye ? 96 : 48) + (pass==2 && !eye ? 140 : 4*pass);
+                pattern[base+y*w+x]=x==32 ? 0xffffffffu :
+                    0xaa000000u|(0x010101u*(v-(x==11 || x==13 ? 12 : 0)));
+            }
+        }
+        grade.reuse=(pass==1 || pass==2);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VK(vkBeginCommandBuffer(xr.cb,&begin));
+        vkCmdUpdateBuffer(xr.cb,host,0,bytes,pattern.data());
+        VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
+        const auto prior=resolve.result;
+        resolve.record(xr.cb,{host,{}},{},true,grade,pass%2==1);
+        CHECK(resolve.previous==prior && resolve.result!=prior);
+        VkBufferCopy out{0,0,2*bytes};
+        vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&out);
+        bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&bar,0,nullptr,0,nullptr);
+        VK(vkEndCommandBuffer(xr.cb));
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount=1;submit.pCommandBuffers=&xr.cb;
+        VK(vkQueueSubmit(xr.q,1,&submit,{}));VK(vkQueueWaitIdle(xr.q));
+        for(unsigned eye=0;eye<2;++eye) {
+            const auto* pixels=static_cast<const uint32_t*>(ptr)+eye*grade.stride;
+            const auto now=pattern[eye ? grade.right0 : grade.left0];
+            CHECK(pixels[0]==now && pixels[63]==now);
+            CHECK(pixels[17*64+32]==0xffffffffu);
+            CHECK(pixels[17*64]<now && pixels[17*64]>>24==0xaau);
+            const auto mid=pixels[6*64+12];
+            if(pass==1) CHECK((mid&255u)<(now&255u) && (mid&255u)+4u>(now&255u));
+            if(pass==3 || (pass==2 && !eye)) CHECK(mid==now);
+        }
+    }
     resolve.release();
+    std::puts("Reproject: ping-pong, independent occlusion rejection, subtitle contrast and cut reset passed");
     std::puts("Mono: full-width direct and staged single-view resolves passed");
     std::puts("Clarity: soft edges, alpha, crop, eye separation and stable history passed");
     std::puts("Native: separated tiles, bounded temporal reuse, camera cut, rejection and failed delivery passed");

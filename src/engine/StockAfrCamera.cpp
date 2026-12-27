@@ -286,7 +286,7 @@ std::optional<StockNativeRenderView> StockAfrCamera::select(StereoCameraRuntime&
     }
     std::optional<stereo::Matrix4> prior;
     if(eye->eye) prior=m_left_rig->damp_from;
-    else if(pose.calibration.damping && !changed && !history_reset && !reference && m_left_rig &&
+    else if(pose.calibration.smooth_rig() && !changed && !history_reset && !reference && m_left_rig &&
             m_left_rig->completed && !m_left_rig->history_reset && m_left_rig->schedule+1==pose.schedule) {
         const auto& prev=adjacent ? *m_right_sample : *m_left_rig;
         if(prev.completed && !prev.history_reset && prev.frame+1==camera.cpu_frame &&

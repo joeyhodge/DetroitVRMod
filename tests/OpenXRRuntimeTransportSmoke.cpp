@@ -236,8 +236,10 @@ struct OpenXRRuntimeTestHarness {
         if(resolve) {
             const auto& o=r.m_stock_outcomes;
             const bool clarity=GetEnvironmentVariableW(L"DETROITVR_CLARITY",nullptr,0)!=0;
+            const bool motion=GetEnvironmentVariableW(L"DETROITVR_REPROJECT",nullptr,0)!=0;
             std::cerr<<"Simulator stock: resolved="<<o.resolved<<" temporal="<<o.blended<<" reconstructed="<<o.wide_tiles
-                <<" clarity="<<r.m_resolve.history.layout.clarity<<"\n";
+                <<" clarity="<<r.m_resolve.history.layout.clarity<<" motion="<<r.m_resolve.history.layout.motion<<"\n";
+            if(r.m_resolve.history.layout.motion!=uint32_t(motion)) return false;
             if(r.m_resolve.history.layout.clarity!=uint32_t(clarity)) return false;
             if(o.resolved!=accepted || !o.blended || o.wide_tiles!=(packed ? accepted : 0)) return false;
         }

@@ -14,13 +14,16 @@ inline unsigned request() noexcept {
     wchar_t value[5]{};
     if(GetEnvironmentVariableW(L"DETROITVR_NATIVE_OUTPUT",value,5)!=4) return 0;
     const std::wstring_view mode(value);
+    if(mode==L"2160") return 2160;
+    if(mode==L"1800") return 1800;
+    if(mode==L"1620") return 1620;
     if(mode==L"1440") return 1440;
     if(mode==L"1296") return 1296;
     return 0;
 }
 
 inline bool device_support(const InstanceState& instance,VkPhysicalDevice physical,
-                           const VkDeviceCreateInfo& info) noexcept {
+                           const VkDeviceCreateInfo& info,unsigned& selected) {
     if(!instance.output_height || instance.api_version<VK_API_VERSION_1_1) return false;
     for(auto* n=static_cast<const VkBaseInStructure*>(info.pNext);n;n=n->pNext)
         if(n->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT) return false;
@@ -41,7 +44,37 @@ inline bool device_support(const InstanceState& instance,VkPhysicalDevice physic
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&scaling};
     properties(physical,&features);
-    return scaling.swapchainMaintenance1==VK_TRUE;
+    if(!scaling.swapchainMaintenance1) return false;
+    selected=instance.output_height;
+    if(selected<=1440) return true;
+    const auto memory=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+        get(instance.instance,"vkGetPhysicalDeviceMemoryProperties2"));
+    const auto limits=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        get(instance.instance,"vkGetPhysicalDeviceProperties"));
+    const bool budget_supported=std::any_of(names.get(),names.get()+count,[](const auto& n){
+        return std::string_view(n.extensionName)==VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    });
+    VkPhysicalDeviceProperties props{};
+    VkDeviceSize heap{},free{};
+    if(memory && limits && budget_supported) {
+        limits(physical,&props);
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 data{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,&budget};
+        memory(physical,&data);
+        for(unsigned i=0;i<data.memoryProperties.memoryHeapCount;++i) {
+            const auto h=data.memoryProperties.memoryHeaps[i];
+            if(!(h.flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) || h.size<=heap) continue;
+            heap=h.size;
+            const auto cap=std::min(heap,budget.heapBudget[i]);
+            free=cap-std::min(cap,budget.heapUsage[i]);
+        }
+    }
+    selected=affordable(instance.output_height,heap,free,props.limits);
+    std::ostringstream msg;
+    msg<<"Native budget: requested="<<instance.output_height<<" selected="<<selected
+       <<" heapMiB="<<(heap>>20)<<" availableMiB="<<(free>>20);
+    log::write(selected==instance.output_height ? log::Level::Info : log::Level::Warning,msg.str());
+    return true;
 }
 
 inline bool supports_modes(const InstanceState& instance,VkPhysicalDevice gpu,
@@ -86,7 +119,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL surface_caps(VkPhysicalDevice gpu,VkSurfac
     if(status!=VK_SUCCESS || !caps || layer.is_auxiliary_runtime_call()) return status;
     const auto dev=layer.get_device(layer.primary_device());
     if(!dev || dev->physical_device!=gpu || !dev->output_scaling) return status;
-    const auto target=size(instance->output_height);
+    const auto target=size(dev->output_height);
     const auto desktop=caps->currentExtent;
     if(!eligible(desktop,target)) return status;
     if(!supports_modes(*instance,gpu,surface,target)) {

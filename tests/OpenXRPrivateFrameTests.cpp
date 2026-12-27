@@ -3000,6 +3000,17 @@ void stock_rotated_window() {
         require(!same_camera_render_pose(p,before),"same calibration required for both receipts");
         p.calibration={};
         require(same_camera_render_pose(p,before),"physical poses and asymmetry never change");
+        auto rig=before;
+        StockCameraTuning tuning{};
+        tuning.lateral=-10;tuning.dolly=3;tuning.yaw=4;tuning.hud_depth=5;
+        const auto q=glm::angleAxis(.6f,glm::vec3(0,1,0));
+        for(auto& eye:rig.relative_poses) eye.orientation=xr(q);
+        require(calibrate_stock_pair(rig,tuning),"rig offset");
+        const auto a=rig.relative_poses[0],b=rig.relative_poses[1];
+        require(std::abs(std::hypot(a.position.x-b.position.x,a.position.z-b.position.z)-.064f)<1.e-5f &&
+            std::abs((a.position.x+b.position.x)*.5f-.1f)<1.e-5f &&
+            std::abs((a.position.z+b.position.z)*.5f+.3f)<1.e-5f && a.orientation.y>q.y &&
+            tuning.reading_distance()==3.f,"yaw assist rotates the pair, not IPD or midpoint");
     }
     constexpr VkRect2D viewport{{},{1920,1080}};
     constexpr VkViewport original{0,0,1920,1080,0,1};
@@ -3069,6 +3080,8 @@ void stock_rotated_window() {
             "projected depth relief is independent of hint placement and off by default");
         const VkRect2D text_band{{0,53},{1920,99}};
         const auto band=stock_hud_draw(lens,StockHudKind::Strip,viewport,original,text_band);
+        require(band && band->subtitle_band() && strip && !strip->subtitle_band(),
+                "only a bounded text scissor can gate contrast");
         require(strip && !strip->clip && band && band->clip && band->adjusted.y==strip->adjusted.y &&
             band->clip->original.offset.y==53 && band->clip->original.extent.height==99 &&
             band->clip->adjusted.offset.y<=band->adjusted.y+band->adjusted.height*53.f/1080 &&

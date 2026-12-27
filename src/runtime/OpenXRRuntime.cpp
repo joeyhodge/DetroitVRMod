@@ -1260,12 +1260,23 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
     const bool stable=GetEnvironmentVariableW(L"DETROITVR_STABLE_COLOR",nullptr,0)!=0;
     const bool expand=GetEnvironmentVariableW(L"DETROITVR_EXPAND_TILES",nullptr,0)!=0;
     if(m_compute_available && (stable || expand)) {
-        if(m_resolve.prepare(m_vk_device,m_vk_get_device_proc_addr,properties,byte_size)) {
+        const bool motion=stable && GetEnvironmentVariableW(L"DETROITVR_REPROJECT",nullptr,0)!=0;
+        if(m_resolve.prepare(m_vk_device,m_vk_get_device_proc_addr,properties,byte_size,motion)) {
             m_resolve.temporal=stable;
             m_resolve.clarity=stable && GetEnvironmentVariableW(L"DETROITVR_CLARITY",nullptr,0)!=0;
             m_resolve.budget.adaptive=stable &&
                 GetEnvironmentVariableW(L"DETROITVR_ADAPTIVE_COLOR",nullptr,0)!=0;
             m_resolve.expand=expand;
+            if(m_resolve.budget.adaptive) {
+                wchar_t hz[5]{};
+                const auto n=GetEnvironmentVariableW(L"DETROITVR_BUDGET_HZ",hz,5);
+                if(n && n<5) for(unsigned rate : {45u,60u,72u,80u,90u,120u}) {
+                    if(std::wstring_view(hz,n)==std::to_wstring(rate)) m_resolve.budget.reference_hz=rate;
+                }
+            }
+            if(motion) log::write(m_resolve.previous ? log::Level::Info : log::Level::Warning,m_resolve.previous ?
+                "OpenXR Reproject: separate eye-local color histories enabled" :
+                "OpenXR Reproject: no extra history allocation; using Adaptive instead");
             if(m_resolve.clarity)
                 log::write(log::Level::Info,"OpenXR Clarity: eye-local detail filter enabled before temporal resolve");
             log::write(log::Level::Info,expand ?
@@ -2291,7 +2302,7 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
                 pending.pose=fresh;
                 const auto request=m_stock_camera.load();
                 const bool framed=pending.apply_stock_framing(request.framing);
-                const bool calibrated=calibrate_stock_pair(pending.pose,request.calibration);
+                const bool calibrated=calibrate_stock_pair(pending.pose,request.camera());
                 if(stock_mono() && (!framed || !calibrated)) {
                     pending.stock_cancelled=true;
                     if(!m_native_optics_warning) {
@@ -4233,7 +4244,8 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
     out<<" uploadGpuUs="<<gpu_us<<" gpuSources="<<o.gpu_sources<<" hostSources="<<o.host_sources
        <<" probeBytes="<<o.probe_bytes<<" resolvePairs="<<o.resolved<<" temporalPairs="<<o.blended
        <<" directResolves="<<o.direct_resolves<<" expandedTiles="<<o.wide_tiles<<" idleRenewals="<<o.idle_renewals
-       <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits;
+       <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits
+       <<" motionPairs="<<o.motion_pairs<<" contrastPairs="<<o.contrast_pairs;
     const auto missed=o.delivery_guard+o.expired+o.late_pairs;
     if(!o.panels) m_delivery_monitor.report(out,now,o.longest_gap_us,missed);
     {
@@ -4784,12 +4796,30 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     const auto full_width=scene.extent.width;
     const auto max_width=std::min(m_swapchains[0].width,m_swapchains[1].width);
     auto shape=gpu::Shape::make(source,scene,paired_atlas,max_width,m_resolve.expand);
-    const bool temporal=m_resolve.temporal && !m_resolve.budget.paused;
+    m_resolve.budget.limit(shape);
+    const auto detail=m_detail.load(std::memory_order_relaxed);
+    const bool filtered=m_resolve.temporal && !m_resolve.budget.paused;
+    const bool temporal=filtered && detail.stability!=1;
+    constexpr uint32_t strength[]{0,0,2,1,3};
+    if(filtered) shape.clarity=detail.sharp ? strength[detail.sharp] : uint32_t(m_resolve.clarity);
+    shape.motion=temporal && m_resolve.previous;
+    shape.weight=uint32_t(detail.stability);
+    if(stock && detail.contrast && m_resolve.temporal) {
+        const auto id=m_scene_upload.stock[0].pair;
+        const auto& marks=m_stock_hud_marks[id%m_stock_hud_marks.size()];
+        const auto strip=[&](unsigned eye)->uint32_t {
+            if(!id || marks[eye].subtitle.load(std::memory_order_acquire)!=id) return 0;
+            const auto stamp=marks[eye].band.load(std::memory_order_relaxed);
+            return (stamp>>32)==uint32_t(id) ? uint32_t(stamp) : 0;
+        };
+        const auto left=strip(0);
+        shape.subtitles(left,mono ? left : strip(1),uint32_t(detail.contrast));
+    }
     const bool vignette=m_resolve.temporal && m_scene_upload.stock[0].shot.tuning.vignette;
     const bool resolve=stock && m_pair_pacing && m_resolve.pipeline && shape.width &&
         m_resolve.bytes==m_scene_upload.byte_size && !m_scene_upload.stock[1].menu_painted &&
-        (temporal || vignette || shape.dst_width>shape.width);
-    if(!resolve) m_resolve.history={};
+        (temporal || shape.clarity || shape.contrast || vignette || shape.dst_width>shape.width);
+    if(!resolve || !temporal) m_resolve.history={};
     if(paired_atlas) {
         if(full_width<2) return false;
         scene.extent.width=full_width/2;
@@ -4839,7 +4869,6 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         auto shot=m_scene_upload.stock[0].shot;
         shot.last=m_scene_upload.stock[1].shot.last;
         shape.vignette=vignette ? uint32_t(shot.tuning.vignette) : 0;
-        shape.clarity=m_resolve.clarity;
         shape.reuse=temporal && m_resolve.history.begin(shot,shape);
         std::array<VkBuffer,2> inputs{};
         std::array<VkDeviceSize,2> offsets{};
@@ -4966,6 +4995,8 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             ++stats.resolved;
             stats.direct_resolves+=direct_resolve;
             stats.blended+=shape.reuse;
+            stats.motion_pairs+=shape.motion && shape.reuse;
+            stats.contrast_pairs+=shape.contrast!=0;
             stats.wide_tiles+=shape.dst_width>shape.width;
         }
         stats.host_sources+=(shared ? 1 : 2)-handoff.count;
@@ -4979,7 +5010,12 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         if(stock && !m_scene_upload.stock[1].menu_painted) {
             auto& budget=m_resolve.budget;
             const bool before=budget.paused;
+            const auto step=budget.step;
             budget.sample(*sample,m_predicted_hz.load(std::memory_order_relaxed));
+            if(step!=budget.step) {
+                m_resolve.history={};
+                log::write(log::Level::Info,"Adaptive XR: reconstruction reduction step "+std::to_string(budget.step));
+            }
             if(before!=budget.paused) {
                 m_resolve.history={};
                 log::write(log::Level::Info,budget.paused ?
@@ -5877,7 +5913,8 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
                         const auto rect=stock_common_rect(m_scene_upload.extent,eyes[0].scene,eyes[1].scene);
                         m_stock_continuity.observe({pair[0].camera_cut,pair[0].engine_frame,pair[0].width,pair[0].height,
                             rect.extent.width,rect.extent.height,rect.offset.x,rect.offset.y,single_receipt ? 1u : 2u,
-                            packed ? eyes[0].lighting : StockEyeContinuity::Lighting{}},
+                            single_receipt && !mono_world && eyes[0].paired_atlas ?
+                                eyes[0].lighting : StockEyeContinuity::Lighting{}},
                             eyes[0].sample,eyes[1].sample,o.tiles);
                     }
                     if(o.last_timely!=std::chrono::steady_clock::time_point{})
@@ -6756,6 +6793,7 @@ void OpenXRRuntime::shutdown() {
     m_stock_rmb=false;
     m_stock_menu_requested=false;
     m_stock_camera.store(CameraRequest{});
+    m_detail.store(StockDetail{});
     m_stock_hud_tuning.store(StockHudTuning{});
     m_performance_requested=false;
     m_last_settings_visible=false;
@@ -6767,7 +6805,7 @@ void OpenXRRuntime::shutdown() {
     for(auto& travel:m_stock_travel) travel=0;
     m_stock_cut_gap=0;m_stock_cut_seed=0;m_stock_cut_motion=0;
     for(auto& pair:m_stock_hud_marks) for(auto& mark:pair) {
-        mark.grade=0;mark.immediate=0;mark.subtitle=0;
+        mark.grade=0;mark.immediate=0;mark.subtitle=0;mark.band=0;
     }
     m_stock_continuity={};
     {

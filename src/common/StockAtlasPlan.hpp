@@ -18,6 +18,34 @@ struct ClipRows {
 };
 static_assert(sizeof(ClipRows)==32);
 
+// Used under the existing recording gate. A whole pass typically uses
+// just a handful of projections. Cache exact *queries*, not approximate
+// matches: the tolerance in same() isn't transitive. Entries never move.
+template<unsigned Capacity>
+class ClipRowIndex {
+    struct Hit {ClipRows key; unsigned index;};
+    std::array<Hit,8> recent{};
+    std::array<ClipRows,Capacity> rows{};
+    unsigned count{},cursor{};
+public:
+    struct Slot {unsigned index; bool appended;};
+    std::optional<Slot> find_or_append(const ClipRows& in) noexcept {
+        for(unsigned i=0;i<std::min(cursor,8u);++i) {
+            const auto& h=recent[(cursor-1-i)&7u];
+            if(h.key.x==in.x && h.key.y==in.y) return Slot{h.index,false};
+        }
+        for(unsigned j=0;j<4;++j)
+            if(!std::isfinite(in.x[j]) || !std::isfinite(in.y[j])) return {};
+        unsigned i=0;
+        while(i<count && !rows[i].same(in)) ++i;
+        if(i==Capacity) return {};
+        const bool fresh=i==count;
+        if(fresh) rows[count++]=in;
+        recent[cursor++&7u]={in,i};
+        return Slot{i,fresh};
+    }
+};
+
 // A parallel rig leaves the stock reversed-Z, material bias and W unchanged.
 // Derive the second view in head space, without subtracting world positions
 // (which can be thousands of units from the origin).

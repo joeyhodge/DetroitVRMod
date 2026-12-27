@@ -2108,7 +2108,11 @@ private:
     struct PrivateImage { PrivateCameraSharedImage owner; ImageSlice slice; };
     std::map<VkBuffer,PrivateBuffer> m_private_buffers;
     std::map<VkImage,PrivateImage> m_private_images;
-    struct Sampler { uint64_t generation{}; bool lod_zero{}, nearest_clamp{}, lod_zero_and_one{}, linear_clamp{}, ssr_lod{}; };
+    struct Sampler {
+        uint64_t generation{};
+        bool lod_zero{}, nearest_clamp{}, lod_zero_and_one{}, linear_clamp{}, ssr_lod{};
+        uint32_t references{1};
+    };
     std::map<VkSampler, Sampler> m_samplers;
     struct Semaphore {
         uint64_t generation{};

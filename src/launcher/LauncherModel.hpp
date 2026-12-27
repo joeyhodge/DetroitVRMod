@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/StockPreferencesFile.hpp"
+#include <algorithm>
 #include <charconv>
 #include <string_view>
 #include <vector>
@@ -9,19 +10,24 @@ namespace fs=std::filesystem;
 inline constexpr const char* runtimes[]{"OpenXR","SteamVR","WMR","Simulator"};
 inline constexpr const char* modes[]{"Synced","Native","AFR","Mono"};
 inline constexpr const char* transfers[]{"Auto","Host"};
-inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity"};
+inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity","Reproject"};
 inline constexpr const char* sceneScales[]{"Game","110","120","125","150"};
-inline constexpr const char* nativeOutputs[]{"Desktop","1296","1440"};
+inline constexpr const char* nativeOutputs[]{"Desktop","1296","1440","1620","1800","2160"};
+inline constexpr const char* perEye[]{"Desktop","1152 x 1296","1280 x 1440","1440 x 1620","1600 x 1800","1920 x 2160"};
+static_assert(std::size(nativeOutputs)==std::size(perEye));
+inline constexpr const char* textures[]{"Game","AF8","AF16","Fine","FinePlus"};
+inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
 
 enum class Task { Check, Detect, Launch };
 struct Options {
-    int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{}, mono_ui{};
+    int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{}, mono_ui{}, texture{}, rate{};
     bool operator==(const Options&) const = default;
     bool portable() const {return runtime<2;}
     bool large_native() const {return stereo==1 && output!=0;}
     bool valid() const {
         return runtime>=0 && runtime<4 && stereo>=0 && stereo<int(std::size(modes)) && transfer>=0 &&
             mono_ui>=0 && mono_ui<=1 &&
+            texture>=0 && texture<int(std::size(textures)) && rate>=0 && rate<int(std::size(rates)) &&
             transfer<2 && resolve>=0 && resolve<int(std::size(resolves)) &&
             scene>=0 && scene<int(std::size(sceneScales)) &&
             output>=0 && output<int(std::size(nativeOutputs));
@@ -31,15 +37,18 @@ struct Options {
         std::string tag;
         Options state;
         if(!(in>>tag>>state.runtime>>state.stereo>>state.transfer>>state.resolve)) return {};
-        if(tag!="DetroitVR-Desktop-4" && state.stereo>=3) return {};
-        if(tag=="DetroitVR-Desktop-4") {
+        const bool v5=tag=="DetroitVR-Desktop-5";
+        if(!v5 && (state.resolve>5 || (tag!="DetroitVR-Desktop-4" && state.stereo>=3))) return {};
+        if(v5) {
+            if(!(in>>state.scene>>state.output>>state.mono_ui>>state.texture>>state.rate)) return {};
+        } else if(tag=="DetroitVR-Desktop-4") {
             if(!(in>>state.scene>>state.output>>state.mono_ui)) return {};
         } else if(tag=="DetroitVR-Desktop-3") {
             if(!(in>>state.scene>>state.output)) return {};
         } else if(tag=="DetroitVR-Desktop-2") {
             if(!(in>>state.scene)) return {};
         } else if(tag!="DetroitVR-Desktop-1") return {};
-        if(!state.valid()) return {};
+        if(!state.valid() || (!v5 && state.output>2)) return {};
         in>>std::ws;
         return in.eof() ? state : Options{};
     }
@@ -48,7 +57,8 @@ struct Options {
         auto tmp=file;
         tmp+=L".new";
         std::ofstream out(tmp);
-        out<<"DetroitVR-Desktop-4 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui<<'\n';
+        out<<"DetroitVR-Desktop-5 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui
+           <<' '<<texture<<' '<<rate<<'\n';
         out.close();
         std::error_code ec;
         if(!out) return false;
@@ -62,6 +72,8 @@ struct Options {
             " -Transfer "+transfers[transfer]+" -Resolve "+resolves[resolve];
         if(task!=Task::Detect) {
             if(stereo==3 && mono_ui) s+=" -MonoUI Projection";
+            if(texture) s+=" -Textures "+std::string(textures[texture]);
+            if(rate && (resolve==4 || resolve==6)) s+=" -BudgetHz "+std::string(rates[rate]);
             if(large_native()) s+=" -NativeOutput "+std::string(nativeOutputs[output]);
             else if(scene) s+=" -SceneScale "+std::string(sceneScales[scene]);
         }
@@ -128,7 +140,7 @@ struct Profile {
 enum class Preset { Seated, Standing, Cinema, Close, Default };
 inline void apply(StockPreset& p,Preset which) {
     // Leave the user's subtitle, prompt and panel adjustments alone.
-    p.camera={};
+    p.camera.reset_camera();
     p.framing=StockFraming::Full;
     switch(which) {
     case Preset::Seated: p.camera.travel=-2; p.camera.height=4; break;
@@ -139,24 +151,57 @@ inline void apply(StockPreset& p,Preset which) {
     }
 }
 
+// Session logs are read while the game may still be appending to them.
+// Accept a full numeric token only, not a prefix of a damaged field.
+template<class T=int>
+inline std::optional<T> metric(std::string_view line,std::string_view key) {
+    auto at=line.find(key);
+    if(at==line.npos) return {};
+    auto s=line.substr(at+key.size());
+    s=s.substr(0,s.find_first_of(" \r\n"));
+    T value{};
+    const auto end=s.data()+s.size();
+    const auto result=std::from_chars(s.data(),end,value);
+    if(result.ec!=std::errc{} || result.ptr!=end) return {};
+    return value;
+}
+
+struct Quality {
+    int requested{}, selected{}, available_mib{};
+    float sampler{}, bias{};
+    bool fallback{};
+    void observe(std::string_view line) {
+        if(line.find("Native budget:")!=line.npos) {
+            const auto request=metric(line," requested="), actual=metric(line," selected=");
+            const auto free=metric(line," availableMiB=");
+            if(request && actual && free && *request>=*actual && *request<=2160 && *actual>=1440 && *free>=0) {
+                requested=*request;selected=*actual;available_mib=*free;
+            }
+        } else if(line.find("Texture filter:")!=line.npos) {
+            if(line.find("using stock")!=line.npos) fallback=true;
+            const auto level=metric<float>(line," applied="), offset=metric<float>(line," bias=");
+            // A request in an old log does not establish a successful creation.
+            if(level && offset && *level>=1 && *level<=16 && *level>=sampler && *offset>=-.5f && *offset<=0) {
+                sampler=*level;bias=*offset;
+            }
+        }
+    }
+};
+
 struct Interval {
     int ms{},pairs{},gap_us{},queue_ms{},upload_us{},gpu{},host{},direct{};
+    int handoff_us{},temporal{},motion{},contrast{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
         if(pos==line.npos) return {};
         line.remove_prefix(pos);
-        const auto field=[&](std::string_view key) {
-            auto at=line.find(key);
-            if(at==line.npos) return 0;
-            auto s=line.substr(at+key.size());
-            int v{};
-            auto result=std::from_chars(s.data(),s.data()+s.size(),v);
-            return result.ec==std::errc{} && v>0 ? v : 0;
-        };
+        if(metric(line," panels=")!=0) return {};
+        const auto field=[&](std::string_view key) {return std::max(0,metric(line,key).value_or(0));};
         Interval i{field(" ms="),field(" newAfrPairs="),field(" longestGapUs="),field(" queueP95Ms="),
-            field(" uploadGpuUs="),field(" gpuSources="),field(" hostSources="),field(" directResolves=")};
-        if(!i.ms || !i.pairs || field(" panels=")) return {};
+            field(" uploadGpuUs="),field(" gpuSources="),field(" hostSources="),field(" directResolves="),
+            field(" deliveryMaxEndUs="),field(" temporalPairs="),field(" motionPairs="),field(" contrastPairs=")};
+        if(!i.ms || !i.pairs) return {};
         return i;
     }
 };
@@ -191,7 +236,7 @@ struct SceneRaster {
     }
 };
 struct Delivered {
-    SceneRaster world,tile;
+    SceneRaster world,tile,left,right;
     static std::optional<Delivered> parse(std::string_view line) {
         const auto start=line.find("Native delivered: pair=");
         if(start==line.npos) return {};
@@ -203,8 +248,9 @@ struct Delivered {
             return SceneRaster::dimensions(tail.substr(0,tail.find_first_of(" \r\n")));
         };
         const auto world=get(" depthEye="), tile=get(" tile=");
-        if(!world || world!=get(" colorEye=") || !tile || !get(" xrLeft=") || !get(" xrRight=")) return {};
-        return Delivered{*world,*tile};
+        const auto left=get(" xrLeft="),right=get(" xrRight=");
+        if(!world || world!=get(" colorEye=") || !tile || !left || !right) return {};
+        return Delivered{*world,*tile,*left,*right};
     }
 };
 struct Report {
@@ -212,6 +258,7 @@ struct Report {
     std::vector<Interval> samples;
     std::optional<SceneRaster> raster;
     std::optional<Delivered> delivered;
+    Quality quality;
     bool areaColor{};
     void refresh(const fs::path& dir) {
         *this={};
@@ -226,10 +273,19 @@ struct Report {
         std::ifstream in(log,std::ios::binary|std::ios::ate);
         if(!in) return;
         auto start=std::max<std::streamoff>(0,std::streamoff(in.tellg())-1024*1024);
-        in.seekg(start);
         std::string line;
+        // Capability checks and sampler creation usually precede the first
+        // chapter. Retain that bounded prefix even on a long playthrough.
+        if(start) {
+            in.seekg(0);
+            const auto end=std::min<std::streamoff>(start,256*1024);
+            while(in && in.tellg()<end && std::getline(in,line) && !in.eof()) quality.observe(line);
+            in.clear();
+        }
+        in.seekg(start);
         if(start) std::getline(in,line);
         while(std::getline(in,line)) if(!in.eof()) {
+            quality.observe(line);
             if(auto i=Interval::parse(line)) samples.push_back(*i);
             if(auto r=SceneRaster::parse(line)) raster=r;
             if(line.find("Native delivered: pair=")!=line.npos) delivered=Delivered::parse(line);

@@ -27,18 +27,19 @@ bool Resolve::warm(VkDevice d,PFN_vkGetDeviceProcAddr proc) {
     const VkDescriptorSetLayoutBinding bindings[]{
         {0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT},
         {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT},
-        {2,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT}};
+        {2,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT},
+        {3,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT}};
     VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sl.pBindings=bindings;sl.bindingCount=3;
+    sl.pBindings=bindings;sl.bindingCount=4;
     if(vkCreateDescriptorSetLayout(device,&sl,nullptr,&layout)!=VK_SUCCESS) return false;
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,3};
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8};
     VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pc.maxSets=1;pc.poolSizeCount=1;pc.pPoolSizes=&size;
+    pc.maxSets=2;pc.poolSizeCount=1;pc.pPoolSizes=&size;
     if(vkCreateDescriptorPool(device,&pc,nullptr,&pool)!=VK_SUCCESS) return false;
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool=pool;ai.descriptorSetCount=1;ai.pSetLayouts=&layout;
     if(vkAllocateDescriptorSets(device,&ai,&set)!=VK_SUCCESS) return false;
-    static_assert(sizeof(Shape)==40);
+    if(vkAllocateDescriptorSets(device,&ai,&alternate)!=VK_SUCCESS) return false;
     VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Shape)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount=1;pl.pSetLayouts=&layout;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
@@ -59,9 +60,9 @@ bool Resolve::warm(VkDevice d,PFN_vkGetDeviceProcAddr proc) {
     return status==VK_SUCCESS && pipeline;
 }
 // Descriptor set and compute pipeline belong to the XR device, not
-// a particular Detroit resolution. Only the two buffers change on resize.
+// a particular Detroit resolution. Only the buffers change on resize.
 bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDeviceMemoryProperties& props,
-                      VkDeviceSize per_eye) {
+                      VkDeviceSize per_eye,bool motion) {
     if(!per_eye || per_eye>64ull*1024*1024 || bytes || (!device && !warm(d,proc))) return false;
     if(!pipeline || d!=device || get!=proc) return false;
     bytes=per_eye;
@@ -90,14 +91,27 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
     if(!create(VK_BUFFER_USAGE_TRANSFER_DST_BIT,source,input_mem) ||
        !create(VK_BUFFER_USAGE_TRANSFER_SRC_BIT,result,output_mem)) return false;
 
-    VkDescriptorBufferInfo view{result,0,2*bytes};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet=set;
-    write.dstBinding=1;
-    write.descriptorCount=1;
-    write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    write.pBufferInfo=&view;
-    update(device,1,&write,0,nullptr);
+    if(motion && !create(VK_BUFFER_USAGE_TRANSFER_SRC_BIT,previous,previous_mem)) {
+        if(previous) fn<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device,previous,nullptr);
+        if(previous_mem) fn<PFN_vkFreeMemory>("vkFreeMemory")(device,previous_mem,nullptr);
+        previous={};previous_mem={};
+    }
+    // The two output bindings are private and invariant until a resize.
+    // Imported input lanes, in contrast, must be rebound on every submit.
+    const auto outputs=[&](VkDescriptorSet dst,VkBuffer out,VkBuffer history_buffer) {
+        VkDescriptorBufferInfo info[]{{out,0,2*bytes},{history_buffer,0,2*bytes}};
+        VkWriteDescriptorSet writes[2]{};
+        for(unsigned i=0;i<2;++i) {
+            auto& w=writes[i];
+            w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet=dst; w.dstBinding=1+2*i; w.descriptorCount=1;
+            w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w.pBufferInfo=info+i;
+        }
+        update(device,2,writes,0,nullptr);
+    };
+    outputs(set,result,previous ? previous : result);
+    if(previous) outputs(alternate,previous,result);
     return true;
 }
 #undef DVR_VK
@@ -112,10 +126,10 @@ void Resolve::release() {
 }
 
 void Resolve::release_images() {
-    for(auto buf:{source,result}) if(buf) fn<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device,buf,nullptr);
-    for(auto mem:{input_mem,output_mem}) if(mem) fn<PFN_vkFreeMemory>("vkFreeMemory")(device,mem,nullptr);
-    source=result={};
-    input_mem=output_mem={};
+    for(auto buf:{source,result,previous}) if(buf) fn<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device,buf,nullptr);
+    for(auto mem:{input_mem,output_mem,previous_mem}) if(mem) fn<PFN_vkFreeMemory>("vkFreeMemory")(device,mem,nullptr);
+    source=result=previous={};
+    input_mem=output_mem=previous_mem={};
     history={};
     budget={};
     bytes=0;
@@ -131,7 +145,7 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     };
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     constexpr auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;
-    // History and output share each pixel's sole invocation.
+    // Neighbor motion reads require a fully retired, separate history.
     // Order last use of both buffers, including the preceding pair's XR copy.
     order(compute|transfer|VK_PIPELINE_STAGE_HOST_BIT,transfer|compute,
         VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_WRITE_BIT,
@@ -147,11 +161,16 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
         }
         order(transfer,compute,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
     } else if(!shared) shape.right0-=shape.stride;
+    if(previous) {
+        std::swap(set,alternate);
+        std::swap(previous,result);
+        std::swap(previous_mem,output_mem);
+    } else shape.motion=0;
     VkDescriptorBufferInfo buffers[2]{};
     VkWriteDescriptorSet writes[2]{};
     for(unsigned i=0;i<2;++i) {
         buffers[i]=direct ? VkDescriptorBufferInfo{inputs[shared ? 0u : i],0,bytes} :
-                            VkDescriptorBufferInfo{source,0,2*bytes};
+                                 VkDescriptorBufferInfo{source,0,2*bytes};
         auto& w=writes[i];
         w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w.dstSet=set;

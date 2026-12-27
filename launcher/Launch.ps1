@@ -5,9 +5,11 @@ param(
     [ValidateSet('Ask','Native','Synced','AFR','Mono')][string]$Stereo='Ask',
     [ValidateSet('Quad','Projection')][string]$MonoUI='Quad',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
-    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity')][string]$Resolve='Balanced',
+    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity','Reproject')][string]$Resolve='Balanced',
+    [ValidateSet('Game','AF8','AF16','Fine','FinePlus')][string]$Textures='Game',
+    [ValidateSet('Auto','45','60','72','80','90','120')][string]$BudgetHz='Auto',
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
-    [ValidateSet('Desktop','1296','1440')][string]$NativeOutput='Desktop',
+    [ValidateSet('Desktop','1296','1440','1620','1800','2160')][string]$NativeOutput='Desktop',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
@@ -246,10 +248,17 @@ function New-DetroitLaunch {
         $vars['DETROITVR_NATIVE_OUTPUT']=$NativeOutput
     }
     if ($Transfer -eq 'Auto') {$vars['DETROITVR_GPU_COPY']='1'}
-    if ($Resolve -eq 'Adaptive') {$vars['DETROITVR_ADAPTIVE_COLOR']='1'}
-    if ($Resolve -eq 'Clarity') {$vars['DETROITVR_CLARITY']='1'}
-    if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal') {$vars['DETROITVR_STABLE_COLOR']='1'}
-    if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
+    if (!$ProbeOnly -and $Textures -and $Textures -ne 'Game') {
+        $vars['DETROITVR_TEXTURES']=@{AF8='1';AF16='2';Fine='3';FinePlus='4'}[$Textures]
+    }
+    if ($Resolve -in 'Adaptive','Reproject') {
+        $vars['DETROITVR_ADAPTIVE_COLOR']='1'
+        if ($BudgetHz -and $BudgetHz -ne 'Auto') {$vars['DETROITVR_BUDGET_HZ']=$BudgetHz}
+    }
+    if ($Resolve -eq 'Reproject') {$vars['DETROITVR_REPROJECT']='1'}
+    if ($Resolve -in 'Clarity','Reproject') {$vars['DETROITVR_CLARITY']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal','Reproject') {$vars['DETROITVR_STABLE_COLOR']='1'}
+    if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial','Reproject' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
     $vars['DETROITVR_LOG_PATH']=Join-Path $run 'detroitvr.log'
     $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$Mode.ini"
     $vars['VK_LAYER_PATH']=$bin
@@ -385,7 +394,11 @@ function Get-DetroitStockDeliveryIssue {
 
     # An interval can start with good pairs and still end in a long stall.
     if ($Line -match ' longestGapUs=([1-9]\d{6,})\b') {
-        return ('fresh world frame gap {0} ms' -f [Math]::Round([double]$Matches[1] / 1000))
+        $reason='fresh world frame gap {0} ms' -f [Math]::Round([double]$Matches[1] / 1000)
+        if ($Line -match ' deliveryMaxEndUs=([1-9]\d{5,})\b') {
+            $reason+='; max post-upload XR handoff in this interval {0} ms' -f [Math]::Round([double]$Matches[1] / 1000)
+        }
+        return $reason
     }
     if ($Line -notmatch ' newAfrPairs=0\b') { return }
     if ($Line -match ' recovery=[1-9]\d*\b' -and $Line -match ' selectedR=[1-9]\d*\b' -and
@@ -531,10 +544,20 @@ try {
         if ($parts.Count -lt 2) {continue}
         $lines=@($parts[0..($parts.Count-2)])
         foreach ($entry in $lines) {
-            if ($entry -match 'Native output: (.+using desktop resolution)') {
+            if ($entry -match 'Native budget: requested=(\d+) selected=(\d+) heapMiB=(\d+) availableMiB=(\d+)') {
+                $budget='Native startup: {0}p requested, {1}p selected, {2} MiB available.' -f $Matches[1],$Matches[2],$Matches[4]
+                if ($Matches[1] -ne $Matches[2]) {Write-Warning $budget} else {Write-Host $budget}
+            } elseif ($entry -match 'Texture filter: .* applied=([\d.]+) bias=([-\d.]+)') {
+                if (!$deliveryState.FilterSeen) {
+                    Write-Host ("Eligible texture sampler created: {0}x, mip bias {1}." -f $Matches[1],$Matches[2])
+                    $deliveryState.FilterSeen=$true
+                }
+            } elseif ($entry -match '(Texture filter: .*using stock.*|OpenXR Reproject: no extra history allocation.*)') {
                 Write-Warning $Matches[1]
-            } elseif ($entry -match 'Native delivered: pair=\d+ depthEye=([1-9]\d*x[1-9]\d*) colorEye=\1 tile=([1-9]\d*x[1-9]\d*) ') {
-                $observed="Native per eye: $($Matches[1]) rendered, $($Matches[2]) before XR resolve."
+            } elseif ($entry -match 'Native output: (.+using desktop resolution)') {
+                Write-Warning $Matches[1]
+            } elseif ($entry -match 'Native delivered: pair=\d+ depthEye=([1-9]\d*x[1-9]\d*) colorEye=\1 tile=([1-9]\d*x[1-9]\d*) xrLeft=(\d+x\d+) xrRight=(\d+x\d+)') {
+                $observed="Native per eye: $($Matches[1]) rendered, $($Matches[2]) before XR resolve. XR L/R: $($Matches[3]) / $($Matches[4])."
                 if ($observed -ne $deliveryState.NativeSize) {
                     Write-Host $observed
                     $deliveryState.NativeSize=$observed

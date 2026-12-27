@@ -639,6 +639,12 @@ void compact_world_allocation_tests() {
         auto changed=data;changed.imageLayout=VK_IMAGE_LAYOUT_GENERAL;other=u;other.pImageInfo=&changed;
         r.updated({&other,1},{});check(!r.memoized_descriptor_noop(u),"changed slot revokes the memo");
         r.updated({&u,1},{});check(r.redundant_descriptor_write(guard,u,true),"refresh slot memo");
+        r.sampler(sampler,si);
+        check(r.memoized_descriptor_noop(u) && r.redundant_descriptor_write(guard,u,true),
+              "identical live sampler handle preserves the descriptor generation");
+        r.destroy_sampler(sampler);
+        check(r.memoized_descriptor_noop(u) && r.redundant_descriptor_write(guard,u,true),
+              "one shared sampler still owns the descriptor after the first destroy");
         r.destroy_sampler(sampler);check(!r.memoized_descriptor_noop(u),"sampler lifetime revokes the memo");
         r.sampler(sampler,si);r.updated({&u,1},{});
         check(r.redundant_descriptor_write(guard,u,true) && r.memoized_descriptor_noop(u),"renewed sampler verified");
