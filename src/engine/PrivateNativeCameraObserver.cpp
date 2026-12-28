@@ -18,6 +18,7 @@
 #include "common/Log.hpp"
 #include "common/StockProfile.hpp"
 #include "common/QuanticExecutableIdentity.hpp"
+#include "common/QuanticGraphicsLayout.hpp"
 #include "common/NativeOutput.hpp"
 
 #include <Windows.h>
@@ -40,7 +41,13 @@ namespace detroitvr {
 namespace {
 using Bytes = std::array<std::byte, stereo::kQuanticCameraPacketSize>;
 std::atomic<PrivateNativeObserverState> observer_state{PrivateNativeObserverState::Unarmed};
-struct Region { uint32_t rva, size; const char* sha; };
+struct Region {
+    uint32_t rva, size;
+    const char* sha;
+    stock_layout::Site site;
+    consteval Region(uint32_t key,uint32_t bytes,const char* hash)
+        :rva(key),size(bytes),sha(hash),site(key) {}
+};
 // Optional simulator instrumentation. These are outside the normal camera
 // hooks and must match both the file identity and the loaded renderer.
 constexpr Region display_loop_code[] {
@@ -107,7 +114,7 @@ constexpr Region late_eye_code[]{
     {0x286090,851,"4409222a3243f6fe7ba0334381f5c8ab3df4dc2019f579d26c626872c7dfc4b3"},
     {0x5fcc70,206,"4e412dd0776936c2ab3272b6ce8040189b3a767438dbff0d23051b59b0ffd0e6"},
 };
-constexpr std::array<uint64_t,3> late_eye_sites{0x2861d1,0x276f79,0x27737b};
+constexpr std::array<stock_layout::Site,3> late_eye_sites{0x2861d1,0x276f79,0x27737b};
 constexpr Region stock_late_eye_code[]{
     {NativeLateEyeFrustum::derived_stock_prepare_rva,15447,"7f6b26e77b8a561a01515909418b97a1efbc40b49e258c64889fb4e98a07f9fd"},
     {NativeLateEyeFrustum::alternate_stock_prepare_rva,1110,"b25698c53371d12f323c0651d8713d37ec409a9f6269eee29ec94cd105df95dd"},
@@ -120,7 +127,7 @@ constexpr Region eye_placement_code[]{
     {0x16bba0,1104,"f453ce259881459e73ba2656dbd1b28985c4e76d84870462bf25584edf89328c"},
     {0x16bff0,256,"50a75fe98a25ed14bc06eb8b0aa1bbd5bf89afbbde1f12cdb8f7989366fb404c"},
 };
-constexpr std::array<uint64_t,2> eye_placement_sites{0x16bd53,0x16c030};
+constexpr std::array<stock_layout::Site,2> eye_placement_sites{0x16bd53,0x16c030};
 // Covered by the full 16ABC0 loaded-region pin. Only the desktop route
 // installs this callback, before the native mono loop copies its view.
 constexpr uint64_t kStockRenderViewReturn=0x16af56;
@@ -158,13 +165,13 @@ private:
     BCRYPT_ALG_HANDLE algorithm{};
     BCRYPT_HASH_HANDLE hash{};
 };
-bool verify(uint64_t base,bool wants_late_eye,bool wants_stock_eye=false) {
+bool verify(uint64_t base,bool wants_late_eye,bool wants_stock_eye=false,bool epic=false) {
     IMAGE_DOS_HEADER dos{}; IMAGE_NT_HEADERS64 nt{};
     if (!read(base,&dos,sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 || dos.e_lfanew > 0x100000 ||
         !read(base+dos.e_lfanew,&nt,sizeof(nt)) || nt.Signature != IMAGE_NT_SIGNATURE ||
         nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        nt.OptionalHeader.SizeOfImage != 0x38c1000 ||
-        nt.FileHeader.TimeDateStamp != 1692212211) return false;
+        nt.OptionalHeader.SizeOfImage != (epic ? stock_layout::epic_image_size : 0x38c1000) ||
+        nt.FileHeader.TimeDateStamp != (epic ? stock_layout::epic_timestamp : 1692212211)) return false;
     wchar_t path[32768]; const auto n = GetModuleFileNameW(nullptr,path,static_cast<DWORD>(std::size(path)));
     if (!n || n >= std::size(path)) return false;
     std::ifstream file(std::filesystem::path(path),std::ios::binary);
@@ -175,8 +182,27 @@ bool verify(uint64_t base,bool wants_late_eye,bool wants_stock_eye=false) {
         if (total > 128*1024*1024 || !hash.add(block.data(),static_cast<ULONG>(file.gcount()))) return false;
     }
     const auto digest=hash.finish();
-    if (!file.eof() || !total || !known_quantic_executable_hash(digest) ||
-        (wants_late_eye && digest!=kQuanticVerifiedSteamHash)) return false;
+    if (!file.eof() || !total) return false;
+    if(epic) {
+        if(!wants_late_eye || !wants_stock_eye ||
+           !stock_layout::matches_epic(digest,total,nt.OptionalHeader.SizeOfImage,nt.FileHeader.TimeDateStamp)) return false;
+        // The two releases use the same object layouts, but even adjacent
+        // tables can move independently. Check all code and live slot targets
+        // before publishing any Epic address or enabling a callback.
+        return stock_layout::verify_epic_regions([&](const auto& p) {
+            std::vector<std::byte> bytes(p.size);
+            Hash h;
+            if(read(base+p.rva,bytes.data(),bytes.size()) && h.add(bytes.data(),p.size) && h.matches(p.sha)) return true;
+            log::write(log::Level::Warning,"Epic: renderer block mismatch at "+std::to_string(p.rva));
+            return false;
+        },[&](const auto& slot) {
+            uint64_t target{};
+            if(read(base+slot.location,&target,sizeof(target)) && target==base+slot.method) return true;
+            log::write(log::Level::Warning,"Epic: renderer slot mismatch at "+std::to_string(slot.location));
+            return false;
+        });
+    }
+    if (!known_quantic_executable_hash(digest) || (wants_late_eye && digest!=kQuanticVerifiedSteamHash)) return false;
     for (auto region : regions) {
         std::vector<std::byte> bytes(region.size); Hash region_hash;
         if (!read(base+region.rva,bytes.data(),bytes.size()) || !region_hash.add(bytes.data(),region.size) ||
@@ -245,7 +271,7 @@ void native_output_scene(uint64_t display,bool refresh) noexcept {
     VkExtent2D client{},world{};
     uint16_t dirty{};
     float scale{},aspect{};
-    if(!display || !read(base+0x2a10158,&owner,8) || owner!=display ||
+    if(!display || !read(base+stock_layout::rva(0x2a10158),&owner,8) || owner!=display ||
        !read(display+0x1a,&dirty,sizeof(dirty)) || (refresh && dirty) ||
        !read(display+0x11cc,&world,sizeof(world)) ||
        !read(display+0x11dc,&client,sizeof(client)) || !read(display+0x1608,&scale,4) ||
@@ -473,8 +499,8 @@ struct Observer {
             uint64_t renderer{},graphics{},vptr{};
             std::array<uint32_t,2> modes{};
             uint32_t setting{};
-            if(read(base+0x2a17300,&renderer,8) && read(renderer,&vptr,8) && vptr==base+0x1dfd348 &&
-                read(renderer+0x18,modes.data(),sizeof(modes)) && read(base+0x2a10158,&graphics,8) && graphics &&
+            if(read(base+stock_layout::rva(0x2a17300),&renderer,8) && read(renderer,&vptr,8) && vptr==base+stock_layout::rva(0x1dfd348) &&
+                read(renderer+0x18,modes.data(),sizeof(modes)) && read(base+stock_layout::rva(0x2a10158),&graphics,8) && graphics &&
                 read(graphics+0x1238,&setting,4))
                 s << " renderer_18=" << modes[0] << " renderer_1c=" << modes[1] << " settings_1208=" << setting;
         }
@@ -516,7 +542,7 @@ void abort_native_frame(void* opaque) noexcept {
 bool display_frame(uint64_t frontend, uint32_t& cpu_frame) {
     const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
     uint64_t display{}, actual{};
-    return read(base+0x2a10158,&display,8) && display && read(display+0x13f0,&actual,8) &&
+    return read(base+stock_layout::rva(0x2a10158),&display,8) && display && read(display+0x13f0,&actual,8) &&
         actual==frontend && read(display+0x1638,&cpu_frame,4);
 }
 
@@ -542,17 +568,17 @@ struct DisplayBatch {
         uint64_t display{}, current{};
         auto get=[](uint64_t address,auto& field) { return read(address,&field,sizeof(field)); };
         uint64_t ui{},vtable{},begin{},end{};
-        return manager && frontend && get(base+0x2a171e0,clock) && clock && get(clock+0xf8,time) &&
-            get(base+0x2a10158,display) && display && settings==display+0x30 &&
-            get(display+0x70,hud) && (!hud || (get(base+0x2a1b090,ui) && ui && get(ui+0x50,movies) &&
+        return manager && frontend && get(base+stock_layout::rva(0x2a171e0),clock) && clock && get(clock+0xf8,time) &&
+            get(base+stock_layout::rva(0x2a10158),display) && display && settings==display+0x30 &&
+            get(display+0x70,hud) && (!hud || (get(base+stock_layout::rva(0x2a1b090),ui) && ui && get(ui+0x50,movies) &&
                 movies && get(movies,vtable) && vtable && get(vtable+0x30,hud_draw) &&
-                hud_draw==base+0xbc4860 && get(vtable+0x20,begin) && begin==base+0xbc4630 &&
-                get(vtable+0x28,end) && end==base+0xbc4660)) &&
+                hud_draw==base+stock_layout::rva(0xbc4860) && get(vtable+0x20,begin) && begin==base+stock_layout::rva(0xbc4630) &&
+                get(vtable+0x28,end) && end==base+stock_layout::rva(0xbc4660))) &&
             get(display+0x13f0,current) && current==frontend && get(display+0x1638,tick) &&
             get(display+0x20,backend) && backend && get(frontend,current) && current==backend &&
             get(manager+0x68b,running) && get(manager+0x678,capture) && (!capture || get(capture+0x10a9,screenshot)) &&
             get(settings+0x1208,mode) && get(settings+0x154,samples) && get(display+0x1740,extra) &&
-            get(frontend+0x28,targets) && get(base+0x2a17250,global_mode) && get(base+0x23eb937,jobs) &&
+            get(frontend+0x28,targets) && get(base+stock_layout::rva(0x2a17250),global_mode) && get(base+stock_layout::rva(0x23eb937),jobs) &&
             get(backend+0xe8,queue) && get(backend+0x5bc,owner) && get(backend+0xec,open) &&
             get(backend+0xed,ending) && get(backend+0x5c1,drained) && get(backend+0x5dc,ready) &&
             get(backend+0x5b5,async) && get(backend+0x5b6,deferred);
@@ -572,20 +598,20 @@ struct DisplayBatch {
 uint64_t repeat_display(Observer& o,uint64_t base,uint64_t frontend,uint64_t settings,
     const DisplayBatch& b,StockDisplayRepeat& repeat) {
     DVR_ZONE("Detroit repeat display");
-    const auto event=reinterpret_cast<uint64_t(*)(uint64_t,uint32_t,uint8_t*)>(base+0x1722c0);
-    const auto refresh=reinterpret_cast<uint64_t(*)(uint64_t,uint8_t,uint8_t)>(base+0x19f750);
-    const auto matrices=reinterpret_cast<uint64_t(*)(uint64_t,uint64_t)>(base+0x2c7e80);
+    const auto event=reinterpret_cast<uint64_t(*)(uint64_t,uint32_t,uint8_t*)>(base+stock_layout::rva(0x1722c0));
+    const auto refresh=reinterpret_cast<uint64_t(*)(uint64_t,uint8_t,uint8_t)>(base+stock_layout::rva(0x19f750));
+    const auto matrices=reinterpret_cast<uint64_t(*)(uint64_t,uint64_t)>(base+stock_layout::rva(0x2c7e80));
     uint8_t zero{};
     event(b.backend,0x11,&zero);
     // The normal UI callbacks run after the outer view returns. Enqueue
     // a complete Scaleform render scope for the first target. Do not run
     // the UI update, input, movie cleanup or frame-completion callbacks.
     if(b.hud) {
-        const auto enqueue=reinterpret_cast<uint64_t(*)(uint64_t,uint64_t,uint64_t,uint32_t)>(base+0x302390);
-        enqueue(b.backend,base+0xbd2e40,0,0);
-        enqueue(b.backend,base+0xbd2fa0,0,0);
-        enqueue(b.backend,base+0xbd30a0,0,0);
-        enqueue(b.backend,base+0xbd2f20,0,0);
+        const auto enqueue=reinterpret_cast<uint64_t(*)(uint64_t,uint64_t,uint64_t,uint32_t)>(base+stock_layout::rva(0x302390));
+        enqueue(b.backend,base+stock_layout::rva(0xbd2e40),0,0);
+        enqueue(b.backend,base+stock_layout::rva(0xbd2fa0),0,0);
+        enqueue(b.backend,base+stock_layout::rva(0xbd30a0),0,0);
+        enqueue(b.backend,base+stock_layout::rva(0xbd2f20),0,0);
     }
     event(b.backend,0x43,&zero);
     event(b.backend,0x44,&zero);
@@ -608,7 +634,7 @@ uint64_t display_views(uint64_t frontend,uint64_t settings) {
     o.observe([&] {
         const auto n=++o.view_batches;
         if(o.target_lab && (n<=12 || n%301==0)) survey_stock_selectors(o,base);
-        const bool valid=caller==base+0x15256b && b.sample(base,frontend,settings,display_manager);
+        const bool valid=caller==base+stock_layout::rva(0x15256b) && b.sample(base,frontend,settings,display_manager);
         Observer::Applied a;
         { std::scoped_lock lock(o.applied_mutex); a=o.applied; }
         const bool match=valid && a.schedule && a.id.frontend==frontend && a.id.cpu_frame==b.tick;
@@ -806,12 +832,14 @@ LateListState late_list(uint64_t base,uint64_t list,bool stock,NativeLateEyeFrus
     if(flags&0x200) return State::Inactive;
     if(!read(list,&table,8) || !table || table>UINT64_MAX-0x3e0 ||
         !read(table+0x3d8,&target,8)) return State::Unsupported;
-    const bool derived=stock && table==base+Late::derived_stock_vtable_rva &&
-        target==base+Late::derived_stock_prepare_rva;
-    if((!derived && target!=base+Late::prepare_rva && (!stock || target!=base+Late::alternate_stock_prepare_rva)) ||
-        (target==base+Late::prepare_rva && !(flags&2)) ||
+    const bool derived=stock && table==base+stock_layout::rva(Late::derived_stock_vtable_rva) &&
+        target==base+stock_layout::rva(Late::derived_stock_prepare_rva);
+    if((!derived && target!=base+stock_layout::rva(Late::prepare_rva) && (!stock || target!=base+stock_layout::rva(Late::alternate_stock_prepare_rva))) ||
+        (target==base+stock_layout::rva(Late::prepare_rva) && !(flags&2)) ||
         !read(list+0x1c8,&workspace,8) || !workspace) return State::Unsupported;
-    out={list,workspace,static_cast<uint32_t>(target-base)};
+    // Late's state machine compares canonical method keys, never live pointers.
+    out={list,workspace,derived ? Late::derived_stock_prepare_rva :
+        target==base+stock_layout::rva(Late::prepare_rva) ? Late::prepare_rva : Late::alternate_stock_prepare_rva};
     return State::Selected;
 }
 
@@ -1062,7 +1090,7 @@ template<size_t Site> void late_eye_boundary(SafetyHookContext& context) {
                 late.reject();diagnose("native caller read");return;
             }
             if constexpr(preparer) {
-                caller=Late::stock_caller(base,returned);
+                caller=Late::stock_caller(base,returned,stock_layout::epic_active.load(std::memory_order_relaxed));
                 if(caller!=Late::StockCaller::Dispatch) {
                     const bool primary=Site==4 ? context.r12==key.owner.viewport+Late::packet_offset :
                         context.rdx==key.owner.viewport+Late::viewport_offset;
@@ -1072,15 +1100,15 @@ template<size_t Site> void late_eye_boundary(SafetyHookContext& context) {
                     }
                 }
             } else if constexpr(Site==1) {
-                if(returned!=base+Late::stock_list_return && !late.selected(list)) return;
-                if(returned!=base+Late::stock_list_return) {late.reject();diagnose("list publication caller");return;}
+                if(returned!=base+stock_layout::rva(Late::stock_list_return) && !late.selected(list)) return;
+                if(returned!=base+stock_layout::rva(Late::stock_list_return)) {late.reject();diagnose("list publication caller");return;}
             } else {
                 // 276FA0 preserves arg2+13A0 on the stack before acquiring the record's result.
                 uint64_t frustum{};
                 if(!late.selected(list)) return;
                 if(!read(context.rsp+0x70,&frustum,8)) {late.reject();diagnose("consumer frustum read");return;}
                 if(frustum!=key.owner.viewport+Late::viewport_offset) return;
-                if(returned!=base+Late::stock_consumer_return) {late.reject();diagnose("list consumer caller");return;}
+                if(returned!=base+stock_layout::rva(Late::stock_consumer_return)) {late.reject();diagnose("list consumer caller");return;}
             }
         }
         Late::List target{};
@@ -1157,7 +1185,7 @@ uint64_t late_worker_scope(uint64_t frontend,uint64_t options) {
         if(!workers || !workers->drain) return;
         const auto& expected=workers->drain->owner();
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
-        if(caller!=base+kLateWorkerReturn || frontend!=expected.frontend || options!=workers->options) {
+        if(caller!=base+stock_layout::rva(kLateWorkerReturn) || frontend!=expected.frontend || options!=workers->options) {
             workers->failed("late-caller");
             workers->drain->reject();return;
         }
@@ -1385,7 +1413,7 @@ uint64_t camera_constructor(uint64_t camera) {
     o.observe([&] {
         uint64_t vtable{};
         const auto base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
-        if (result == camera && read(camera,&vtable,8) && vtable == base+0x1da6468) {
+        if (result == camera && read(camera,&vtable,8) && vtable == base+stock_layout::rva(0x1da6468)) {
             o.ownership.camera_constructed(camera); ++o.camera_births;
         } else ++o.rejects;
     });
@@ -1518,9 +1546,9 @@ bool normal_primary_options(uint64_t base,uint64_t options) {
     // +111 is assigned AFTER preparation, so read its original inputs.
     uint8_t forced{},first{},second{};uint64_t display_flags{},scene_flags{},ptr{};
     return read(options+0x95,&forced,1) && !forced &&
-        read(base+0x2a1b0b8,&display_flags,8) && display_flags &&
+        read(base+stock_layout::rva(0x2a1b0b8),&display_flags,8) && display_flags &&
         read(display_flags+0xf0,&ptr,8) && ptr && read(ptr+0x69,&first,1) && !(first&1) &&
-        read(base+0x2a1b090,&scene_flags,8) && scene_flags &&
+        read(base+stock_layout::rva(0x2a1b090),&scene_flags,8) && scene_flags &&
         read(scene_flags+0x50,&ptr,8) && ptr && read(ptr+0x358,&second,1) && !(second&1);
 }
 
@@ -1701,7 +1729,7 @@ uint64_t camera_prepare_culling(uint64_t unused_first,uint64_t settings,uint64_t
     const auto entered=o.observe([&] {
         // RCX is not the camera. The exact original MONO caller plus the
         // active outer/inner scope owns that identity, not a volatile register.
-        if(!scope || caller!=base+0x16b829 ||
+        if(!scope || caller!=base+stock_layout::rva(0x16b829) ||
             !scope->call.enter_culling(unused_first,settings,component,tid,native_stereo,alternate)) return false;
         const auto camera=scope->call.camera();
         if(!std::isfinite(aspect) || aspect<=0 || !std::isfinite(fov) || fov<=0 ||
@@ -1785,7 +1813,7 @@ uint64_t camera_prepare_full(uint64_t camera, uint64_t settings, uint32_t reques
         if (!early_frame || early_frame->thread!=tid || !settings || requested_stereo ||
             !display_frame(early_frame->identity.frontend,cpu_frame) || cpu_frame!=early_frame->identity.cpu_frame ||
             requested_frame!=cpu_frame ||
-            !read(camera,&vtable,8) || vtable!=base+0x1da6468 ||
+            !read(camera,&vtable,8) || vtable!=base+stock_layout::rva(0x1da6468) ||
             !read(camera+0x27d8,&reset_before,1)) {
             o.preparations.retire_camera(camera); return NativeCameraPreparations::Ticket{};
         }
@@ -1829,7 +1857,7 @@ uint64_t camera_prepare_full(uint64_t camera, uint64_t settings, uint32_t reques
         bool valid=GetCurrentThreadId()==tid && display_frame(ticket.source.frontend,cpu_frame) && cpu_frame==ticket.source.cpu_frame &&
             read(camera+0x27f4,&prepared_frame,4) && prepared_frame==requested_frame &&
             o.ownership.preparation_identity(ticket.source.frontend,camera,tid,cpu_frame)==ticket.source &&
-            read(camera,&vtable,8) && vtable==base+0x1da6468;
+            read(camera,&vtable,8) && vtable==base+stock_layout::rva(0x1da6468);
         if (state.early_culling_input) {
             const auto environment=read_native_camera_math_environment(base,read);
             const bool same=environment && *environment==state.early_culling_input->environment;
@@ -1975,7 +2003,7 @@ uint64_t observe_cull(uint64_t frontend,uint64_t options) {
         uint64_t component{},display{};uint32_t camera_flags{};uint8_t alternate{};
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
         if(!read(frontend+0x10,&component,8) || !component ||
-            !read(base+0x2a10158,&display,8) || !display ||
+            !read(base+stock_layout::rva(0x2a10158),&display,8) || !display ||
             !read(display+0x1638,&s.selection.cpu_frame,4) ||
             !read(component+0x470,s.component_frustum.data(),sizeof(s.component_frustum)) ||
             !read(selection->camera+0x13a0,s.primary_frustum.data(),sizeof(s.primary_frustum)) ||
@@ -2215,7 +2243,7 @@ uint64_t viewport_append(uint64_t frontend,uint64_t packet,uint64_t options,
             append.packet->preparation==workers->preparation && append.packet->visibility &&
             append.packet->visibility->matches(append.packet->identity,workers->preparation,after)) {
             if(workers->cancel_late() && (workers->drain->owner().frontend!=frontend ||
-                caller!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x2cbf7c)) {
+                caller!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+stock_layout::rva(0x2cbf7c))) {
                 workers->failed("cancel-append-caller");
                 workers->drain->reject();
                 return;
@@ -2224,7 +2252,7 @@ uint64_t viewport_append(uint64_t frontend,uint64_t packet,uint64_t options,
             if(const auto* key=workers->late.active_key();key && appended) workers->late.appended(*key);
         } else if(!auxiliary && workers && workers->drain && workers->options==options &&
             workers->drain->owner().frontend==frontend && workers->late.active_key() &&
-            caller==reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x2cbf7c &&
+            caller==reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+stock_layout::rva(0x2cbf7c) &&
             original_worker_owner(*workers->preparation,options,tid)==workers->drain->owner()) {
             workers->returned_unmatched=true;
             if(workers->idle_entries) workers->late.missed_inactive_append();
@@ -2300,7 +2328,7 @@ uint64_t arena_table_copy(uint64_t stream,uint64_t source,uint32_t count) {
         const auto* s=current_table;
         const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         uint64_t current_source{};uint32_t packed{};
-        if(caller!=base+kViewportCopyReturn || !s || !s->frontend || s->thread!=GetCurrentThreadId() ||
+        if(caller!=base+stock_layout::rva(kViewportCopyReturn) || !s || !s->frontend || s->thread!=GetCurrentThreadId() ||
             !count || count!=s->count || source!=s->source ||
             !read(s->frontend+0x1e4c0,&current_source,8) || current_source!=source ||
             !read(s->frontend+0x1e4c8,&packed,4) || (packed>>1)!=count ||
@@ -2382,7 +2410,7 @@ void matrix_scope(uint64_t producer,uint64_t work,uint64_t third,uint64_t fourth
         o.note_viewport(ViewportStage::Producer);
         const auto* execution=current_table_execute;
         const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-        if(caller!=base+kViewportProducerReturn || !execution || !execution->table) return;
+        if(caller!=base+stock_layout::rva(kViewportProducerReturn) || !execution || !execution->table) return;
         const auto& table=execution->table;
         uint64_t renderer{},selected{},arena{},array{},metadata_address{},destination{};
         uint32_t packed{},reader{};
@@ -2476,7 +2504,7 @@ void temporal_map_return(SafetyHookContext& context) {
         NativeTaaMap map;Bytes bytes;uint32_t stereo{};
         map.proof.renderer=context.r15;map.holder=context.r12;map.mapped=context.rax;map.stack=context.rsp;
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
-        map.proof.map_return=base+kTemporalMapReturn;
+        map.proof.map_return=base+stock_layout::rva(kTemporalMapReturn);
         if (!map.proof.renderer || !map.holder || !map.mapped || !map.stack ||
             !read(map.holder+8,&map.resource,8) || !map.resource ||
             !read(map.proof.renderer+0x280,&map.proof.packet,8) || !map.proof.packet ||
@@ -2541,7 +2569,7 @@ uint64_t native_map(uint64_t resource) {
     });
     const auto result=o.hooks[14].call<uint64_t>(resource);
     o.observe([&] {
-        if (!o.resources && o.viewport_uploaded && rva==kViewportMapReturn) {
+        if (!o.resources && o.viewport_uploaded && rva==stock_layout::rva(kViewportMapReturn)) {
             auto* m=current_matrix;
             uint64_t selected{};
             if(m && m->table && !m->resource &&
@@ -2558,7 +2586,7 @@ uint64_t native_map(uint64_t resource) {
         if(!o.resources) return;
         uint32_t capacity{};
         if(!read(resource+0xf4,&capacity,4)) { o.resources->unsupported();return; }
-        auto* matrix=rva==kViewportMapReturn ? current_matrix : nullptr;
+        auto* matrix=rva==stock_layout::rva(kViewportMapReturn) ? current_matrix : nullptr;
         uint64_t selected_matrix{};
         const bool matrix_selected=!matrix || !matrix->table || read(matrix->producer+0x10,&selected_matrix,8);
         // Native buffers often remain Vk-mapped across many different camera
@@ -2612,8 +2640,8 @@ uint64_t native_map(uint64_t resource) {
         if(o.preflight_stock_visibility || !s || !s->owner || !o.resources->healthy()) return;
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
         int32_t slot{};uint64_t selected{};
-        if(!read(base+0x23eb94c,&slot,4) || slot<0 || slot>=0x108 ||
-            !read(base+0x2a111f0+(uint64_t(slot)*2+((s->flags&3) ? 1 : 0))*8,&selected,8) ||
+        if(!read(base+stock_layout::rva(0x23eb94c),&slot,4) || slot<0 || slot>=0x108 ||
+            !read(base+stock_layout::rva(0x2a111f0)+(uint64_t(slot)*2+((s->flags&3) ? 1 : 0))*8,&selected,8) ||
             selected!=resource) return;
         if(s->resource) { s->owner.reset();++o.upload_rejects;return; }
         s->resource=resource;s->mapped=result;
@@ -2638,8 +2666,8 @@ void native_unmap(uint64_t resource) {
         if (map.stack!=caller_stack) {map.rejected=true;++o.temporal_rejects;return {};}
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
         QuanticUploadSlice slice;
-        if (map.rejected || map.unmapping || caller!=base+kTemporalUnmapReturn ||
-            map.proof.map_return!=base+kTemporalMapReturn || !temporal_owner_current(o,map) ||
+        if (map.rejected || map.unmapping || caller!=base+stock_layout::rva(kTemporalUnmapReturn) ||
+            map.proof.map_return!=base+stock_layout::rva(kTemporalMapReturn) || !temporal_owner_current(o,map) ||
             !temporal_buffer_current(map,true) || !buffer_slice(resource,map.mapped,slice,496) || slice!=map.proof.upload ||
             !read(map.mapped,map.proof.constants.data(),map.proof.constants.size())) {
             map={};++o.temporal_rejects;return {};
@@ -2681,7 +2709,7 @@ void native_unmap(uint64_t resource) {
             QuanticUploadSlice slice;uint64_t selected{};
             std::vector<std::byte> bytes(m->table->source->bytes.size()),source(bytes.size());
             const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            if(caller!=base+kViewportUnmapReturn || !o.queue.table_current(m->table) ||
+            if(caller!=base+stock_layout::rva(kViewportUnmapReturn) || !o.queue.table_current(m->table) ||
                 !matrix_work_matches(*m) || !read(m->producer+0x10,&selected,8) || selected!=resource ||
                 !buffer_slice(resource,m->mapped,slice,bytes.size()) || slice!=*expected ||
                 !read(m->table->destination,source.data(),source.size()) || source!=m->table->source->bytes ||
@@ -2743,7 +2771,7 @@ void native_unmap(uint64_t resource) {
         uint32_t capacity{},ring{},stride{};
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
         const auto& map=material->map;
-        if(o.resources && read(resource,&vtable,8) && vtable==base+0x1dfdba0 &&
+        if(o.resources && read(resource,&vtable,8) && vtable==base+stock_layout::rva(0x1dfdba0) &&
             read(resource+0x179,&mapped,1) && !mapped && read(resource+0x100,&buffer,8) && buffer==map.native.buffer &&
             read(resource+0xe0,&owner,8) && owner==map.native.owner && read(resource+0xf4,&capacity,4) &&
             capacity==map.native.capacity && read(resource+0x114,&ring,4) && ring==map.native.ring_index &&
@@ -2767,7 +2795,7 @@ void native_unmap(uint64_t resource) {
         const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
         // The original direct Unmap must have completed, including its flush.
         // No owner borrow is held across that engine call or a later teardown.
-        if (o.resources && read(resource,&vtable,8) && vtable==base+0x1dfdba0 &&
+        if (o.resources && read(resource,&vtable,8) && vtable==base+stock_layout::rva(0x1dfdba0) &&
             read(resource+0x179,&mapped,1) && !mapped && read(resource+0x100,&buffer,8) &&
             buffer==vertex->map.native.buffer && read(resource+0xe0,&owner,8) && owner==vertex->map.native.owner &&
             read(resource+0xf4,&capacity,4) && capacity==vertex->bytes.size() &&
@@ -2811,11 +2839,35 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
         preflight_stock_visibility,missed_tick=std::move(missed_tick)] {
         try {
             const auto base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
+            const auto option=[](const wchar_t* name) {
+                wchar_t value[1024]{};
+                const auto len=GetEnvironmentVariableW(name,value,1024);
+                return len>=1024 ? std::wstring(L"invalid") : std::wstring(value,len);
+            };
+            const auto launch=display_launch(option(L"DETROITVR_SIMULATOR_REPEAT"),option(L"DETROITVR_WMR_SYNC"),
+                option(L"DETROITVR_SIMULATOR_TARGETS"),option(L"XR_RUNTIME_JSON"),option(L"SIMXR_AUTOMATION_ONLY"),
+                option(L"DETROITVR_WMR_NATIVE"),option(L"DETROITVR_OPENXR_MODE"),option(L"DETROITVR_STEAMVR"),
+                option(L"DETROITVR_WMR_MONO"));
+            const auto epic_sim=option(L"DETROITVR_EPIC_SIMULATOR");
+            const auto epic_wmr=option(L"DETROITVR_EPIC_WMR");
+            const auto epic_xr=option(L"DETROITVR_EPIC_OPENXR");
+            const EpicLaunch edition{epic_sim,epic_wmr,epic_xr};
+            const bool epic=edition.selected();
             const bool wants_late_eye=early_eye && late_completed;
-            const bool install_late_eye=wants_late_eye && verify(base,true,bool(stock_render_view));
-            if (!install_late_eye && !verify(base,false)) {
+            if(epic && !edition.matches(launch,option(L"XR_RUNTIME_JSON"),option(L"SIMXR_AUTOMATION_ONLY"),
+                                         option(L"DETROITVR_OPENXR_MODE"),option(L"DETROITVR_PROFILE_ID"))) {
+                observer_state.store(PrivateNativeObserverState::IdentityMismatch,std::memory_order_release);
+                log::write(log::Level::Warning,"Epic: inconsistent renderer, runtime or headset profile; not armed");return;
+            }
+            const bool install_late_eye=wants_late_eye && verify(base,true,bool(stock_render_view),epic);
+            if (!install_late_eye && (epic || !verify(base,false))) {
                 observer_state.store(PrivateNativeObserverState::IdentityMismatch, std::memory_order_release);
                 log::write(log::Level::Warning,"Private native camera observer refused: EXE/loaded region identity mismatch"); return;
+            }
+            if(epic) {
+                stock_layout::epic_active.store(true,std::memory_order_release);
+                log::write(log::Level::Info,std::string("Epic: verified International_RETAIL_20230908_ camera, culling, display, temporal and HUD profile ")+
+                    (!epic_sim.empty() ? "(simulator)" : !epic_wmr.empty() ? "(WMR)" : "(OpenXR)"));
             }
             observer_state.store(PrivateNativeObserverState::HookFailure, std::memory_order_release);
             auto candidate = std::make_unique<Observer>();
@@ -2826,15 +2878,6 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
             candidate->viewport_uploaded = viewport_uploaded;
             candidate->preflight_stock_visibility=preflight_stock_visibility;
             candidate->missed_tick=missed_tick;
-            const auto option=[](const wchar_t* name) {
-                wchar_t value[1024]{};
-                const auto len=GetEnvironmentVariableW(name,value,1024);
-                return len>=1024 ? std::wstring(L"invalid") : std::wstring(value,len);
-            };
-            const auto launch=display_launch(option(L"DETROITVR_SIMULATOR_REPEAT"),option(L"DETROITVR_WMR_SYNC"),
-                option(L"DETROITVR_SIMULATOR_TARGETS"),option(L"XR_RUNTIME_JSON"),option(L"SIMXR_AUTOMATION_ONLY"),
-                option(L"DETROITVR_WMR_NATIVE"),option(L"DETROITVR_OPENXR_MODE"),option(L"DETROITVR_STEAMVR"),
-                option(L"DETROITVR_WMR_MONO"));
             if(mono_display(launch)) {
                 if(!install_late_eye || !preflight_stock_visibility || !stock_render_view || !resources ||
                    !option(L"DETROITVR_NATIVE_OUTPUT").empty()) {
@@ -2847,7 +2890,9 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                     log::write(log::Level::Warning,"Display loop: invalid runtime or unverified stock route; not armed");
                     return;
                 }
-                for(auto region:display_loop_code) {
+                // Epic verifies the entire closure, including display and
+                // output-size blocks, in one pass before profile selection.
+                if(!epic) for(auto region:display_loop_code) {
                     std::vector<std::byte> bytes(region.size);
                     Hash digest;
                     if(!read(base+region.rva,bytes.data(),bytes.size()) || !digest.add(bytes.data(),region.size) ||
@@ -2855,9 +2900,9 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                         log::write(log::Level::Warning,"Display loop: unexpected renderer; not armed"); return;
                     }
                 }
-                auto update=safetyhook::InlineHook::create(reinterpret_cast<void*>(base+0x191ce0),
+                auto update=safetyhook::InlineHook::create(reinterpret_cast<void*>(base+stock_layout::rva(0x191ce0)),
                     reinterpret_cast<void*>(display_update),safetyhook::InlineHook::StartDisabled);
-                auto views=safetyhook::InlineHook::create(reinterpret_cast<void*>(base+0x2ca7b0),
+                auto views=safetyhook::InlineHook::create(reinterpret_cast<void*>(base+stock_layout::rva(0x2ca7b0)),
                     reinterpret_cast<void*>(display_views),safetyhook::InlineHook::StartDisabled);
                 if(!update || !views) { log::write(log::Level::Warning,"Display loop: unavailable");return; }
                 candidate->display_update=std::move(*update);
@@ -2869,14 +2914,15 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                     std::array<std::byte,compare.size> bytes;
                     std::array<std::byte,scene.size> scene_bytes;
                     Hash digest,scene_digest;
-                    if(read(base+compare.rva,bytes.data(),bytes.size()) && digest.add(bytes.data(),compare.size) &&
+                    // Epic's full size/refresh/scene blocks were verified by verify_epic_regions.
+                    if(epic || (read(base+compare.rva,bytes.data(),bytes.size()) && digest.add(bytes.data(),compare.size) &&
                        digest.matches(compare.sha) && read(base+scene.rva,scene_bytes.data(),scene.size) &&
-                       scene_digest.add(scene_bytes.data(),scene.size) && scene_digest.matches(scene.sha)) {
-                        auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+compare.rva),
+                       scene_digest.add(scene_bytes.data(),scene.size) && scene_digest.matches(scene.sha))) {
+                        auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(compare.site)),
                             native_output_size,safetyhook::MidHook::StartDisabled);
-                        auto refresh=safetyhook::MidHook::create(reinterpret_cast<void*>(base+0x191e8e),
+                        auto refresh=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(0x191e8e)),
                             [](SafetyHookContext& c){native_output_scene(c.rcx,true);},safetyhook::MidHook::StartDisabled);
-                        auto compute=safetyhook::MidHook::create(reinterpret_cast<void*>(base+0x1510f5),
+                        auto compute=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(0x1510f5)),
                             [](SafetyHookContext& c){native_output_scene(c.rsi,false);},safetyhook::MidHook::StartDisabled);
                         if(hook && refresh && compute) {
                             candidate->output_size=std::move(*hook);
@@ -2899,13 +2945,13 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                 candidate->late_completed=late_completed;
                 candidate->early_eye=early_eye;
                 if(stock_render_view) {
-                    auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+kStockRenderViewReturn),
+                    auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(kStockRenderViewReturn)),
                         stock_render_view_return,safetyhook::MidHook::StartDisabled);
                     if(!hook) {log::write(log::Level::Warning,"Stock render-view hook creation failed");return;}
-                    auto late_hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+kStockLateEyeCopy),
+                    auto late_hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(kStockLateEyeCopy)),
                         late_eye_boundary<3>,safetyhook::MidHook::StartDisabled);
                     if(!late_hook) {log::write(log::Level::Warning,"Stock late visibility hook creation failed");return;}
-                    auto derived_hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+kStockDerivedCamera),
+                    auto derived_hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(kStockDerivedCamera)),
                         late_eye_boundary<4>,safetyhook::MidHook::StartDisabled);
                     if(!derived_hook) {log::write(log::Level::Warning,"Stock derived camera hook creation failed");return;}
                     candidate->stock_derived_hook=std::move(*derived_hook);
@@ -2915,14 +2961,14 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                 }
                 const std::array callbacks{late_eye_boundary<0>,late_eye_boundary<1>,late_eye_boundary<2>};
                 for(size_t n{};n<callbacks.size();++n) {
-                    auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+late_eye_sites[n]),
+                    auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(late_eye_sites[n])),
                         callbacks[n],safetyhook::MidHook::StartDisabled);
                     if(!hook) {log::write(log::Level::Warning,"Private native late-eye copy hook creation failed");return;}
                     candidate->late_eye_hooks[n]=std::move(*hook);
                 }
                 const std::array placement_callbacks{primary_eye_world_return<false>,primary_eye_world_return<true>};
                 for(size_t n{};n<placement_callbacks.size();++n) {
-                    auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+eye_placement_sites[n]),
+                    auto hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(eye_placement_sites[n])),
                         placement_callbacks[n],safetyhook::MidHook::StartDisabled);
                     if(!hook) {log::write(log::Level::Warning,"Private native eye placement hook creation failed");return;}
                     candidate->eye_placement_hooks[n]=std::move(*hook);
@@ -2942,11 +2988,11 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                 reinterpret_cast<void*>(late_worker_scope)};
             for (size_t i{}; i < targets.size(); ++i) {
                 if(i==kLeafCopy) continue;
-                auto hook = safetyhook::InlineHook::create(reinterpret_cast<void*>(base+regions[i].rva),targets[i],safetyhook::InlineHook::StartDisabled);
+                auto hook = safetyhook::InlineHook::create(reinterpret_cast<void*>(base+stock_layout::rva(regions[i].site)),targets[i],safetyhook::InlineHook::StartDisabled);
                 if (!hook) { log::write(log::Level::Warning,"Private native camera observer refused: trampoline creation failed"); return; }
                 candidate->hooks[i] = std::move(*hook);
             }
-            const auto leaf=base+regions[kLeafCopy].rva;
+            const auto leaf=base+stock_layout::rva(regions[kLeafCopy].site);
             auto entry=safetyhook::MidHook::create(reinterpret_cast<void*>(leaf),packet_copy_begin,safetyhook::MidHook::StartDisabled);
             auto exit=safetyhook::MidHook::create(reinterpret_cast<void*>(leaf+regions[kLeafCopy].size-2),
                 packet_copy_end,safetyhook::MidHook::StartDisabled);
@@ -2960,10 +3006,10 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
                 !std::all_of(tail.begin()+2,tail.end(),[](uint8_t byte){return byte==0xcc;})) {
                 log::write(log::Level::Warning,"Private native packet-copy epilogue boundary mismatch");return;
             }
-            candidate->packet_copy_return=base+0x2cc9ac;
+            candidate->packet_copy_return=base+stock_layout::rva(0x2cc9ac);
             candidate->packet_copy_entry=std::move(*entry);
             candidate->packet_copy_exit=std::move(*exit);
-            auto temporal_hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+kTemporalMapReturn),
+            auto temporal_hook=safetyhook::MidHook::create(reinterpret_cast<void*>(base+stock_layout::rva(kTemporalMapReturn)),
                 temporal_map_return,safetyhook::MidHook::StartDisabled);
             if (!temporal_hook) { log::write(log::Level::Warning,"Private native camera observer refused: temporal mid-hook creation failed"); return; }
             candidate->temporal_map_hook=std::move(*temporal_hook);
@@ -3010,6 +3056,8 @@ void arm_private_native_camera_observer(PrivateCameraResources* resources, Priva
             if(observer->output_size && observer->output_size.enable() &&
                observer->output_scene.enable() && observer->output_refresh.enable())
                 output::state.ready.store(true,std::memory_order_release);
+            else if(single_display(launch) && GetEnvironmentVariableW(L"DETROITVR_NATIVE_OUTPUT",nullptr,0))
+                log::write(log::Level::Warning,"Native output: display size callbacks unavailable; keeping Desktop");
             stock_display_launch.store(launch,std::memory_order_release);
             if(mono_display(launch)) log::write(log::Level::Info,"Mono: centered camera armed; no atlas or display repeat");
             if(observer->survey_display) log::write(log::Level::Info,launch==StockDisplayLaunch::Headset ?

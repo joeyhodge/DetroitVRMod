@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Test offline storefront comparisons (synthetic files only)
+        run: python -B -m unittest discover -s tests -p test_storefronts.py
       - name: Install pinned Vulkan tools without a graphics driver
         run: |
           $exe = Join-Path $env:RUNNER_TEMP VulkanSDK.exe

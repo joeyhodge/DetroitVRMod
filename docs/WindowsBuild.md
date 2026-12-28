@@ -20,7 +20,7 @@ the GitHub UI requires the workflow to be on the default branch.
 - `windows-tests` contains the JUnit report for seven days if one was produced.
   A successful build provides `windows-release` for fourteen days. Extract
   that artifact first to get the inner DetroitVR ZIP and its `.sha256` file.
-  The package contains the desktop launcher, shortcuts, Steam layer, loader,
+  The package contains the desktop launcher, shortcuts, Vulkan layer, loader,
   probe, base settings, controls guide, licenses and build identity. It omits
   game binaries, logs, personal settings, captures, PDBs and test executables.
 - An ordinary push does **not** publish a release. Only pushing an explicit

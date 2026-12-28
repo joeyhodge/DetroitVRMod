@@ -18,7 +18,67 @@ static_assert(std::size(nativeOutputs)==std::size(perEye));
 inline constexpr const char* textures[]{"Game","AF8","AF16","Fine","FinePlus"};
 inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
 
-enum class Task { Check, Detect, Launch };
+enum class Task { Check, Detect, Launch, EpicInventory, Identify, FlatEpic };
+
+// Never treat a successful folder lookup or file inventory as launch approval.
+struct Preflight {
+    bool files{}, headset{}, epic{};
+    Task next(bool portable) const {
+        if(!files) return Task::Check;
+        return portable && !headset ? Task::Detect : Task::Launch;
+    }
+    void record(Task task,bool success) {
+        if(task==Task::Check) files=success;
+        if(task==Task::Detect) headset=success;
+        if(task==Task::EpicInventory) epic=success;
+        if(task==Task::Launch || task==Task::Identify || task==Task::FlatEpic) *this={};
+    }
+};
+
+struct Installation {
+    bool epic{};
+    fs::path dir; // Empty means discover this edition, never the other one.
+    bool valid() const {
+        if(dir.empty()) return true;
+        const auto& path=dir.native();
+        return path.size()>3 && path.size()<4096 && dir.is_absolute() &&
+            dir.root_name().native().size()==2 && path[1]==L':' && dir.has_filename() &&
+            path.find_first_of(L"\"<>|*?",2)==path.npos && path.find(L':',2)==path.npos &&
+            std::none_of(path.begin(),path.end(),[](auto c){return c<32;}) && dir.lexically_normal()==dir;
+    }
+    std::wstring folder_arg() const {
+        return dir.empty() || !valid() ? L"" : L" -GameDir \""+dir.wstring()+L"\"";
+    }
+    static std::optional<Installation> read(const fs::path& file) {
+        std::error_code ec;
+        if(!fs::exists(file,ec) && !ec) return Installation{};
+        if(fs::file_size(file,ec)>16384 || ec) return {};
+        std::ifstream in(file);
+        std::string store,path;
+        if(!std::getline(in,store) || !std::getline(in,path) || in.peek()!=EOF ||
+            (store!="Steam" && store!="Epic")) return {};
+        try {
+            Installation value{store=="Epic",fs::path(std::u8string(path.begin(),path.end()))};
+            if(value.valid()) return value;
+        } catch(const fs::filesystem_error&) {}
+        return {};
+    }
+    bool save(const fs::path& file) const {
+        if(!valid()) return false;
+        const auto path=dir.u8string();
+        auto tmp=file;
+        tmp+=L".new";
+        std::ofstream out(tmp);
+        out<<(epic ? "Epic\n" : "Steam\n");
+        out.write(reinterpret_cast<const char*>(path.data()),path.size())<<'\n';
+        out.close();
+        std::error_code ec;
+        if(!out) return false;
+        fs::rename(tmp,file,ec);
+        return !ec;
+    }
+};
+
 struct Options {
     int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{}, mono_ui{}, texture{}, rate{};
     // A trial applies to one launch on one runtime, never to Desktop.ini.
@@ -72,7 +132,11 @@ struct Options {
         fs::rename(tmp,file,ec);
         return !ec;
     }
-    std::wstring args(Task task,std::wstring_view profile={}) const {
+    std::wstring args(Task task,std::wstring_view profile={},const Installation& install={}) const {
+        if(task==Task::EpicInventory) return L" -Store Epic -CheckOnly";
+        if(!install.valid()) return {};
+        if(task==Task::Identify) return install.dir.empty() ? L"" : L" -IdentifyOnly"+install.folder_arg();
+        if(task==Task::FlatEpic) return install.epic ? L" -Store Epic -FlatOnly"+install.folder_arg() : L"";
         if(!valid() || (task==Task::Detect && !portable()) ||
            (task==Task::Launch && portable() && !valid_headset_id(profile))) return {};
         std::string s=std::string(" -Mode ")+runtimes[runtime]+" -Stereo "+modes[stereo]+
@@ -88,6 +152,8 @@ struct Options {
         if(task==Task::Detect) s+=" -ProbeOnly";
         if(task==Task::Check) s+=" -CheckOnly";
         std::wstring out(s.begin(),s.end());
+        if(install.epic) out+=L" -Store Epic";
+        if(task!=Task::Detect) out+=install.folder_arg();
         if(task==Task::Launch && portable()) out+=L" -ExpectedProfile "+std::wstring(profile);
         return out;
     }
@@ -130,11 +196,10 @@ struct Profile {
     StockPreferences value{}, baseline{};
     bool writable{}, existed{};
     bool dirty() const {return value!=baseline;}
-    void load(const fs::path& root,const Options& o,std::wstring_view id={}) {
+    void load(const fs::path& root,const Options& o,std::wstring_view id={},bool epic=false) {
         *this={};
         if(!o.valid() || (o.portable() && !valid_headset_id(id))) return;
-        file=root/(o.portable() ? headset_filename(id) :
-            o.runtime==2 ? L"Preferences-WMR.ini" : L"Preferences-Simulator.ini");
+        file=root/(o.portable() ? headset_filename(id,epic) : preferences::fixed_profile(epic,o.runtime==3));
         std::error_code ec;
         existed=fs::exists(file,ec);
         if(ec) return;
@@ -142,7 +207,7 @@ struct Profile {
             const auto p=preferences::load(file);
             if(!p) return;
             value=*p;
-        } else if(o.portable()) {
+        } else if(o.portable() && !epic) {
             if(auto seed=preferences::load(root/L"Preferences-OpenXR.ini")) value=*seed;
         }
         baseline=value;
@@ -304,11 +369,12 @@ struct Report {
     Quality quality;
     MultiviewReport multiview;
     bool areaColor{};
-    void refresh(const fs::path& dir) {
+    void refresh(const fs::path& dir,bool epic=false) {
         *this={};
         std::error_code ec;
         fs::file_time_type latest=fs::file_time_type::min();
         for(fs::directory_iterator it(dir,ec),end;!ec && it!=end;it.increment(ec)) {
+            if(it->path().filename().wstring().starts_with(L"Epic-")!=epic) continue;
             auto candidate=it->path()/L"detroitvr.log";
             std::error_code error;
             const auto time=fs::last_write_time(candidate,error);

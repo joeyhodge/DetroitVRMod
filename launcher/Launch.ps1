@@ -1,4 +1,4 @@
-# Windows x64, Steam build 1222140. All overrides apply only to Detroit.
+# Windows x64. Steam 1222140 and the verified Epic retail build.
 [CmdletBinding()]
 param(
     [ValidateSet('OpenXR','SteamVR','WMR','Simulator')][string]$Mode='OpenXR',
@@ -16,7 +16,11 @@ param(
     [switch]$SampleAtlas,
     [ValidateSet('Off','Audit','On')][string]$Multiview='Off',
     [switch]$CheckOnly,
-    [switch]$ProbeOnly
+    [switch]$ProbeOnly,
+    [switch]$IdentifyOnly,
+    [switch]$InventoryOnly,
+    [switch]$FlatOnly,
+    [ValidateSet('Steam','Epic')][string]$Store='Steam'
 )
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
@@ -41,12 +45,27 @@ if ($NativeOutput -ne 'Desktop' -and ($Stereo -ne 'Native' -or $SceneScale -ne '
 $portable=$Mode -in 'OpenXR','SteamVR'
 if ($ExpectedProfile -and !$portable) {throw 'Only OpenXR and SteamVR have a hardware profile ID.'}
 if ($ProbeOnly -and ($CheckOnly -or !$portable)) {throw 'Use -ProbeOnly by itself with OpenXR or SteamVR.'}
+if ($IdentifyOnly -and ($CheckOnly -or $ProbeOnly -or !$PSBoundParameters.ContainsKey('GameDir') -or !$GameDir)) {
+    throw 'Use -IdentifyOnly with an explicit -GameDir. No game started.'
+}
+if ($InventoryOnly -and ($Store -ne 'Epic' -or !$CheckOnly)) {
+    throw 'Use -InventoryOnly with -Store Epic -CheckOnly.'
+}
+if ($FlatOnly -and ($Store -ne 'Epic' -or $CheckOnly -or $IdentifyOnly -or $ProbeOnly -or
+    $PSBoundParameters.ContainsKey('Mode') -or $PSBoundParameters.ContainsKey('Stereo'))) {
+    throw 'Use -FlatOnly with -Store Epic and no runtime or renderer.'
+}
+$inventory=$InventoryOnly -or ($Store -eq 'Epic' -and $CheckOnly -and
+    !$PSBoundParameters.ContainsKey('Mode') -and !$PSBoundParameters.ContainsKey('Stereo'))
 if (![Environment]::Is64BitProcess) { throw 'Start from 64-bit Windows Explorer.' }
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run normally, not as administrator.' }
 
 function Find-Detroit {
     if ($GameDir) {
+        if (Test-Path -LiteralPath (Join-Path $GameDir '.egstore') -PathType Container) {
+            throw 'The Steam override points to an Epic installation. Select Epic in the launcher. No game started.'
+        }
         return (Get-Item -LiteralPath (Join-Path $GameDir 'DetroitBecomeHuman.exe')).FullName
     }
     $roots=@(
@@ -99,13 +118,100 @@ function Find-SteamXR {
     throw 'SteamVR OpenXR manifest not found. Install and start SteamVR once. No Windows runtime change is needed.'
 }
 
-function Get-Sha256([string]$Path) {
+function Get-Sha256 {
+    param([string]$Path)
     $stream=[IO.File]::OpenRead($Path)
     try {
         $algorithm=[Security.Cryptography.SHA256]::Create()
         try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') }
         finally { $algorithm.Dispose() }
     } finally { $stream.Dispose() }
+}
+
+function Get-DetroitEpicLocations {
+    param([string]$Index,[string]$Journal,[string]$Manual)
+    if ($Journal -and (Test-Path -LiteralPath $Journal -PathType Leaf)) {
+        # EGL v2 appends state changes. A pending update or removal must
+        # supersede both older rows and any stale legacy registration.
+        $latest=@{}
+        $seen=$false
+        $listed=$false
+        try {
+            foreach ($line in [IO.File]::ReadAllLines($Journal)) {
+                if ([string]::IsNullOrWhiteSpace($line)) {continue}
+                $row=ConvertFrom-Json -InputObject $line -ErrorAction Stop
+                if ($row -isnot [pscustomobject]) {throw 'Invalid record'}
+                if ($row.launchExecutable -is [string] -and $row.launchExecutable -eq 'DetroitBecomeHuman.exe') {
+                    $seen=$true
+                    if ($Manual -and $row.dir -is [string] -and
+                        [IO.Path]::GetFullPath($row.dir).TrimEnd('\') -eq $Manual) {$listed=$true}
+                    if ($row.installationId -isnot [string] -or !$row.installationId) {throw 'Missing installation ID'}
+                    $latest[$row.installationId]=$row
+                } elseif ($row.installationId -is [string]) {
+                    $latest.Remove($row.installationId)
+                }
+            }
+        } catch {throw 'Epic installation journal is unreadable. Let the Epic Games Launcher finish and retry.'}
+        # A selected directory can be absent from the client index, but a
+        # known pending update or removal must not be bypassed by Browse.
+        if ($Manual -and !$listed) {return $Manual}
+        if ($seen) {
+            foreach ($row in $latest.Values) {
+                if ($row.complete -is [bool] -and $row.complete -and
+                    $row.platform -is [string] -and $row.platform -eq 'Windows' -and $row.dir -is [string]) {
+                    $row.dir
+                }
+            }
+            return
+        }
+    }
+    if ($Manual) {return $Manual}
+    if (!(Test-Path -LiteralPath $Index -PathType Leaf)) {
+        throw 'Epic installation list not found. Finish installing Detroit in the Epic Games Launcher.'
+    }
+    try {$entries=(Get-Content -LiteralPath $Index -Raw -Encoding UTF8 | ConvertFrom-Json).InstallationList}
+    catch {throw 'Epic installation list is unreadable. Let the Epic Games Launcher finish and retry.'}
+    foreach ($entry in $entries) {
+        if ($entry.InstallLocation -is [string]) {$entry.InstallLocation}
+    }
+}
+
+function Get-DetroitEpicInventory {
+    param([string]$Index,[string]$Requested,[string]$Journal,[switch]$Details,[switch]$Manual)
+    $selected=if ($Manual) {
+        if (!$Requested -or $Requested -notmatch '^[A-Za-z]:[\\/]') {throw 'Select a local Detroit folder.'}
+        [IO.Path]::GetFullPath($Requested).TrimEnd('\')
+    }
+    $roots=@(foreach ($path in (Get-DetroitEpicLocations $Index $Journal $selected)) {
+        if ($path -isnot [string] -or $path -notmatch '^[A-Za-z]:[\\/]') {continue}
+        try {$path=[IO.Path]::GetFullPath($path).TrimEnd('\')} catch {continue}
+        if ($path.Length -le 2) {continue}
+        if ($Requested -and [IO.Path]::GetFullPath($Requested).TrimEnd('\') -ne $path) {continue}
+        if ([IO.DriveInfo]::new($path.Substring(0,1)).DriveType -notin 'Fixed','Removable') {continue}
+        if ([IO.File]::Exists([IO.Path]::Combine($path,'DetroitBecomeHuman.exe'))) {$path}
+    })
+    if (!$roots.Count) {throw 'No registered Epic copy of Detroit found. Wait for installation to finish.'}
+    if ($roots.Count -ne 1) {throw 'Ambiguous Epic installation. Select DetroitBecomeHuman.exe with Browse.'}
+    $root=$roots[0]
+    if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'The Epic game directory is a link. Check the local installation path.'
+    }
+    foreach ($name in 'DetroitBecomeHuman.exe','BigFile_PC.dat','BigFile_PC.idx') {
+        $file=Get-Item -LiteralPath (Join-Path $root $name) -ErrorAction SilentlyContinue
+        if (!$file -or $file.PSIsContainer -or !$file.Length -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Missing or incomplete Epic file: $name. Let the installer finish."
+        }
+    }
+    foreach ($pack in Get-ChildItem -LiteralPath $root -File -Filter 'BigFile_PC.d*') {
+        if ($pack.Name -match '^BigFile_PC\.d(\d\d|ep)$' -and !$pack.Length) {
+            throw 'Epic files are still being installed. Retry after the download finishes.'
+        }
+    }
+    $path=Join-Path $root 'DetroitBecomeHuman.exe'
+    $digest=Get-Sha256 $path
+    if ($Details) {return [pscustomobject]@{Path=$path;Digest=$digest}}
+    return $digest
 }
 
 # Detroit reads this value before creating its world attachments. Preserve
@@ -174,10 +280,92 @@ function Restore-DetroitSceneScale {
     Write-Host "Restored Detroit's original scene scale: $($change.Original)"
 }
 
-$exe=Find-Detroit
+function New-DetroitChild {
+    param([string]$Path)
+    $start=[Diagnostics.ProcessStartInfo]::new($Path)
+    $start.WorkingDirectory=Split-Path -Parent $Path
+    $start.UseShellExecute=$false
+    $vars=$start.EnvironmentVariables
+    foreach ($key in @($vars.Keys)) {
+        if ($key -like 'DETROITVR_*' -or $key -like 'SIMXR_*' -or
+            $key -in 'XR_RUNTIME_JSON','XR_ENABLE_API_LAYERS','XR_API_LAYER_PATH','VK_ADD_LAYER_PATH',
+                'VK_LOADER_LAYERS_ALLOW','VK_DRIVER_FILES','VK_ICD_FILENAMES','VK_LAYER_PATH','VK_INSTANCE_LAYERS',
+                'VK_LOADER_LAYERS_ENABLE','VK_LOADER_LAYERS_DISABLE','SteamAppId','SteamGameId') {
+            $vars.Remove($key)
+        }
+    }
+    if ($Mode -eq 'SteamVR') {$vars['XR_RUNTIME_JSON']=$runtime}
+    return $start
+}
+
 $expected='ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF'
-if ((Get-Sha256 $exe) -ne $expected) {
-    throw "Unsupported executable at $exe. Only the verified Steam build is supported. No game started."
+$expectedEpic='DD8ACE120DBFEC2481097C7CE553162B9D34A05BC0FE92F9509CCB144116BEC1'
+if ($IdentifyOnly) {
+    if ($GameDir -notmatch '^[A-Za-z]:[\\/]' -or
+        [IO.DriveInfo]::new($GameDir.Substring(0,1)).DriveType -notin 'Fixed','Removable') {
+        throw 'Select a local Detroit installation.'
+    }
+    $file=Get-Item -LiteralPath (Join-Path $GameDir 'DetroitBecomeHuman.exe')
+    if ($file.PSIsContainer -or $file.Length -gt 128MB -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Select the original DetroitBecomeHuman.exe.'
+    }
+    $digest=Get-Sha256 $file.FullName
+    if ($digest -ceq $expectedEpic) {'DVR_STORE=Epic'}
+    elseif ($digest -ceq $expected) {'DVR_STORE=Steam'}
+    else {throw 'Unrecognized Detroit executable. The selection was not accepted.'}
+    return
+}
+if ($Store -eq 'Epic' -and !$ProbeOnly) {
+    # Never reuse the Steam override, select the other client, or pass
+    # executable paths or launch arguments from a client manifest to a child.
+    $requested=if ($PSBoundParameters.ContainsKey('GameDir')) {$GameDir}
+    $index=Join-Path $env:ProgramData 'Epic\UnrealEngineLauncher\LauncherInstalled.dat'
+    $journal=Join-Path $env:LOCALAPPDATA 'com.epicgames.eglv2\installations.jsonl'
+    $epicInstall=Get-DetroitEpicInventory $index $requested $journal -Details -Manual:([bool]$requested)
+    $digest=$epicInstall.Digest
+    if ($inventory) {
+        Write-Host "Epic game files found. Executable SHA-256: $digest"
+        Write-Host "Matches Steam executable bytes: $($digest -eq $expected)"
+        Write-Host "Matches Epic rendering profile: $($digest -eq $expectedEpic)"
+        Write-Host 'File inventory only. No game or headset started.'
+        return
+    }
+    if ($digest -cne $expectedEpic) {throw 'No matching Epic rendering profile. No game started.'}
+    $exe=$epicInstall.Path
+    Write-Host "Epic: $exe"
+} elseif (!$ProbeOnly) {
+    $exe=Find-Detroit
+    if ((Get-Sha256 $exe) -ne $expected) {
+        throw "Unsupported executable at $exe. Only the verified Steam build is supported. No game started."
+    }
+    Write-Host "Steam: $exe"
+}
+if (!$ProbeOnly) {
+    $graphics=Join-Path (Split-Path -Parent $exe) 'GraphicOptions.JSON'
+    if ($Store -eq 'Epic') {
+        if (!$FlatOnly -and !(Test-Path -LiteralPath $graphics -PathType Leaf)) {
+            throw 'Run the Epic game flat first. Wait for shader compilation, set the graphics options and exit.'
+        }
+        if (!$FlatOnly) {$null=Read-DetroitSceneScale $graphics}
+        # A manual install may have no client inventory. Check the same
+        # packages in either case before accepting an otherwise valid EXE.
+        foreach ($part in @('dep') + @(1..26 | ForEach-Object {'d{0:00}' -f $_})) {
+            $name="BigFile_PC.$part"
+            $file=Get-Item -LiteralPath (Join-Path (Split-Path -Parent $exe) $name) -ErrorAction SilentlyContinue
+            if (!$file -or $file.PSIsContainer -or !$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Missing or incomplete Epic package: $name. Verify the game in Epic Games Launcher."
+            }
+        }
+    }
+}
+if ($FlatOnly) {
+    if (Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue) {throw 'Close the existing Detroit session first.'}
+    if (!(Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue)) {throw 'Start Epic Games Launcher normally first.'}
+    if ((Get-Sha256 $exe) -cne $expectedEpic) {throw 'Epic executable changed. No game started.'}
+    $flat=New-DetroitChild $exe
+    $game=[Diagnostics.Process]::Start($flat)
+    $game.Dispose()
+    return
 }
 $bin=Join-Path $PSScriptRoot 'layers'
 $profilePath=Join-Path $PSScriptRoot 'detroitvr.toml'
@@ -214,9 +402,7 @@ $library=(Get-Content -LiteralPath $runtime -Encoding UTF8 -Raw |ConvertFrom-Jso
 if (!$library) {throw 'The OpenXR manifest has no runtime library.'}
 if (![IO.Path]::IsPathRooted($library)) {$library=Join-Path (Split-Path -Parent $runtime) $library}
 if (!(Test-Path -LiteralPath $library -PathType Leaf)) {throw "Missing runtime: $library"}
-Write-Host "Steam: $exe"
 Write-Host "OpenXR: $runtime"
-$graphics=Join-Path (Split-Path -Parent $exe) 'GraphicOptions.JSON'
 if (!$ProbeOnly -and $SceneScale -ne 'Game') {
     $before=Read-DetroitSceneScale $graphics
     Write-Host "Scene scale: $($before.Scale) -> $SceneScale% at launch only"
@@ -241,19 +427,25 @@ if (!$CheckOnly -and !$ProbeOnly -and $Stereo -eq 'Ask') {
 
 function New-DetroitLaunch {
     param([string]$render)
-    $run=Join-Path $PSScriptRoot ("runs\{0}-{1}-{2}-{3}" -f $Mode,$render,(Get-Date -Format 'yyyyMMdd-HHmmss-fff'),$PID)
-    $start=[Diagnostics.ProcessStartInfo]::new($exe)
-    $start.WorkingDirectory=Split-Path -Parent $exe
-    $start.UseShellExecute=$false
-    $vars=$start.EnvironmentVariables
-    foreach ($key in @($vars.Keys)) {
-        if ($key -like 'DETROITVR_*' -or $key -like 'SIMXR_*' -or
-            $key -in 'XR_RUNTIME_JSON','XR_ENABLE_API_LAYERS','XR_API_LAYER_PATH','VK_ADD_LAYER_PATH','VK_LOADER_LAYERS_ALLOW','VK_DRIVER_FILES','VK_ICD_FILENAMES') {
-            $vars.Remove($key)
-        }
+    $isEpic=$Store -eq 'Epic'
+    if ($isEpic -and ($Mode -cnotin 'Simulator','WMR','OpenXR','SteamVR' -or
+        $sim -ne ($Mode -ceq 'Simulator') -or $render -cnotin 'Native','Synced','AFR','Mono' -or
+        !$epicInstall -or !$expectedEpic -or
+        $epicInstall.Digest -cne $expectedEpic -or $epicInstall.Path -ne $exe)) {
+        throw 'No Epic VR launch profile is available for this request.'
     }
-    $vars['SteamAppId']='1222140'
-    $vars['SteamGameId']='1222140'
+    $label=if ($isEpic) {"Epic-$Mode"} else {$Mode}
+    $run=Join-Path $PSScriptRoot ("runs\{0}-{1}-{2}-{3}" -f $label,$render,(Get-Date -Format 'yyyyMMdd-HHmmss-fff'),$PID)
+    $start=New-DetroitChild $exe
+    $vars=$start.EnvironmentVariables
+    if ($isEpic) {
+        if ($sim) {$vars['DETROITVR_EPIC_SIMULATOR']=$render}
+        elseif ($Mode -eq 'WMR') {$vars['DETROITVR_EPIC_WMR']=$render}
+        else {$vars['DETROITVR_EPIC_OPENXR']=$render}
+    } else {
+        $vars['SteamAppId']='1222140'
+        $vars['SteamGameId']='1222140'
+    }
     $vars['DETROITVR_CONFIG']=$profilePath
     if (Test-DetroitMultiview $render) {
         if ($sim) {$vars['DETROITVR_MULTIVIEW']=if($Multiview -eq 'On'){'2'}else{'1'}}
@@ -277,7 +469,7 @@ function New-DetroitLaunch {
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal','Reproject') {$vars['DETROITVR_STABLE_COLOR']='1'}
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial','Reproject' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
     $vars['DETROITVR_LOG_PATH']=Join-Path $run 'detroitvr.log'
-    $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$Mode.ini"
+    $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-$label.ini"
     $vars['VK_LAYER_PATH']=$bin
     $vars['VK_INSTANCE_LAYERS']=$layer.name
     $vars['VK_LOADER_LAYERS_DISABLE']='~implicit~'
@@ -300,28 +492,22 @@ function New-DetroitLaunch {
         if ($render -eq 'Mono') {$vars['DETROITVR_WMR_MONO']='1'}
     } else {
         $vars['DETROITVR_OPENXR_MODE']=$render
-        if ($Mode -eq 'SteamVR') {
-            $vars['XR_RUNTIME_JSON']=$runtime
-            $vars['DETROITVR_STEAMVR']='1'
-        }
+        if ($Mode -eq 'SteamVR') {$vars['DETROITVR_STEAMVR']='1'}
     }
     return $start
 }
 
-function Get-HeadsetProfile([Diagnostics.ProcessStartInfo]$launch) {
-    $info=[Diagnostics.ProcessStartInfo]::new("$bin\DetroitVRHeadset.exe")
-    $info.UseShellExecute=$false
+function New-DetroitHeadsetProbe {
+    $info=New-DetroitChild "$bin\DetroitVRHeadset.exe"
     $info.CreateNoWindow=$true
-    $info.WorkingDirectory=$bin
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
     if ($Mode -eq 'SteamVR') {$info.Arguments='--steamvr'}
-    $info.EnvironmentVariables.Clear()
-    foreach ($key in $launch.EnvironmentVariables.Keys) {
-        if ($key -like 'DETROITVR_*' -or $key -in 'VK_LAYER_PATH','VK_INSTANCE_LAYERS',
-            'VK_LOADER_LAYERS_ENABLE','VK_LOADER_LAYERS_DISABLE','SteamAppId','SteamGameId') {continue}
-        $info.EnvironmentVariables[$key]=$launch.EnvironmentVariables[$key]
-    }
+    return $info
+}
+
+function Get-HeadsetProfile {
+    $info=New-DetroitHeadsetProbe
     $probe=[Diagnostics.Process]::Start($info)
     try {
         $out=$probe.StandardOutput.ReadToEndAsync()
@@ -336,8 +522,17 @@ function Get-HeadsetProfile([Diagnostics.ProcessStartInfo]$launch) {
         }
         $profileId=$Matches[1]
         Write-Host ($out.Result.Trim())
+        if ($ExpectedProfile -and $ExpectedProfile -cne $profileId) {
+            throw 'Headset or runtime changed. Detect the headset again before launching.'
+        }
         return $profileId
     } finally { $probe.Dispose() }
+}
+
+if ($ProbeOnly) {
+    $null=Get-HeadsetProfile
+    Write-Host 'Headset detected. No game installation checked or headset session started.'
+    return
 }
 
 # Canonical case matters to the layer even when PowerShell accepted lowercase.
@@ -363,18 +558,15 @@ if ($Mode -eq 'WMR' -and $Multiview -eq 'On') {
 if ($CheckOnly) { Write-Host 'Files and launch setup checked. No headset session or game started.'; return }
 $vars=$start.EnvironmentVariables
 if ($portable) {
-    try {$id=Get-HeadsetProfile $start} catch {
+    try {$id=Get-HeadsetProfile} catch {
         [Console]::Error.WriteLine($_.Exception.Message)
         exit 1
     }
-    if ($ExpectedProfile -and $ExpectedProfile -cne $id) {
-        throw 'Headset or runtime changed. Detect the headset again before launching.'
-    }
     $vars['DETROITVR_PROFILE_ID']=$id
-    $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "Preferences-XR-$id.ini"
+    $prefix=if ($Store -eq 'Epic') {'Preferences-Epic-XR'} else {'Preferences-XR'}
+    $vars['DETROITVR_PREFERENCES']=Join-Path $PSScriptRoot "$prefix-$id.ini"
     Write-Host "Headset preferences: $($vars['DETROITVR_PREFERENCES'])"
 }
-if ($ProbeOnly) {Write-Host 'Headset detected. No game or headset session started.'; return}
 $log=$vars['DETROITVR_LOG_PATH']
 $run=Split-Path -Parent $log
 $data=$vars['SIMXR_DATA_DIR']
@@ -555,7 +747,10 @@ function Get-DetroitStockObservations {
 }
 
 if (Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue) {throw 'Close the existing Detroit session first.'}
-if (!(Get-Process steam -ErrorAction SilentlyContinue)) {throw 'Start Steam normally first.'}
+if ($Store -eq 'Epic') {
+    if (!(Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue)) {throw 'Start Epic Games Launcher normally first.'}
+    if ((Get-Sha256 $exe) -cne $expectedEpic) {throw 'Epic executable changed. No game started.'}
+} elseif (!(Get-Process steam -ErrorAction SilentlyContinue)) {throw 'Start Steam normally first.'}
 if ($sim) { [IO.Directory]::CreateDirectory($data) | Out-Null }
 else { [IO.Directory]::CreateDirectory($run) | Out-Null }
 Write-Host "Log: $log"
@@ -716,6 +911,9 @@ try {
         if ($stopping -and ($lines -match 'Isolated simulator stopped')) {
             $stopped=$true;Write-Host 'Simulator stopped. Quit Detroit normally.'
         }
+    }
+    if (!$seen -and $Store -eq 'Epic') {
+        throw 'No OpenXR confirmation from the Epic game. The client may have launched a different process. Do not start a second copy.'
     }
     if (!$seen) { throw "Detroit exited before a runtime was confirmed. Check $log" }
 } finally {

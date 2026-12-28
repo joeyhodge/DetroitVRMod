@@ -24,6 +24,9 @@ public:
         bool same_swapchain(const Target& other) const noexcept;
         bool valid() const noexcept;
     };
+    struct MonitorDrain {
+        uint64_t rejected_acquire{},current_cut{},saved_cut{};
+    };
     struct Ready {
         CameraRenderReceipt receipt;
         NativeCameraPreparations::Snapshot preparation;
@@ -32,7 +35,7 @@ public:
         const char* rejection{};
         bool right_image_conflict{};
         // Desktop only. Never a camera identity for this image's XR receipt.
-        uint64_t outgoing_hold{};
+        MonitorDrain monitor{};
     };
     void update_target(const Target& target);
     void retire_target(VkSwapchainKHR swapchain);
@@ -90,6 +93,7 @@ private:
     std::optional<Target> m_last_modified;
     std::optional<Target> m_last_candidate;
     bool m_drain_for_panel{};
+    MonitorDrain m_monitor{};
     std::optional<Epoch> m_epoch;
     // Active and prefetched schedules can each own both camera placements
     // before the first pair's last Present has drained.

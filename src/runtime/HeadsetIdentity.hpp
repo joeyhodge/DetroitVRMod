@@ -31,8 +31,9 @@ constexpr bool valid_headset_id(std::wstring_view id) noexcept {
     return id.size()==16 && id.find_first_not_of(L"0123456789ABCDEF")==id.npos;
 }
 
-inline std::wstring headset_filename(std::wstring_view id) {
-    return valid_headset_id(id) ? std::wstring(L"Preferences-XR-")+std::wstring(id)+L".ini" : std::wstring{};
+inline std::wstring headset_filename(std::wstring_view id,bool epic=false) {
+    if(!valid_headset_id(id)) return {};
+    return std::wstring(epic ? L"Preferences-Epic-XR-" : L"Preferences-XR-")+std::wstring(id)+L".ini";
 }
 
 constexpr bool valid_eye_scale(int percent) noexcept {

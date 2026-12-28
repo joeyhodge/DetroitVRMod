@@ -374,7 +374,9 @@ bool OpenXRRuntime::create_instance() {
     m_mono_project_ui=mono_display(launch) && GetEnvironmentVariableW(L"DETROITVR_MONO_UI",ui_option,2)==1 &&
         ui_option[0]==L'1';
     m_mono_settings_logged=false;
-    if(!display_runtime(launch,stock_synced_sequential.load(std::memory_order_acquire),wmr_requested,runtime_name,native_requested,portable,steamvr,mono_wmr) ||
+    if(!epic_runtime_matches(GetEnvironmentVariableW(L"DETROITVR_EPIC_SIMULATOR",nullptr,0)!=0,
+                             GetEnvironmentVariableW(L"DETROITVR_EPIC_WMR",nullptr,0)!=0,runtime_name) ||
+       !display_runtime(launch,stock_synced_sequential.load(std::memory_order_acquire),wmr_requested,runtime_name,native_requested,portable,steamvr,mono_wmr) ||
        (mono_display(launch) && !m_pair_pacing) ||
        (launch==StockDisplayLaunch::Off && (GetEnvironmentVariableW(L"DETROITVR_SIMULATOR_REPEAT",nullptr,0) ||
                                              GetEnvironmentVariableW(L"DETROITVR_SIMULATOR_TARGETS",nullptr,0)))) {

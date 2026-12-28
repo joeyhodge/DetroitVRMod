@@ -51,6 +51,7 @@ void StockAfrCamera::retire_target(VkSwapchainKHR swapchain) {
     if(m_last_modified && m_last_modified->swapchain==swapchain) {
         m_last_modified.reset();
         m_drain_for_panel=false;
+        m_monitor={};
     }
     if(m_target && m_target->swapchain==swapchain) m_target.reset();
     if(m_last_candidate && m_last_candidate->swapchain==swapchain) m_last_candidate.reset();
@@ -70,7 +71,10 @@ void StockAfrCamera::missed_eye(const Ready& frame) {
         return;
     }
     m_history={};
-    if(m_last_modified) m_drain_for_panel=true;
+    if(m_last_modified) {
+        m_drain_for_panel=true;
+        m_monitor=frame.previous_present.same_swapchain(*m_last_modified) ? frame.monitor : MonitorDrain{};
+    }
 }
 
 std::optional<bool> StockAfrCamera::panel_for(const Target& t) {
@@ -89,11 +93,18 @@ std::optional<bool> StockAfrCamera::panel_for(const Target& t) {
 uint64_t StockAfrCamera::spectator_cut(const Target& t,bool* draining) {
     std::scoped_lock lock(m_mutex);
     if(draining) *draining=m_drain_for_panel;
-    if((m_drain_for_panel && !draining) || !m_epoch || !m_epoch->target.same_swapchain(t) ||
+    if((m_drain_for_panel && !draining) || !t.valid() || !m_epoch || !m_epoch->target.same_swapchain(t) ||
         !m_last_candidate || !m_last_candidate->same_swapchain(t) ||
-        t.acquisition<m_last_candidate->acquisition ||
-        t.acquisition-m_last_candidate->acquisition>(m_drain_for_panel ? 1u : 2u))
+        t.acquisition<m_last_candidate->acquisition)
         return 0;
+    // A late Native present can already be the second acquire. Losing that
+    // first restore also breaks the GPU's consecutive-acquire check for the
+    // whole drain. Preserve only the known monitor shot, never an XR ticket.
+    const auto age=t.acquisition-m_last_candidate->acquisition;
+    if(m_drain_for_panel && m_monitor.saved_cut && m_monitor.current_cut==m_cut &&
+        t.acquisition>=m_monitor.rejected_acquire && t.acquisition-m_monitor.rejected_acquire<=2 &&
+        age<=(t.acquisition==m_monitor.rejected_acquire ? 2u : 1u)) return m_monitor.saved_cut;
+    if(age>(m_drain_for_panel ? 1u : 2u)) return 0;
     // The CPU can already be on the new shot while the previous left is
     // going to the monitor. Never use its cut for an XR receipt or a drain.
     if(!m_drain_for_panel) for(const auto& r:m_pending)
@@ -110,6 +121,7 @@ void StockAfrCamera::panel_presented(const Target& t) {
     if(m_last_modified && m_last_modified->same_swapchain(t) &&
         t.acquisition>m_last_modified->acquisition && t.acquisition-m_last_modified->acquisition>2) {
         m_drain_for_panel=false;
+        m_monitor={};
         m_last_modified.reset();
     }
 }
@@ -511,18 +523,18 @@ std::optional<StockAfrCamera::Ready> StockAfrCamera::take(const Target& present,
         out.right_image_conflict=out.receipt.eye==1;
     }
     else if(pending.upload_failure==Reservation::UploadFailure::Other) out.rejection="viewport-publication";
-    else if(!pending.upload) {
-        out.rejection="native-upload";
-        // Some cuts change the viewport table before the new matrix upload.
-        // Keep that *one* rejected acquisition from flashing the flat camera.
-        // No image may cross a swapchain, lens or tracking-space change.
-        if(stock_single_source() && pending.outgoing_cut && pending.cut==m_cut && !pending.request.eye &&
+    else if(!pending.upload || !pending.request.lease || !pending.request.lease->current()) {
+        out.rejection=pending.upload ? "expired-lease" : "native-upload";
+        if(stock_single_source() && pending.cut && pending.cut==m_cut && !pending.request.eye &&
            present.acquisition>pending.target.acquisition && present.acquisition-pending.target.acquisition<=2)
-            out.outgoing_hold=pending.outgoing_cut;
+            out.monitor={present.acquisition,m_cut,pending.outgoing_cut && pending.outgoing_cut+1==m_cut ?
+                pending.outgoing_cut : m_cut};
 #ifdef DETROITVR_PROFILE
         // Zone value identifies the pair. A revoked lease deliberately
         // rejects a callback even if the native placement succeeded.
-        if(!pending.request.lease || !pending.request.lease->current()) {
+        if(pending.upload) {
+            DVR_MISS("Native expired before present");
+        } else if(!pending.request.lease || !pending.request.lease->current()) {
             if(pending.request.eye) DVR_MISS("AFR missing upload R revoked");
             else DVR_MISS("AFR missing upload L revoked");
         } else {
@@ -531,7 +543,6 @@ std::optional<StockAfrCamera::Ready> StockAfrCamera::take(const Target& present,
         }
 #endif
     }
-    else if(!pending.request.lease || !pending.request.lease->current()) out.rejection="expired-lease";
     else if((!pending.request.eye && present.acquisition-pending.target.acquisition>2) ||
         (pending.request.eye && !pending.expected_acquire) ||
         (pending.expected_acquire && present.acquisition!=pending.expected_acquire)) out.rejection="acquisition-gap";

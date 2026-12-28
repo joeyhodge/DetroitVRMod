@@ -4,6 +4,7 @@
 #include "NativeCameraPreparation.hpp"
 #include "NativeCullingScratch.hpp"
 #include "runtime/CameraRenderIdentity.hpp"
+#include "common/QuanticGraphicsLayout.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -30,13 +31,12 @@ public:
     static constexpr uint32_t stock_dispatch_return=0x276ac5, stock_reprepare_return=0x2747d8,
         stock_list_return=0x2d74e1, stock_consumer_return=0x2748b2;
     enum class StockCaller { Other, Dispatch, Reprepare };
-    static constexpr StockCaller stock_caller(uint64_t image, uint64_t returned) noexcept {
+    static constexpr StockCaller stock_caller(uint64_t image, uint64_t returned, bool epic=false) noexcept {
         if(returned<image) return StockCaller::Other;
-        switch(returned-image) {
-        case stock_dispatch_return: return StockCaller::Dispatch;
-        case stock_reprepare_return: return StockCaller::Reprepare;
-        default: return StockCaller::Other;
-        }
+        constexpr stock_layout::Site dispatch(stock_dispatch_return),reprepare(stock_reprepare_return);
+        if(returned-image==(epic ? dispatch.epic : dispatch.steam)) return StockCaller::Dispatch;
+        if(returned-image==(epic ? reprepare.epic : reprepare.steam)) return StockCaller::Reprepare;
+        return StockCaller::Other;
     }
     struct Key {
         NativeCameraWorkerDrain::Owner owner;

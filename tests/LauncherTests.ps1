@@ -4,7 +4,8 @@ $ErrorActionPreference='Stop'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[ref]$errors)
 if ($errors) {throw $errors[0]}
-foreach ($name in 'New-DetroitLaunch','Test-DetroitMultiview','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
+foreach ($name in 'New-DetroitChild','New-DetroitHeadsetProbe','Get-DetroitEpicLocations','Get-DetroitEpicInventory','Get-Sha256','Find-Detroit',
+         'New-DetroitLaunch','Test-DetroitMultiview','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
          'Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
     if (!$fn) {throw "Missing launcher function: $name"}
@@ -21,6 +22,9 @@ $runtime=Join-Path $PSScriptRoot 'steamxr_win64.json'
 $env:XR_RUNTIME_JSON='old.json'
 $env:DETROITVR_WMR_SYNC='1'
 $env:DETROITVR_WMR_MONO='1'
+$env:DETROITVR_EPIC_SIMULATOR='Native'
+$env:DETROITVR_EPIC_WMR='Native'
+$env:DETROITVR_EPIC_OPENXR='Mono'
 $env:DETROITVR_MONO_UI='1'
 $env:DETROITVR_STEAMVR='1'
 $env:DETROITVR_OPENXR_MODE='Native'
@@ -28,7 +32,176 @@ $env:DETROITVR_PROFILE_ID='old'
 $env:SIMXR_AUTOMATION_ONLY='1'
 $env:DETROITVR_MULTIVIEW='2'
 $env:DETROITVR_WMR_MULTIVIEW='1'
+$env:SteamAppId='foreign'
+$env:SteamGameId='foreign'
+$env:VK_INSTANCE_LAYERS='foreign'
+$env:VK_LOADER_LAYERS_ENABLE='foreign'
+$env:VK_LOADER_LAYERS_DISABLE='foreign'
+$env:VK_LAYER_PATH='foreign'
+$Store='Epic'
+foreach ($Mode in 'OpenXR','SteamVR') {
+    $probe=New-DetroitHeadsetProbe
+    $probeVars=$probe.EnvironmentVariables
+    if ($probe.FileName -ne "$bin\DetroitVRHeadset.exe" -or $probe.WorkingDirectory -ne $bin -or
+        $probe.UseShellExecute -or !$probe.RedirectStandardOutput -or !$probe.RedirectStandardError -or
+        ($probe.Arguments -eq '--steamvr') -ne ($Mode -eq 'SteamVR') -or
+        ($probeVars['XR_RUNTIME_JSON'] -eq $runtime) -ne ($Mode -eq 'SteamVR') -or
+        ($Mode -eq 'OpenXR' -and $probeVars['XR_RUNTIME_JSON'])) {throw "Wrong OpenXR probe route: $Mode"}
+    foreach ($key in $probeVars.Keys) {
+        if ($key -like 'DETROITVR_*' -or $key -like 'SIMXR_*' -or
+            $key -in 'SteamAppId','SteamGameId','VK_INSTANCE_LAYERS','VK_LOADER_LAYERS_ENABLE',
+                'VK_LOADER_LAYERS_DISABLE','VK_LAYER_PATH') {throw "Probe inherited $key"}
+    }
+}
+try {
+    $null=New-DetroitLaunch Native
+    throw 'Unexpected Epic launch request'
+} catch { if ($_.Exception.Message -notlike 'No Epic VR launch profile*') {throw} }
+$Store='Steam'
+if ($env:SteamAppId -ne 'foreign' -or $env:VK_INSTANCE_LAYERS -ne 'foreign') {
+    throw 'Probe changed parent environment'
+}
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ("DetroitVR Epic "+[guid]::NewGuid().ToString('N'))
+$index=Join-Path $fixture 'LauncherInstalled.dat'
+$journal=Join-Path $fixture 'installations.jsonl'
+$fake=Join-Path $fixture 'DetroitBecomeHuman.exe'
+$dat=Join-Path $fixture 'BigFile_PC.dat'
+$idx=Join-Path $fixture 'BigFile_PC.idx'
+$pending=Join-Path $fixture 'BigFile_PC.d13'
+$marker=Join-Path $fixture '.egstore'
+function Assert-EpicRejected([string]$path,[string]$why) {
+    try {$null=Get-DetroitEpicInventory $index $path $journal} catch {
+        if ($_.Exception.Message -notlike $why) {throw}
+        return
+    }
+    throw "Expected Epic inventory failure: $why"
+}
+[IO.Directory]::CreateDirectory($fixture) | Out-Null
+try {
+    $entry=@{InstallLocation=$fixture;LaunchCommand='not used';AppName='not reported'}
+    $data=@{InstallationList=@($entry)}
+    $data | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $index -Encoding UTF8
+    Assert-EpicRejected '' 'No registered*'
+    foreach ($file in $fake,$dat,$idx) {[IO.File]::WriteAllText($file,'test')}
+    [IO.Directory]::CreateDirectory($marker) | Out-Null
+    $GameDir=$fixture
+    try {
+        $null=Find-Detroit
+        throw 'Epic installation incorrectly selected for Steam'
+    } catch {if ($_.Exception.Message -notlike 'The Steam override points*') {throw}}
+    [IO.File]::WriteAllText($pending,'')
+    Assert-EpicRejected '' 'Epic files are still*'
+    [IO.File]::WriteAllText($pending,'finished')
+    Assert-EpicRejected "$fixture-other" 'No registered*'
+    if ((Get-DetroitEpicInventory $index '') -cne (Get-Sha256 $fake)) {throw 'Wrong Epic identity'}
+    $data.InstallationList+=@($entry)
+    $data | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $index -Encoding UTF8
+    Assert-EpicRejected $fixture 'Ambiguous*'
+
+    $record=@{installationId='test';platform='Windows';dir=$fixture;launchExecutable='DetroitBecomeHuman.exe';
+              launchCommand='not used';complete=$false}
+    $header='{"version":1,"entries":1}'
+    $installing=$record|ConvertTo-Json -Compress
+    $record.complete=$true
+    $complete=$record|ConvertTo-Json -Compress
+    @($header,$installing) | Set-Content -LiteralPath $journal -Encoding UTF8
+    Assert-EpicRejected '' 'No registered*'
+    Add-Content -LiteralPath $journal -Encoding UTF8 -Value $complete
+    if ((Get-DetroitEpicInventory $index '' $journal) -cne (Get-Sha256 $fake)) {throw 'Wrong EGL v2 identity'}
+    Assert-EpicRejected "$fixture-other" 'No registered*'
+    foreach ($last in $installing,'{"installationId":"test"}',($complete.Replace('true','"false"'))) {
+        @($header,$complete,$last) | Set-Content -LiteralPath $journal -Encoding UTF8
+        Assert-EpicRejected '' 'No registered*'
+        try {
+            $null=Get-DetroitEpicInventory $index $fixture $journal -Manual
+            throw 'Manual path ignored update/removal'
+        } catch {if ($_.Exception.Message -notlike 'No registered*') {throw}}
+    }
+    [IO.File]::Delete($index)
+    @($header) | Set-Content -LiteralPath $journal -Encoding UTF8
+    if ((Get-DetroitEpicInventory $index $fixture $journal -Manual) -cne (Get-Sha256 $fake)) {throw 'Explicit folder not found'}
+    if ((Get-DetroitEpicInventory $index $fixture '' -Manual) -cne (Get-Sha256 $fake)) {throw 'Explicit folder without client index not found'}
+    @($header,$installing,$complete) | Set-Content -LiteralPath $journal -Encoding UTF8
+    if ((Get-DetroitEpicInventory $index $fixture $journal) -cne (Get-Sha256 $fake)) {throw 'Missing EGL v2 only install'}
+    $details=Get-DetroitEpicInventory $index $fixture $journal -Details
+    if ($details.Path -ne $fake -or $details.Digest -ne (Get-Sha256 $fake)) {throw 'Wrong executable selected'}
+    Add-Content -LiteralPath $journal -Encoding UTF8 -Value '{"incomplete":'
+    Assert-EpicRejected '' 'Epic installation journal is unreadable*'
+} finally {
+    foreach ($file in $fake,$dat,$idx,$index,$journal,$pending) {[IO.File]::Delete($file)}
+    if ([IO.Directory]::Exists($marker)) {[IO.Directory]::Delete($marker)}
+    [IO.Directory]::Delete($fixture)
+}
 $Multiview='Off'
+$Store='Epic'
+$Mode='Simulator'
+$sim=$true
+$runtime=Join-Path $PSScriptRoot 'openxr_simulator.json'
+$expectedEpic='test-only'
+$epicInstall=[pscustomobject]@{Path=$exe;Digest=$expectedEpic}
+foreach ($renderer in 'Native','Synced','AFR','Mono') {
+    $start=New-DetroitLaunch $renderer
+    $v=$start.EnvironmentVariables
+    if ($v['SteamAppId'] -or $v['SteamGameId'] -or $v['DETROITVR_OPENXR_MODE'] -or $v['DETROITVR_EPIC_WMR'] -or
+        $v['DETROITVR_EPIC_SIMULATOR'] -cne $renderer -or $v['XR_RUNTIME_JSON'] -ne $runtime -or
+        $v['SIMXR_AUTOMATION_ONLY'] -ne '1' -or $v['VK_INSTANCE_LAYERS'] -ne $layer.name -or
+        $v['DETROITVR_PREFERENCES'] -notlike '*\Preferences-Epic-Simulator.ini' -or
+        $v['DETROITVR_LOG_PATH'] -notlike "*\runs\Epic-Simulator-$renderer-*\detroitvr.log" -or
+        $start.FileName -ne $exe -or $start.Arguments) {throw "Wrong Epic simulator profile: $renderer"}
+}
+$Mode='WMR'
+$sim=$false
+$start=New-DetroitLaunch Native
+$v=$start.EnvironmentVariables
+if ($v['SteamAppId'] -or $v['SteamGameId'] -or $v['DETROITVR_OPENXR_MODE'] -or
+    $v['DETROITVR_EPIC_SIMULATOR'] -or $v['SIMXR_AUTOMATION_ONLY'] -or $v['XR_RUNTIME_JSON'] -or
+    $v['DETROITVR_WMR_NATIVE'] -ne '1' -or $v['DETROITVR_EPIC_WMR'] -cne 'Native' -or
+    $v['DETROITVR_PREFERENCES'] -notlike '*\Preferences-Epic-WMR.ini' -or
+    $v['DETROITVR_LOG_PATH'] -notlike '*\runs\Epic-WMR-Native-*\detroitvr.log' -or
+    $start.FileName -ne $exe -or $start.Arguments) {throw 'Epic WMR isolation'}
+foreach ($Mode in 'WMR','OpenXR','SteamVR') {
+    $runtime=Join-Path $PSScriptRoot 'steamxr_win64.json'
+    foreach ($renderer in 'Native','Synced','AFR','Mono') {
+        $v=(New-DetroitLaunch $renderer).EnvironmentVariables
+        if ($v['SteamAppId'] -or $v['SteamGameId'] -or $v['DETROITVR_EPIC_SIMULATOR'] -or
+            $v['SIMXR_AUTOMATION_ONLY'] -or $v['DETROITVR_PROFILE_ID'] -or
+            $v['DETROITVR_LOG_PATH'] -notlike "*\runs\Epic-$Mode-$renderer-*\detroitvr.log" -or
+            ($v['XR_RUNTIME_JSON'] -eq $runtime) -ne ($Mode -eq 'SteamVR') -or
+            ($v['DETROITVR_STEAMVR'] -eq '1') -ne ($Mode -eq 'SteamVR') -or
+            ($v['DETROITVR_WMR_NATIVE'] -eq '1') -ne ($Mode -eq 'WMR' -and $renderer -eq 'Native') -or
+            ($v['DETROITVR_WMR_SYNC'] -eq '1') -ne ($Mode -eq 'WMR' -and $renderer -eq 'Synced') -or
+            ($v['DETROITVR_WMR_MONO'] -eq '1') -ne ($Mode -eq 'WMR' -and $renderer -eq 'Mono')) {
+            throw "Wrong Epic routing: $Mode / $renderer"
+        }
+        if ($Mode -eq 'WMR') {
+            if ($v['DETROITVR_OPENXR_MODE'] -or $v['DETROITVR_EPIC_OPENXR'] -or
+                $v['DETROITVR_EPIC_WMR'] -cne $renderer) {throw "Invalid Epic WMR mode: $renderer"}
+        } elseif ($v['DETROITVR_OPENXR_MODE'] -cne $renderer -or
+            $v['DETROITVR_EPIC_OPENXR'] -cne $renderer -or $v['DETROITVR_EPIC_WMR']) {
+            throw "Invalid Epic portable mode: $renderer"
+        }
+    }
+}
+$Mode='WMR'
+$flat=(New-DetroitChild $exe).EnvironmentVariables
+if ($flat.Keys -match '^(DETROITVR_|SIMXR_|VK_INSTANCE_LAYERS|SteamAppId|SteamGameId|XR_RUNTIME_JSON)') {
+    throw 'Flat child inherited store or VR settings'
+}
+$NativeOutput='1440'
+if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_NATIVE_OUTPUT'] -ne '1440') {throw 'Epic high resolution'}
+$NativeOutput='Desktop'
+$SceneScale='Game'
+$Resolve='Balanced'
+$Transfer='Auto'
+$Multiview='On'
+if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_WMR_MULTIVIEW'] -ne '1') {throw 'Epic WMR multiview'}
+$Multiview='Off'
+$epicInstall.Digest='changed'
+try {
+    $null=New-DetroitLaunch Native
+    throw 'Unexpected Epic launch after file change'
+} catch { if ($_.Exception.Message -notlike 'No Epic VR launch profile*') {throw} }
+$Store='Steam'
 foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
     $sim=$Mode -eq 'Simulator'
     if ($sim) {$runtime=Join-Path $PSScriptRoot 'openxr_simulator.json'}
@@ -37,6 +210,7 @@ foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
         $start=New-DetroitLaunch $renderer
         $v=$start.EnvironmentVariables
         if ($v['DETROITVR_MULTIVIEW'] -or $v['DETROITVR_WMR_MULTIVIEW']) {throw 'Inherited experimental multiview'}
+        if ($v['DETROITVR_EPIC_WMR'] -or $v['DETROITVR_EPIC_SIMULATOR'] -or $v['DETROITVR_EPIC_OPENXR']) {throw 'Inherited Epic profile'}
         $MonoUI='Projection'
         $alternate=New-DetroitLaunch $renderer
         if ($v['DETROITVR_MONO_UI'] -or
@@ -47,7 +221,9 @@ foreach ($Mode in 'SteamVR','OpenXR','WMR','Simulator') {
         }
         $pinned=$Mode -eq 'SteamVR'
         $generic=$pinned -or $Mode -eq 'OpenXR'
-        if ($start.UseShellExecute -or $v['DETROITVR_PROFILE_ID'] -or
+        if ($start.UseShellExecute -or $v['DETROITVR_PROFILE_ID'] -or $v['DETROITVR_EPIC_SIMULATOR'] -or
+            $v['SteamAppId'] -ne '1222140' -or $v['SteamGameId'] -ne '1222140' -or
+            $v['VK_LAYER_PATH'] -ne $bin -or $v['VK_INSTANCE_LAYERS'] -ne $layer.name -or
             ($v['DETROITVR_STEAMVR'] -eq '1') -ne $pinned -or
             ($v['SIMXR_AUTOMATION_ONLY'] -eq '1') -ne $sim -or
             ($v['DETROITVR_WMR_SYNC'] -eq '1') -ne ($Mode -eq 'WMR' -and $renderer -eq 'Synced') -or
