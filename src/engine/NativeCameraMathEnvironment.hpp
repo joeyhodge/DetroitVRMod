@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/QuanticGraphicsLayout.hpp"
 #include "common/PrivateCameraFamily.hpp"
 
 #include <cmath>
@@ -44,16 +45,16 @@ std::optional<NativeCameraMathEnvironment> read_native_camera_math_environment(u
     };
     uint8_t far_enabled{};uint64_t display_after{};
     if (base<0x10000 || base>UINT64_MAX-0x38c1000 || base%0x1000 ||
-        !read(base,0x2a10158,value.display) || value.display<0x10000 || value.display%8 ||
+        !read(base,stock_layout::rva(0x2a10158),value.display) || value.display<0x10000 || value.display%8 ||
         !read(value.display,0x20,value.device) || !read(value.display,0x1394,value.display_scale) ||
-        !read(base,0x2a17300,value.reverse_depth_source) || !read(base,0x2b1efc0,value.identity) ||
-        !read(base,0x2a10161,far_enabled)) return {};
+        !read(base,stock_layout::rva(0x2a17300),value.reverse_depth_source) || !read(base,stock_layout::rva(0x2b1efc0),value.identity) ||
+        !read(base,stock_layout::rva(0x2a10161),far_enabled)) return {};
     if (far_enabled) {
         float distance{};
-        if (!read(base,0x2a10188,distance)) return {};
+        if (!read(base,stock_layout::rva(0x2a10188),distance)) return {};
         value.component_far_override=distance;
     }
-    if (!read(base,0x2a10158,display_after) || display_after!=value.display || !value.valid()) return {};
+    if (!read(base,stock_layout::rva(0x2a10158),display_after) || display_after!=value.display || !value.valid()) return {};
     return value;
 }
 

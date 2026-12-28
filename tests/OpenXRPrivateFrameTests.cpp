@@ -2889,6 +2889,69 @@ void stock_inspection_sweep(bool late_burst) {
     OpenXRRuntimeTestHarness::check_inspection_sweep(r,late_burst ? 3 : 0);
 }
 
+void native_late_monitor(bool cut,bool uploaded) {
+    using namespace detroitvr;
+    const auto old=stock_display_launch.exchange(StockDisplayLaunch::NativeHeadset);
+    f={};f.strict_order=true;
+    OpenXRRuntime r;OpenXRRuntimeTestHarness::setup(r);
+    OpenXRRuntimeTestHarness::wmr_clock(r);
+    StockAfrCamera camera;
+    StockAfrCamera::Target target{h<VkQueue>(9),h<VkSwapchainKHR>(40),1,10,2,2,VK_FORMAT_B8G8R8A8_UNORM};
+    for(unsigned i=0;i<2;++i) {
+        OpenXRRuntimeTestHarness::stock_copies(r);
+        camera.update_target(target);
+        auto input=testfixtures::native_culling_fixture().input;
+        input.source.frame_scope+=i;input.source.cpu_frame+=i;input.display.cpu_frame+=i;
+        input.preparation+=i;
+        input.history_reset_before=cut && i;
+        auto frame=input.source;frame.camera=frame.camera_lifetime=0;
+        CameraRenderPose pose{};
+        require(!camera.begin(r,frame,pose) && OpenXRRuntimeTestHarness::service_stock_pose(r) &&
+            camera.begin(r,frame,pose),"prime Native monitor sample");
+        input.pose=std::make_shared<const CameraRenderPose>(pose);
+        input.stock_render_view=camera.select(r,input.source,pose,input.renderer_sources[4],1.f,input.history_reset_before);
+        const auto request=camera.claim(input);
+        const auto applied=apply_native_eye_fixture(request,input);
+        require(applied && camera.complete(request,*applied),"Native monitor placement");
+        const auto p=applied->preparation();
+        std::optional<CameraRenderLease> witness;
+        if(!i || uploaded) require(camera.uploaded(stock_upload_fixture(p),{},{true,576,25407616},witness)==p,
+            "Native monitor upload");
+        ++target.acquisition;
+        if(!i) {
+            const auto good=camera.take(target,p.get());
+            require(good && !good->rejection && good->receipt.camera_cut==1,"outgoing monitor frame");
+            OpenXRRuntimeTestHarness::finish_stock(r,true);
+            continue;
+        }
+        require(!camera.take(target,nullptr),"first WSI image cannot consume a deferred Native frame");
+        camera.update_target(target);
+        OpenXRRuntimeTestHarness::finish_stock(r,true);
+        ++target.acquisition;
+        auto late=camera.take(target,p.get());
+        require(late && late->rejection && !std::strcmp(late->rejection,uploaded ? "expired-lease" : "native-upload") &&
+            !late->receipt.stock_scene() && !late->preparation,"a missed Native acquisition cannot reach XR");
+        camera.missed_eye(*late);
+        bool draining{};
+        require(!camera.spectator_cut(target) && camera.spectator_cut(target,&draining)==1 && draining,
+            "only the desktop can hold the previous shot at acquire +2");
+        auto other=target;++other.generation;
+        require(!camera.spectator_cut(other,&draining),"never restore to another swapchain generation");
+        auto later=target;++later.acquisition;
+        require(!camera.spectator_cut(later,&draining),"a stale world candidate cannot cover a menu");
+        camera.update_target(target);
+        ++frame.cpu_frame;++frame.frame_scope;
+        require(!camera.begin(r,frame,pose) && camera.spectator_cut(later,&draining)==1 && draining,
+            "a continuing world candidate may keep the desktop stable during the drain");
+        camera.panel_presented(later);
+        require(camera.spectator_cut(target,&draining)==1+unsigned(cut) && !draining,
+            "the first clean present retires the outgoing monitor shot");
+        camera.retire_target(target.swapchain);
+        require(!camera.spectator_cut(target,&draining),"retired monitor cannot survive a resize");
+    }
+    stock_display_launch.store(old);
+}
+
 void stock_publication_handoff() {
     using namespace detroitvr;
     f={};f.strict_order=true;OpenXRRuntime r;OpenXRRuntimeTestHarness::setup(r);
@@ -3728,6 +3791,7 @@ int main() {
     stock_inspection_sweep(false);
     stock_inspection_sweep(true);
     stock_publication_handoff();
+    for(bool cut:{false,true}) for(bool upload:{false,true}) native_late_monitor(cut,upload);
     stock_wake_handoff();
     stock_rotated_window();
     {

@@ -1,3 +1,4 @@
+#include "common/QuanticGraphicsLayout.hpp"
 #include "NativeCameraCullingInput.hpp"
 #include "runtime/CameraRenderIdentity.hpp"
 
@@ -13,7 +14,7 @@ bool valid_native_culling_input(const NativeCameraCullingInput& input) noexcept 
         input.primary_frustum!=s.camera+0x13a0 || input.native_stereo || input.alternate ||
         !input.display.matches(s.frontend,s.camera,s.cpu_frame) || input.display.component!=input.component ||
         !input.environment.valid() ||
-        input.culling_return!=input.environment.module+0x16b829 ||
+        input.culling_return!=input.environment.module+stock_layout::rva(0x16b829) ||
         input.environment.display!=input.display.display ||
         input.environment.component_far_override!=input.component_far_override || !input.pose || !input.pose->schedule ||
         !valid_camera_render_pose(*input.pose) || !std::isfinite(input.original_aspect) || input.original_aspect<=0 ||

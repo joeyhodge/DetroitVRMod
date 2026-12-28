@@ -16,7 +16,7 @@ try {
         $parent=Split-Path -Parent $pattern
         Copy-Item -Path (Join-Path $Bin $pattern) -Destination (Join-Path $copy $parent)
     }
-    foreach ($name in 'Preferences-WMR.ini','Desktop.ini','detroitvr.log','layers\other.dll','licenses\other.txt') {
+    foreach ($name in 'Preferences-WMR.ini','Preferences-Epic-WMR.ini','Desktop.ini','Desktop-Epic.ini','Installation.ini','detroitvr.log','layers\other.dll','licenses\other.txt') {
         Set-Content -LiteralPath (Join-Path $copy $name) -Value 'not for distribution'
     }
     $revision='1234567890abcdef'*4
@@ -44,6 +44,32 @@ try {
     $failed=$false
     try {& $Tool -Bin $copy -OutDir $work -Revision $revision} catch {$failed=$_.Exception.Message -match 'profile'}
     if (!$failed -or (Test-Hash $zip) -ne $hash) {throw 'Accepted invalid profile or changed good archive'}
+
+    # Only exercise the shortcut parser. The disposable copy cannot start
+    # Detroit or initialize a runtime, even if a shortcut drops --check-epic.
+    Set-Content -LiteralPath "$copy\Launch.ps1" -Encoding Ascii -Value @'
+param([string]$Mode,[string]$Stereo,[string]$Store,[switch]$CheckOnly,[switch]$InventoryOnly)
+if ($Store -eq 'Epic' -and $CheckOnly -and $InventoryOnly) {'inventory'}
+elseif ($Store -eq 'Epic' -and !$CheckOnly -and !$InventoryOnly) {"$Mode/$Stereo"}
+elseif (!$Store -and $CheckOnly -and !$InventoryOnly) {'steam-check'}
+else {'unexpected request'}
+'@
+    $shortcuts=@(Get-ChildItem -LiteralPath $copy -File -Filter 'Start-*.cmd')
+    if ($shortcuts.Count -lt 8) {throw 'Missing packaged shortcuts'}
+    foreach ($shortcut in $shortcuts) {
+        $message=& $shortcut.FullName --check-epic
+        if ($LASTEXITCODE -ne 0 -or "$message" -ne 'inventory') {throw "Wrong Epic check: $shortcut"}
+        $message=& $shortcut.FullName --epic
+        $route=$shortcut.BaseName.Substring(6)
+        $expected=if ($route -in 'Native','Synced','AFR','Mono') {"OpenXR/$route"} else {"$route/Ask"}
+        if ($LASTEXITCODE -ne 0 -or "$message" -cne $expected) {throw "Wrong Epic route: $shortcut -> $message"}
+        $message=& $shortcut.FullName --check
+        if ($LASTEXITCODE -ne 0 -or "$message" -ne 'steam-check') {throw "Wrong Steam check: $shortcut"}
+        $null=& $shortcut.FullName --check-epci
+        if ($LASTEXITCODE -ne 2) {throw "Ignored unknown argument: $shortcut"}
+        $null=& $shortcut.FullName --check --check-epic
+        if ($LASTEXITCODE -ne 2) {throw "Accepted multiple check options: $shortcut"}
+    }
 } finally {
     $resolved=(Resolve-Path -LiteralPath $temp.FullName).Path
     if ($resolved -eq $work -and (Split-Path $resolved -Leaf) -match '^DetroitVR-pack-[a-f0-9]{32}$') {

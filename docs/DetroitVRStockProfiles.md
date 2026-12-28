@@ -1,13 +1,31 @@
 # DetroitVR: settings and test controls
 
-The same Windows x64 Steam build targets your active PC OpenXR headset,
-SteamVR through OpenXR, a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
+The same Windows x64 package supports the verified Steam and Epic releases.
+Both target your active PC OpenXR headset, SteamVR through OpenXR,
+a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
 Leave the headset off if the launcher reports delivery problems.
+
+## Epic Games
+
+Run the game flat once to finish compiling shaders, then exit. Leave Epic
+Games Launcher running. Choose **Epic Games / Automatic**, or **Browse**
+to the original DetroitBecomeHuman.exe. The file identifies its edition.
+For the first WMR test start Mixed Reality Portal and choose **Windows Mixed
+Reality > Native > Check files > Launch VR**. Start with Desktop output,
+100% game scaling and multiview off. From a terminal use
+**.\Start-WMR.cmd --epic** and choose 1. No Steam client required for WMR.
+
+Epic offers the same controls as Steam, including optional Native output
+presets and the restricted one-launch multiview experiment. Availability
+does not imply every runtime or headset has been tested. **Launch flat (Epic)**
+starts the verified Epic executable without DetroitVR. All eight shortcuts
+take **--epic**; without it they select Steam regardless of the GUI selection.
 
 ## Choose a renderer
 
-Start Steam normally. Open **DetroitVRLauncher.exe**, choose the runtime
-and renderer, then **Launch VR**. Synced is the default. **Check files only**
+Start the corresponding game client normally. Open **DetroitVRLauncher.exe**,
+choose the installation, runtime and renderer, then **Launch VR**. A new Epic
+profile starts on WMR Native; Steam defaults to OpenXR Synced. **Check files only**
 does not open a headset. **Detect headset** runs the OpenXR or SteamVR probe
 without launching Detroit and selects the profile to edit. A different
 device at launch requires another detection. WMR and Simulator use separate
@@ -170,7 +188,7 @@ motion or frame delivery suffers. Textures and resolve are independent.
 ```
 
 The launcher checks for Vulkan surface scaling support. If preflight
-fails, use Balanced. The feature also depends on the verified Steam
+fails, use Balanced. The feature also depends on the verified game
 renderer, device, present modes and client size. It does not shrink
 larger windows. Unsupported configurations can stay at desktop resolution.
 Check **Diagnostics** during 3D gameplay or look for `Native delivered:`
@@ -213,7 +231,7 @@ In the log, compare `depthEye` and `colorEye` on `Native atlas base` lines.
 A positive `areaColor` in a submitted TAA window means the current-frame
 area program was submitted; shader creation alone is not sufficient.
 
-**Restoration:** An override backs up the existing Steam game settings in
+**Restoration:** An override backs up the selected installation's game settings in
 `runs/<session>/GraphicOptions.before.json` before changing only the numeric
 `GRAPHIC_OPTIONS.VIDEO_OPTIONS.RESOLUTION_SCALING` field. Leave the launch
 console open until Detroit exits. On normal exit the launcher puts the
@@ -343,8 +361,10 @@ exact reproduction of your headset optics.
 Save before switching runtimes. **Profiles** can export an `.ini` backup and
 import one for review. Save or launch to apply it. Quit the game before editing.
 The launcher refuses to replace changed or unreadable headset preferences.
-`Desktop.ini` stores launch choices only. The shortcuts ignore it. Keep the
-previous build and preferences together. r147 reads versions 1-6 and writes
+`Desktop.ini` (Steam) and `Desktop-Epic.ini` store launch choices only.
+`Installation.ini` stores the edition and optional manual path. The shortcuts
+ignore those files. Keep the previous build and preferences together.
+r147 and r148 read versions 1-6 and write
 version 7 only if Native HUD plane prompts are enabled in the current or
 a saved slot. Don't copy version 7 preferences back to r146.
 
@@ -377,6 +397,7 @@ it cannot prove a particular word was visible in both eyes.
 The launchers opt in through `DETROITVR_PREFERENCES`. Changes to current values
 are automatically saved even without saving a preset. Look beside `Launch.ps1`
 for `Preferences-XR-<model ID>.ini`, `Preferences-WMR.ini` or `Preferences-Simulator.ini`.
+Epic uses `Preferences-Epic-` instead of `Preferences-` and logs in `runs\Epic-*`.
 The model ID groups runtime name, vendor and model, not hardware serial numbers.
 OpenXR and SteamVR launchers share a profile if they reach the same runtime
 and model. A new profile can inherit the old `Preferences-OpenXR.ini` on first use.

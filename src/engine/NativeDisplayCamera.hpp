@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/QuanticGraphicsLayout.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -55,7 +56,7 @@ std::optional<NativeDisplayCamera> read_native_display_camera(
     };
     NativeDisplayCamera found;found.frontend=frontend;found.frame_cameras=frame_cameras;
     uint64_t actual{};uint8_t primary{},active{};
-    if(!base || !frontend || !frame_cameras || !read(base,0x2a10158,found.display) ||
+    if(!base || !frontend || !frame_cameras || !read(base,stock_layout::rva(0x2a10158),found.display) ||
         !read(found.display,0x13f0,actual) || actual!=frontend ||
         !read(found.display,0x1638,found.cpu_frame) ||
         !read(found.display,0x13f8,found.layer_reference) || !cached(found.layer_reference,found.layer) ||
@@ -74,7 +75,7 @@ std::optional<NativeDisplayCamera> read_native_display_camera(
         if(!cached(entries[i],viewport) || !read(viewport,0x1a58,flags)) return {};
         if(!(flags&1) || (flags&0x20000)) continue; // Original enabled / skip-render predicates.
         uint64_t component_reference{},component{};
-        if(!read(viewport,0,vtable) || base>UINT64_MAX-0x1da6468 || vtable!=base+0x1da6468 ||
+        if(!read(viewport,0,vtable) || base>UINT64_MAX-stock_layout::rva(0x1da6468) || vtable!=base+stock_layout::rva(0x1da6468) ||
             !read(viewport,0x1a80,component_reference)) return {};
         // Pinned 2CBBEC..2CBBF6 skips preparation and the render-packet path
         // for a literal null reference. Nonresident or unreadable is not null.

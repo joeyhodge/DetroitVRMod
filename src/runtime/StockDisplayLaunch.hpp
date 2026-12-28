@@ -89,6 +89,46 @@ constexpr StockDisplayLaunch display_launch(std::wstring_view repeat,std::wstrin
     return targets.empty() ? Route::Simulator : targets==L"1" ? Route::Targets : Route::Invalid;
 }
 
+constexpr bool epic_simulator_route(std::wstring_view renderer,StockDisplayLaunch route,
+                                     std::wstring_view manifest,std::wstring_view automation) noexcept {
+    if(automation!=L"1" || !manifest.ends_with(L"\\openxr_simulator.json")) return false;
+    using Route=StockDisplayLaunch;
+    return (renderer==L"Native" && route==Route::NativeFrame) ||
+           (renderer==L"Synced" && route==Route::Simulator) ||
+           (renderer==L"Mono" && route==Route::MonoSimulator) ||
+           (renderer==L"AFR" && route==Route::Off);
+}
+
+// display_launch has already checked the underlying repeat/manifest flags.
+// Independently match the requested edition and renderer. In particular the
+// AFR route is Off, not proof by itself that a valid launch was requested.
+struct EpicLaunch {
+    std::wstring_view simulator,wmr,openxr;
+    constexpr bool selected() const noexcept {
+        return !simulator.empty() || !wmr.empty() || !openxr.empty();
+    }
+    constexpr bool matches(StockDisplayLaunch route,std::wstring_view manifest,
+                           std::wstring_view automation,std::wstring_view portable,
+                           std::wstring_view profile) const noexcept {
+        using Route=StockDisplayLaunch;
+        if(int(!simulator.empty())+int(!wmr.empty())+int(!openxr.empty())!=1) return false;
+        if(!openxr.empty()) return valid_headset_id(profile) && portable==openxr &&
+            route!=Route::Invalid && route==display_launch({},{},{},{},{},{},openxr);
+        if(!portable.empty() || !profile.empty()) return false;
+        if(!simulator.empty()) return epic_simulator_route(simulator,route,manifest,automation);
+        return manifest.empty() && automation.empty() && (
+            (wmr==L"Native" && route==Route::NativeHeadset) ||
+            (wmr==L"Synced" && route==Route::Headset) ||
+            (wmr==L"Mono" && route==Route::MonoWmr) ||
+            (wmr==L"AFR" && route==Route::Off));
+    }
+};
+
+constexpr bool epic_runtime_matches(bool simulator,bool wmr,std::string_view name) noexcept {
+    if(simulator) return !wmr && name=="OpenXR Simulator Runtime";
+    return !wmr || name=="Windows Mixed Reality Runtime";
+}
+
 constexpr bool display_runtime(StockDisplayLaunch route,bool synced,bool wmr_requested,std::string_view name,
                                bool native_requested=false,std::wstring_view openxr_mode={},bool steamvr=false,
                                bool mono_wmr=false) {

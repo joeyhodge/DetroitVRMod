@@ -1724,10 +1724,11 @@ const Config& LayerState::config() {
                 const std::filesystem::path path(name);
                 wchar_t id[17]{};
                 const auto len=GetEnvironmentVariableW(L"DETROITVR_PROFILE_ID",id,DWORD(std::size(id)));
-                const bool per_device=len==16 && valid_headset_id(id) && path.filename()==headset_filename(id);
-                if(path.is_absolute() && path.parent_path()==m_config.source_path.parent_path() &&
-                   (per_device || (!len && (path.filename()==L"Preferences-WMR.ini" ||
-                    path.filename()==L"Preferences-OpenXR.ini" || path.filename()==L"Preferences-Simulator.ini")))) {
+                const bool epic_sim=GetEnvironmentVariableW(L"DETROITVR_EPIC_SIMULATOR",nullptr,0)!=0;
+                const bool epic_wmr=GetEnvironmentVariableW(L"DETROITVR_EPIC_WMR",nullptr,0)!=0;
+                const bool epic_xr=GetEnvironmentVariableW(L"DETROITVR_EPIC_OPENXR",nullptr,0)!=0;
+                if(len<std::size(id) && path.is_absolute() && path.parent_path()==m_config.source_path.parent_path() &&
+                   preferences::accepts_profile(path.filename().native(),{id,len},epic_sim,epic_wmr,epic_xr)) {
                     m_preference_path=path;
                     if(auto p=preferences::load(path)) {
                         m_live_controls.restore(*p);
@@ -1737,7 +1738,7 @@ const Config& LayerState::config() {
                         if(std::filesystem::exists(path,ec) || ec) {
                             m_preference_path.clear();
                             log::write(log::Level::Warning,"Unreadable DetroitVR preferences; using defaults without overwriting");
-                        } else if(per_device) {
+                        } else if(len && !epic_xr) {
                             // Seed a new model from the old generic settings, never WMR or the simulator.
                             if(auto seed=preferences::load(path.parent_path()/L"Preferences-OpenXR.ini"))
                                 m_live_controls.restore(*seed);

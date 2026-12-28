@@ -111,12 +111,12 @@ static fs::path package_root() {
 }
 
 // Run the exact GUI preflight path without creating a window or starting XR.
-static int check() {
+static int check(Task task) {
     Session app;
     app.root=package_root();
     if(app.root.empty()) return 5;
-    app.choice=Options::read(app.root/L"Desktop.ini");
-    app.start(Task::Check);
+    if(task!=Task::EpicInventory) app.restore();
+    app.start(task);
     while(app.process) {
         app.poll();
         Sleep(20);
@@ -124,7 +124,7 @@ static int check() {
     auto text=app.output+app.status+"\r\n";
     DWORD sent{};
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),text.data(),DWORD(text.size()),&sent,nullptr);
-    return app.checked ? 0 : 1;
+    return (task==Task::EpicInventory ? app.checks.epic : app.checks.files) ? 0 : 1;
 }
 
 static int run(HINSTANCE instance,bool preview) {
@@ -176,9 +176,7 @@ static int run(HINSTANCE instance,bool preview) {
     Panel panel{app,bold,dpi/96.f};
     style(panel.u);
     if(!preview) {
-        app.choice=Options::read(app.root/L"Desktop.ini");
-        app.reset();
-        app.report.refresh(app.root/L"runs");
+        app.restore();
         running=&app;
         ShowWindow(hw,SW_SHOW);
     } else {
@@ -231,7 +229,8 @@ static int run(HINSTANCE instance,bool preview) {
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR cmd,int) {
     const bool preview=!wcscmp(cmd,L"--preview");
-    if(!wcscmp(cmd,L"--check")) return detroitvr::desktop::check();
+    if(!wcscmp(cmd,L"--check")) return detroitvr::desktop::check(detroitvr::desktop::Task::Check);
+    if(!wcscmp(cmd,L"--check-epic")) return detroitvr::desktop::check(detroitvr::desktop::Task::EpicInventory);
     if(*cmd && !preview) return 64;
     int result=1;
     try {result=detroitvr::desktop::run(instance,preview);} catch(...) {result=9;}

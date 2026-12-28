@@ -83,7 +83,8 @@ struct Panel {
         dl->AddTriangle(pt(23,32),pt(54,32),pt(38.5f,59),sea,2.7f*u);
         dl->AddTriangleFilled(pt(32,37),pt(45,37),pt(38.5f,48),IM_COL32(71,158,189,255));
         at(66,29);label("DETROIT",23,text);ui::SameLine(0,3*u);label("VR",23,sea);
-        at(68,56);label("STEAM    /    PC XR",12);
+        at(68,56);label(app.select_required ? "SELECT GAME" :
+            app.install.epic ? "EPIC    /    PC XR" : "STEAM    /    PC XR",12);
         at(25,105);label("WORKSPACE",13);
         for(int i=0;i<int(std::size(pages));i++) {
             float y=136+47.f*i;
@@ -109,8 +110,32 @@ struct Panel {
     }
     void launch() {
         auto& c=app.choice;
-        label("OPENXR RUNTIME");
         const float select_w=available()-166*u;
+        label("GAME INSTALLATION");
+        ui::BeginDisabled(app.profile.dirty());
+        ui::SetNextItemWidth(select_w);
+        const char* edition=app.select_required ? "Select installation" :
+            app.install.epic ? (app.install.dir.empty() ? "Epic Games   /   Automatic" : "Epic Games   /   Selected folder") :
+                               (app.install.dir.empty() ? "Steam   /   Automatic" : "Steam   /   Selected folder");
+        if(ui::BeginCombo("##edition",edition)) {
+            for(bool epic:{false,true}) {
+                const bool current=!app.select_required && app.install.epic==epic && app.install.dir.empty();
+                if(ui::Selectable(epic ? "Epic Games   /   Automatic" : "Steam   /   Automatic",current) && !current)
+                    app.select_install({epic,{}});
+            }
+            ui::EndCombo();
+        }
+        ui::SameLine();
+        if(ui::Button("Browse...",{155*u,0})) app.browse();
+        ui::SetItemTooltip("Select DetroitBecomeHuman.exe. The file identifies Steam or Epic.");
+        ui::EndDisabled();
+        if(app.select_required) {hint("Select a store above or browse to the original executable.");return;}
+        if(!app.install.dir.empty()) {
+            const auto dir=app.install.dir.u8string();
+            hint(reinterpret_cast<const char*>(dir.c_str()));
+        }
+        const bool epic=app.install.epic;
+        label("OPENXR RUNTIME");
         ui::BeginDisabled(app.profile.dirty());
         ui::SetNextItemWidth(select_w);
         if(ui::Combo("##runtime",&c.runtime,runtime_labels,int(std::size(runtime_labels)))) app.reset();
@@ -127,7 +152,7 @@ struct Panel {
                 }
             }
             ui::SameLine();hint("Isolated to this launcher process.");
-        } else if(!app.id.empty() && app.checked) {
+        } else if(!app.id.empty() && app.checks.headset) {
             auto pos=app.output.find("OpenXR: ");
             while(pos!=std::string::npos) {
                 const auto end=app.output.find('\n',pos);
@@ -135,7 +160,8 @@ struct Panel {
                 if(line.find(" | ")!=std::string::npos) {hint(line.c_str()+8);break;}
                 pos=app.output.find("OpenXR: ",pos+1);
             }
-        } else hint(c.runtime==1 ? "Use SteamVR for this run only. The Windows default stays unchanged." :
+        } else hint(epic && c.runtime==2 ? "Start Epic Games Launcher and Mixed Reality Portal first. Try Native with Desktop output." :
+            c.runtime==1 ? "Use SteamVR for this run only. The Windows default stays unchanged." :
             c.runtime==2 ? "Original WMR path. Start Mixed Reality Portal first." :
             "Uses the active PC runtime. Detection does not start Detroit.");
         space(6);label("RENDERING METHOD");
@@ -158,7 +184,8 @@ struct Panel {
             dl->AddText({p.x+15*u,p.y+57*u},text,names[i]);
             ui::PopFont();
             ui::PushFont(nullptr,15);
-            dl->AddText({p.x+15*u,p.y+84*u},ink,i==0 ? "Sequential" : i==1 ? "Two tiles" : i==2 ? "Alternating" : "One view");
+            dl->AddText({p.x+15*u,p.y+84*u},ink,
+                i==0 ? "Sequential" : i==1 ? "Two tiles" : i==2 ? "Alternating" : "One view");
             ui::PopFont();
         }
         hint(c.stereo==0 ? "Two passes from one game update. Start here for an unfamiliar headset." :
@@ -176,9 +203,12 @@ struct Panel {
         if(ui::Button("Adjust graphics")) page=1;
         ui::SameLine();
         if(ui::Button("Check files only")) app.start(Task::Check);
-        ui::SameLine();
-        if(ui::Button("Launch flat via Steam")) {
-            if(!game_open()) app.open(L"steam://rungameid/1222140");
+        if(epic) {
+            ui::SameLine();
+            if(ui::Button("Launch flat (Epic)") && !game_open()) app.start(Task::FlatEpic);
+        } else if(app.install.dir.empty()) {
+            ui::SameLine();
+            if(ui::Button("Launch flat via Steam") && !game_open()) app.open(L"steam://rungameid/1222140");
         }
         if(app.profile.dirty()) hint("Save or reload this profile before switching runtimes.");
         else if(!app.report.samples.empty()) {
@@ -203,6 +233,11 @@ struct Panel {
             ui::SetNextItemWidth(260*u);ui::Combo("Mono UI",&c.mono_ui,compositions,2);
             hint("Menus and settings only. Subtitles and prompts stay in the centered game view.");
         }
+        scene_resolution();
+        transfer_and_quality();
+    }
+    void scene_resolution() {
+        auto& c=app.choice;
         if(c.stereo==1) {
             constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440",
                 "Detail  /  2880 x 1620","Ultra+  /  3200 x 1800","4K test  /  3840 x 2160"};
@@ -224,7 +259,7 @@ struct Panel {
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
         if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
-            if(ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview)) app.checked=false;
+            ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
             if(c.runtime==2) hint(c.can_multiview() ?
                 "WMR test for one launch. Set Detroit scaling to 100%. Only compatible passes up to 1920 x 1080 use multiview." :
@@ -232,6 +267,9 @@ struct Panel {
             else hint(!c.can_multiview() ? "Use Game setting and Balanced, Quality or Ultra." :
                 "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
         }
+    }
+    void transfer_and_quality() {
+        auto& c=app.choice;
         space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
@@ -394,7 +432,7 @@ struct Panel {
         if(ui::Button("Import...")) app.exchange(false);
         ui::SameLine();if(ui::Button("Export...")) app.exchange(true);
         ui::SameLine();if(ui::Button("Reload saved settings")) {
-            app.profile.load(app.root,app.choice,app.id);
+            app.profile.load(app.root,app.choice,app.id,app.install.epic);
             app.note("Reloaded profile.");
         }
         space();label("CAMERA & HUD SLOTS");
@@ -427,7 +465,7 @@ struct Panel {
     void diagnostics() {
         auto& report=app.report;
         label("MOST RECENT SESSION");
-        if(ui::Button("Refresh")) report.refresh(app.root/L"runs");
+        if(ui::Button("Refresh")) report.refresh(app.root/L"runs",app.install.epic);
         if(!report.log.empty()) {
             ui::SameLine();if(ui::Button("Open log")) app.open(report.log);
             ui::SameLine();if(ui::Button("Session folder")) app.open(report.log.parent_path());
@@ -498,11 +536,14 @@ struct Panel {
         label("LAUNCH CHECK");
         ui::BeginDisabled(app.playing || app.process);
         if(ui::Button("Check installation")) app.start(Task::Check);
+        ui::SameLine();
+        if(ui::Button("Epic inventory")) app.start(Task::EpicInventory);
         if(app.choice.portable()) {
             ui::SameLine();
             if(ui::Button("Detect headset")) app.start(Task::Detect);
         }
         ui::EndDisabled();
+        if(app.task==Task::EpicInventory) hint("Epic inventory only. This does not switch the game used for VR.");
         if(!app.output.empty()) {
             const auto block=launch_script_block(app.output);
             if(block!=ScriptBlock::None) {
@@ -522,8 +563,11 @@ struct Panel {
         sidebar(size.y);
         at(238,25);label(pages[page],32,text);
         auto dl=ui::GetWindowDrawList();
-        auto badge=app.process ? "SESSION ACTIVE" : app.profile.dirty() ? "UNSAVED CHANGES" :
-            app.checked ? "CHECK COMPLETE" : "PRE-LAUNCH";
+        const bool epic=page==5 && app.task==Task::EpicInventory;
+        auto badge=app.process ? (app.task==Task::Launch ? "SESSION ACTIVE" : "CHECKING") :
+            app.profile.dirty() ? "UNSAVED CHANGES" : epic ? "EPIC FILES ONLY" :
+            app.checks.files ? (app.install.epic ? "EPIC CHECKED" : "STEAM CHECKED") :
+            app.checks.headset ? "HEADSET FOUND" : "PRE-LAUNCH";
         const auto ink=app.profile.dirty() ? gold : sea;
         ui::PushFont(bold,14);
         const float x=size.x-32*u-ui::CalcTextSize(badge).x;
@@ -536,14 +580,13 @@ struct Panel {
         ui::BeginChild("page",{-30*u,-106*u});
         ui::PushID(page);
         ui::BeginDisabled((app.process || app.playing) && page!=5);
+        const auto previous=app.choice;
         switch(page) {
         case 0: launch();break;case 1: graphics();break;case 2: camera();break;
         case 3: hud();break;case 4: profiles();break;case 5: diagnostics();break;
         }
-        if(app.choice.multiview && !app.choice.can_multiview()) {
-            app.choice.multiview=false;
-            app.checked=false;
-        }
+        if(app.choice.multiview && !app.choice.can_multiview()) app.choice.multiview=false;
+        if(previous!=app.choice) app.checks.files=false;
         ui::EndDisabled();ui::PopID();
         ui::EndChild();ui::PopID();
         at(238,size.y/u-93);ui::Separator();
@@ -553,10 +596,12 @@ struct Panel {
         ui::TextUnformatted(app.playing ? "Detroit is running. Close the game before editing." : app.status.c_str());
         ui::PopTextWrapPos();ui::PopStyleColor();ui::EndChild();
         at(size.x/u-313,size.y/u-69);
-        ui::BeginDisabled(app.process || app.playing);
+        ui::BeginDisabled(app.process || app.playing || app.select_required);
         if(ui::Button("Save",{88*u,42*u})) app.save();
         ui::SameLine();
-        if(primary(app.choice.runtime==3 ? "Start simulator" : "Launch VR   >",185)) app.start(Task::Launch);
+        if(epic) {
+            if(primary("Back to Launch",185)) page=0;
+        } else if(primary(app.choice.runtime==3 ? "Start simulator" : "Launch VR   >",185)) app.start(Task::Launch);
         ui::EndDisabled();
         ui::End();
     }

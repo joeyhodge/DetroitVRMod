@@ -5351,15 +5351,22 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                                 // missing right eye. Only the monitor may hold the
                                 // preceding image, subject to the same cut/WSI chain.
                                 const bool atlas_gap=detroitvr::stock_single_source() && (!recovery || hold_world);
-                                auto cut=right || dropped_left ? stock_frame->receipt.camera_cut :
+                                const auto cut=right || dropped_left ? stock_frame->receipt.camera_cut :
                                     (!stock_frame || atlas_gap) ? camera.spectator_cut(*stock_target,&draining) : 0;
-                                if(atlas_gap && !right && !dropped_left && stock_frame && stock_frame->outgoing_hold &&
-                                    cut==stock_frame->outgoing_hold+1)
-                                    cut=stock_frame->outgoing_hold;
                                 if(draining && recovery && !hold_world) recovery_cut=cut;
                                 else if(cut) stock_copy=display_runtime.queue_stock_spectator(game_context,display,
                                     static_cast<uint32_t>(private_present_waits.size()),private_present_waits.data(),cut,right,
                                     atlas_gap || dropped_left || (!stock_frame && !draining && !recovery),dropped_left);
+                                if(atlas_gap && stock_frame && stock_frame->monitor.rejected_acquire) {
+                                    static std::atomic_uint32_t reports{};
+                                    if(reports.fetch_add(1,std::memory_order_relaxed)<16) {
+                                        std::ostringstream line;
+                                        line<<"Desktop late-frame hold: queued="<<bool(stock_copy.present_status)
+                                            <<" acquisition="<<display.acquisition<<" shot="<<cut
+                                            <<" current="<<stock_frame->monitor.current_cut;
+                                        detroitvr::log::write(detroitvr::log::Level::Info,line.str());
+                                    }
+                                }
                             }
                             if(recovery && !hold_world &&
                                 stock_copy.result==detroitvr::PrivateSceneCaptureResult::RejectedBeforeSubmit) {

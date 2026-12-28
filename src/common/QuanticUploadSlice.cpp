@@ -1,3 +1,4 @@
+#include "common/QuanticGraphicsLayout.hpp"
 #include "QuanticUploadSlice.hpp"
 
 #include <cstring>
@@ -15,7 +16,7 @@ bool interval(uint64_t offset, uint64_t size, uint64_t extent) noexcept {
 }
 bool header(std::span<const std::byte> bytes, uint64_t base) noexcept {
     return bytes.size() == kQuanticNativeBufferSnapshotSize && base != 0 &&
-        base <= UINT64_MAX - 0x1DFDBA0 && get<uint64_t>(bytes, 0) == base + 0x1DFDBA0;
+        base <= UINT64_MAX - stock_layout::rva(0x1dfdba0) && get<uint64_t>(bytes, 0) == base + stock_layout::rva(0x1dfdba0);
 }
 bool vk_buffer(std::span<const std::byte> bytes) noexcept {
     // VkBufferCreateInfo embedded at +0x138 in this exact x64 executable.

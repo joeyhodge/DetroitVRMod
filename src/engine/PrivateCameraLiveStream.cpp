@@ -1,3 +1,4 @@
+#include "common/QuanticGraphicsLayout.hpp"
 #include "PrivateCameraLiveStream.hpp"
 #include "PrivateClusterDescriptor.hpp"
 #include "PrivateNativeCameraObserver.hpp"
@@ -340,7 +341,7 @@ bool PrivateCameraLiveStream::dispatch_temporal(R& resources,PrivateCameraRecord
         m_admission.temporal!=TemporalMode::CurrentOnlyReset || source->range!=496 ||
         source->bytes.size()!=native.constants.size() ||
         !std::equal(source->bytes.begin(),source->bytes.end(),native.constants.begin()) ||
-        native.map_return!=early->environment.module+0x33f0de || native.unmap_return!=early->environment.module+0x33f8ba ||
+        native.map_return!=early->environment.module+stock_layout::rva(0x33f0de) || native.unmap_return!=early->environment.module+stock_layout::rva(0x33f8ba) ||
         source->producer!=native.owner->copy || native.upload.buffer!=reinterpret_cast<uintptr_t>(source->buffer) ||
         native.upload.offset!=source->offset || native.upload.written_size!=source->range ||
         !packet.visibility || !packet.visibility->matches(packet.identity,m_admission.preparation,packet.bytes)) {

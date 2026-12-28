@@ -20,15 +20,16 @@ inline bool game_open() {
     return active;
 }
 
-inline fs::path choose_file(HWND owner,bool save,bool sim=false) {
+inline fs::path choose_file(HWND owner,bool save,bool sim=false,bool game=false) {
     wchar_t path[4096]{};
     OPENFILENAMEW f{sizeof f};
     f.hwndOwner=owner;
     f.lpstrFile=path;
     f.nMaxFile=DWORD(std::size(path));
-    f.lpstrFilter=sim ? L"OpenXR Simulator\0openxr_simulator.json\0" :
+    f.lpstrFilter=game ? L"Detroit: Become Human\0DetroitBecomeHuman.exe\0" :
+        sim ? L"OpenXR Simulator\0openxr_simulator.json\0" :
         L"DetroitVR preferences\0*.ini\0";
-    f.lpstrDefExt=sim ? L"json" : L"ini";
+    f.lpstrDefExt=game ? L"exe" : sim ? L"json" : L"ini";
     f.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_EXPLORER|
         (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if(save ? GetSaveFileNameW(&f) : GetOpenFileNameW(&f)) return path;
@@ -38,12 +39,16 @@ inline fs::path choose_file(HWND owner,bool save,bool sim=false) {
 struct Session {
     HWND window{};
     fs::path root;
+    Installation install{};
+    fs::path pending_directory;
+    bool select_required{};
     Options choice{};
     Profile profile{};
     Report report{};
     std::wstring id;
     std::string status,output;
-    bool error{},checked{},launch_pending{},playing{};
+    bool error{},launch_pending{},playing{};
+    Preflight checks{};
     Task task{};
     HANDLE process{},reader{};
     ULONGLONG refresh_at{};
@@ -56,26 +61,60 @@ struct Session {
         error=failure;
     }
     void reset() {
-        checked=false;
+        checks={};
+        task=Task::Check;
         choice.multiview=false;
         id.clear();
         output.clear();
-        profile.load(root,choice);
+        profile.load(root,choice,{},install.epic);
         note(choice.portable() ? "Detect your headset to edit its profile." :
             "Check the installation before launching.");
         if(!choice.portable() && !profile.writable) note("Unreadable preferences. Original file protected.",true);
+    }
+    fs::path desktop_file() const {return root/(install.epic ? L"Desktop-Epic.ini" : L"Desktop.ini");}
+    void select_install(Installation next) {
+        install=std::move(next);
+        select_required=false;
+        pending_directory.clear();
+        std::error_code ec;
+        choice=install.epic && !fs::exists(desktop_file(),ec) && !ec ? Options{2,1} : Options::read(desktop_file());
+        reset();
+        report.refresh(root/L"runs",install.epic);
+    }
+    void restore() {
+        if(auto saved=Installation::read(root/L"Installation.ini")) select_install(*saved);
+        else {
+            select_required=true;
+            note("Unreadable Installation.ini. Select the game again before launching.",true);
+        }
+    }
+    void browse() {
+        const auto path=choose_file(window,false,false,true);
+        if(path.empty()) return;
+        select_required=true;
+        checks={};
+        if(_wcsicmp(path.filename().c_str(),L"DetroitBecomeHuman.exe") ||
+            !Installation{false,path.parent_path()}.valid()) {
+            note("Choose DetroitBecomeHuman.exe on a local drive.",true);
+            return;
+        }
+        pending_directory=path.parent_path();
+        start(Task::Identify);
     }
     void open(const fs::path& file) {
         if(INT_PTR(ShellExecuteW(window,L"open",file.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
             note("Windows could not open this location.",true);
     }
     bool save() {
+        if(select_required) {note("Choose a game installation first.",true);return false;}
         if(process || game_open()) {note("Close Detroit before changing its profile.",true);return false;}
         if(profile.dirty() && !profile.save()) {
             note("Profile changed or is read-only. Reload before saving.",true);
             return false;
         }
-        if(!choice.save(root/L"Desktop.ini")) {note("Could not save launch settings. Use a writable folder.",true);return false;}
+        if(!choice.save(desktop_file()) || !install.save(root/L"Installation.ini")) {
+            note("Could not save launch settings. Use a writable folder.",true);return false;
+        }
         note("Launch settings saved.");
         return true;
     }
@@ -87,7 +126,8 @@ struct Session {
             if(!profile.value.valid() || path.extension()!=L".ini" ||
                (fs::equivalent(path.parent_path(),root,ec) &&
                 (_wcsnicmp(path.filename().c_str(),L"Preferences-",12)==0 ||
-                 !_wcsicmp(path.filename().c_str(),L"Desktop.ini")))) {
+                 !_wcsicmp(path.filename().c_str(),L"Desktop.ini") || !_wcsicmp(path.filename().c_str(),L"Desktop-Epic.ini") ||
+                 !_wcsicmp(path.filename().c_str(),L"Installation.ini")))) {
                 note("Export to a separate .ini backup, not a live profile.",true);return;
             }
             if(!preferences::save(path,profile.value)) note("Profile export failed.",true);
@@ -100,22 +140,23 @@ struct Session {
         }
     }
 
-    // Pass only fixed enumerations and a validated ID to the existing
-    // launcher. No shell association, registry edits or execution policy change.
+    // Use -File and a single quoted, validated local directory. No shell,
+    // registry edits or execution policy change. The script rechecks the EXE.
     void start(Task request,bool then_launch=false) {
         if(process || game_open()) {note("Close Detroit before running checks or launching.",true);return;}
-        if(request==Task::Launch && (!checked || (choice.portable() && id.empty()))) {
-            start(choice.portable() ? Task::Detect : Task::Check,true);
-            return;
+        if(select_required && request!=Task::Identify && request!=Task::EpicInventory) {
+            note("Choose a game installation first.",true);return;
         }
-        const auto args=choice.args(request,id);
-        if(args.empty()) {note("Detect your headset again.",true);return;}
+        if(request==Task::Launch) {
+            const auto step=checks.next(choice.portable());
+            if(step!=Task::Launch) {start(step,true);return;}
+        }
+        const auto args=choice.args(request,id,request==Task::Identify ? Installation{false,pending_directory} : install);
+        if(args.empty()) {note("Select the game and headset again.",true);return;}
         if(request==Task::Launch && !save()) return;
-        if(request!=Task::Launch) {
-            checked=false;
-            output.clear();
-        }
-        launch_pending=then_launch;
+        checks.record(request,false);
+        if(request!=Task::Launch) output.clear();
+        launch_pending=then_launch && (request==Task::Check || request==Task::Detect);
         wchar_t system[MAX_PATH]{};
         if(!GetSystemDirectoryW(system,MAX_PATH)) {note("Cannot locate Windows PowerShell.",true);return;}
         const auto ps=(fs::path(system)/L"WindowsPowerShell/v1.0/powershell.exe").wstring();
@@ -150,7 +191,11 @@ struct Session {
         task=request;
         process=pi.hProcess;
         if(!probe) choice.multiview=false;
-        note(probe ? "Checking the Steam build and runtime..." : "Session console open. Exit Detroit before switching modes.");
+        note(request==Task::Identify ? "Identifying the selected edition..." :
+             request==Task::FlatEpic ? "Checking Epic before starting without VR..." :
+             request==Task::EpicInventory ? "Checking Epic files only. No game will start." :
+             request==Task::Detect ? "Detecting the OpenXR headset..." :
+             probe ? "Checking the selected game and runtime..." : "Session console open. Exit Detroit before switching modes.");
         if(!probe) ShowWindow(window,SW_MINIMIZE);
     }
     void poll() {
@@ -176,10 +221,9 @@ struct Session {
         process=nullptr;
         if(reader) {CloseHandle(reader);reader=nullptr;}
         if(task==Task::Launch) {
-            report.refresh(root/L"runs");
-            checked=false;
+            report.refresh(root/L"runs",install.epic);
             playing=game_open();
-            if(!playing) profile.load(root,choice,id);
+            if(!playing) profile.load(root,choice,id,install.epic);
             ShowWindow(window,SW_RESTORE);
             note(result ? "Session stopped with an error. See Diagnostics or run the .cmd." : "Session finished.",result!=0);
             return;
@@ -191,16 +235,38 @@ struct Session {
             }
             note("Check failed. See Diagnostics for the original message.",true);return;
         }
+        if(task==Task::FlatEpic) {
+            playing=game_open();
+            note("Epic flat launch requested. Close Detroit before launching VR.");
+            return;
+        }
+        if(task==Task::Identify) {
+            auto result_line=output;
+            while(!result_line.empty() && (result_line.back()=='\r' || result_line.back()=='\n')) result_line.pop_back();
+            if(result_line!="DVR_STORE=Epic" && result_line!="DVR_STORE=Steam") {
+                note("Could not identify this copy. Select the original executable.",true);return;
+            }
+            select_install({result_line=="DVR_STORE=Epic",pending_directory});
+            note(install.epic ? "Epic build identified. Check files before launching." :
+                                "Steam build identified. Check files before launching.");
+            return;
+        }
         if(task==Task::Detect && (detected!=id || !profile.dirty())) {
             if(profile.dirty()) {
                 note("Headset changed. Export or discard your edits, then detect again.",true);return;
             }
             id=detected;
-            profile.load(root,choice,id);
+            profile.load(root,choice,id,install.epic);
         }
-        checked=true;
+        checks.record(task,true);
+        if(task==Task::EpicInventory) {
+            note("Epic inventory complete. See the profile match below. No game started.");
+            return;
+        }
         note(task==Task::Detect ? "Headset detected. Launch will recheck this profile." :
-             choice.portable() ? "Files verified. Detect the headset before editing." : "Files and runtime verified. No headset session started.");
+             choice.portable() && !checks.headset ? "Game files verified. Detect the headset before editing." :
+             install.epic ? "Epic build and launch setup verified. No game started." :
+             "Steam files and runtime verified. No headset session started.");
         if(!profile.file.empty() && !profile.writable) note("Invalid preferences protected. Using defaults.",true);
         if(launch_pending) start(Task::Launch);
     }

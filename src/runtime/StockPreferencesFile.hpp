@@ -8,8 +8,25 @@
 #include <locale>
 #include <optional>
 #include <sstream>
+#include <string_view>
 
 namespace detroitvr::preferences {
+
+constexpr const wchar_t* fixed_profile(bool epic,bool simulator) noexcept {
+    if(epic) return simulator ? L"Preferences-Epic-Simulator.ini" : L"Preferences-Epic-WMR.ini";
+    return simulator ? L"Preferences-Simulator.ini" : L"Preferences-WMR.ini";
+}
+
+constexpr bool accepts_fixed_profile(std::wstring_view name,bool epic_sim,bool epic_wmr) noexcept {
+    if(epic_sim || epic_wmr) return epic_sim!=epic_wmr && name==fixed_profile(true,epic_sim);
+    return name==fixed_profile(false,false) || name==fixed_profile(false,true) || name==L"Preferences-OpenXR.ini";
+}
+
+inline bool accepts_profile(std::wstring_view name,std::wstring_view id,bool epic_sim,bool epic_wmr,bool epic_xr) {
+    if(epic_xr && (epic_sim || epic_wmr)) return false;
+    if(id.empty()) return !epic_xr && accepts_fixed_profile(name,epic_sim,epic_wmr);
+    return !epic_sim && !epic_wmr && valid_headset_id(id) && name==headset_filename(id,epic_xr);
+}
 
 // A single bounded versioned record. Reject, rather than clamp or partially
 // apply, truncated profiles or values from incompatible versions.

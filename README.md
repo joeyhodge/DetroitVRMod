@@ -1,12 +1,14 @@
 # DetroitVRMod
 
-Play the Steam edition of **Detroit: Become Human** in head-tracked stereo on
-Windows x64. One Vulkan and OpenXR build lets you choose **Native**, **Synced
+Play **Detroit: Become Human** in head-tracked stereo on Windows x64.
+On the verified Steam and [Epic Games](docs/StorefrontCheck.md) releases,
+the same Vulkan and OpenXR build lets you choose **Native**, **Synced
 Sequential**, **AFR** or experimental **[tracked Mono](docs/DetroitVRStockProfiles.md#tracked-mono)** at launch. Mono follows your head without binocular scene depth.
 
 [Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
 [In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset) &middot;
-[Private CI and packages](docs/WindowsBuild.md)
+[Private CI and packages](docs/WindowsBuild.md) &middot;
+[Epic setup and build comparison](docs/StorefrontCheck.md)
 
 [![Connor among flowering trees and white bridges in the Zen Garden, seen through both eyes](docs/screenshots/zen-garden.jpg)](docs/screenshots/zen-garden.jpg)
 
@@ -64,7 +66,8 @@ the original developer workspace to compile it.
    This builds **one** Release package in `build\bin`, including the Khronos
    loader, graphical launcher and headset probe. Keep that directory together. Do not launch the source templates
    inside `launcher`. No separate OpenXR SDK install is needed.
-3. Install Detroit through Steam (App ID 1222140). Run it flat once to compile
+3. For Epic, follow [the Epic steps](docs/StorefrontCheck.md) instead of steps 3-4.
+   For Steam, install Detroit (App ID 1222140). Run it flat once to compile
    the game's shaders, then close it. Keep Steam open as your normal user.
    Select your PC runtime as described below. Clear old capture or simulator
    overrides in Steam's launch options if you set any.
@@ -82,14 +85,22 @@ If policy requires a signature or prohibits scripts, use an approved
 package rather than changing system policy. See
 [Microsoft's PowerShell guidance](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/unblock-file?view=powershell-5.1).
 
-The launcher finds Steam libraries from Steam's registry entries, library
-list and app manifest. For a library it misses, set
+Choose **Steam / Automatic** or **Epic Games / Automatic**. If discovery
+fails, select **Browse** and choose the original `DetroitBecomeHuman.exe`.
+The executable identifies the store, not the folder name. Check files
+before launching. To override a Steam library from a terminal, set
 `$env:DETROITVR_GAME_DIR = 'D:\SteamLibrary\steamapps\common\Detroit Become Human'`
 in the same PowerShell session. It still requires the tested Steam executable
 SHA-256 `ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF`.
 The camera and renderer depend on this build. **Do not change the hash to
-force a different build.** An update or Epic edition needs a separate
-verified engine profile and testing.
+force a different build.** A game update needs a new verification.
+
+**Epic owners:** keep Epic Games Launcher open. For the first WMR test
+start Mixed Reality Portal, then choose **Epic Games / Automatic > Windows
+Mixed Reality > Native**. Start with Desktop output and multiview off.
+Select **Check files**, then **Launch VR**. The same rendering options are
+available for both editions; this is not a hardware certification.
+See [what was tested and what remains](docs/StorefrontCheck.md).
 
 ## Launch modes
 
@@ -102,11 +113,13 @@ then **Launch VR**. Quit Detroit before switching renderers.
 [![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
 
 The launcher remembers the runtime, renderer, transfer, resolve, scene scale and the Native output or Mono UI setting in
-`Desktop.ini` beside the executable. **Profiles** can export and import
+`Desktop.ini` (Steam) or `Desktop-Epic.ini` (Epic). `Installation.ini` stores the
+local selection on Save or launch. **Profiles** can export and import
 headset settings, including the three preset slots. **Diagnostics** reads
 the latest local session log. No launcher service or account is required.
-The command-line shortcuts still work independently of `Desktop.ini` and
-use the same DLL, profile files and game checks.
+The command-line shortcuts ignore the GUI selection. All eight use Steam
+by default; append `--epic` to select Epic. Both editions use the same DLL
+but keep their launch settings, headset profiles and logs separate.
 
 | Launcher | What it does |
 | --- | --- |
@@ -116,8 +129,8 @@ use the same DLL, profile files and game checks.
 | `Start-Synced.cmd` | Sequential eye renders of the same update. Recommended starting point for an unfamiliar HMD. |
 | `Start-AFR.cmd` | Left and right on consecutive updates; moving objects can differ between the eyes. |
 | `Start-Mono.cmd` | One centered, head-tracked world view. No artificial depth or stereo fallback. |
-| `Start-WMR.cmd` | Same picker restricted to the original Windows Mixed Reality runtime. |
-| `Start-Simulator.cmd` | Optional, isolated simulator only. See Testing. |
+| `Start-WMR.cmd` | WMR renderer picker. Use `Start-WMR.cmd --epic` and pick 1 for Epic Native. |
+| `Start-Simulator.cmd` | Isolated simulator. Append `--epic` for the Epic edition. See Testing. |
 
 The four direct shortcuts use **the active PC runtime**, including WMR.
 To pin SteamVR instead, start SteamVR, connect the headset, and wait for the
@@ -274,9 +287,13 @@ rejects the headset's eye geometry, try Synced or AFR.
 
 - Run any launcher with `--check` to inspect files and paths. This cannot
   confirm tracking, runtime extension support, or visual stability.
+- Use **--check-epic** alone for an Epic file inventory. It neither selects
+  a runtime nor enables Epic VR. Unknown shortcut options are rejected.
 - `Start-SteamVR.cmd --probe` and `Start-OpenXR.cmd --probe` check an actual
   OpenXR instance, model, primary stereo views and Vulkan adapter. This may
-  start your runtime. Each runtime/vendor/model combination gets a local
+  start your runtime. **Detect headset** no longer needs a game installation.
+  A detected headset does not mean your game build is supported. Launching
+  VR still verifies the selected game separately. Each runtime/vendor/model combination gets a local
   settings file shared by all four modes. No headset serial is used.
   The WMR-only and simulator launchers bypass this step and keep their own
   settings. Keep the previous known-good package separate as a fallback.
