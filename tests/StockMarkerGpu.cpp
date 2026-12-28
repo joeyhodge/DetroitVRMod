@@ -89,7 +89,8 @@ struct MarkerPass {
         vi.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
         VK(vkCreateImageView(d,&vi,nullptr,&view));
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size=bytes;bi.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bi.size=bytes;bi.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         VK(vkCreateBuffer(d,&bi,nullptr,&buffer));
         vkGetBufferMemoryRequirements(d,buffer,&req);
         CHECK(allocate(req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,host));
@@ -171,7 +172,7 @@ struct MarkerPass {
     }
 
     int draw(VkQueue q,VkCommandBuffer cb,const Tile* tiles,const ClipRows& right,float z,bool packed,
-             bool fullscreen=false) {
+             bool fullscreen=false,bool batch=false) {
         Vertex quad[4]{};
         for(unsigned i=0;i<4;++i) {
             const auto x=475.f+(i&1 ? 10.f:-10.f),y=474.f+(i&2 ? 4.f:-4.f);
@@ -179,6 +180,10 @@ struct MarkerPass {
             else quad[i]={4*x/w-1,2*y/h-1,z,1};
         }
         std::memcpy(map+vertexOffset,quad,sizeof quad);
+        constexpr VkDeviceSize indexOffset=vertexOffset+sizeof(quad);
+        constexpr uint16_t indices[]{0,1,2,3,4};
+        static_assert(indexOffset+sizeof(indices)<=rowsOffset);
+        if(batch) std::memcpy(map+indexOffset,indices,sizeof(indices));
         const ClipRows rows[]={{{1,-1,0,0},{0,1,0,0}},right};
         std::memcpy(map+rowsOffset,rows,sizeof rows);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -190,12 +195,14 @@ struct MarkerPass {
         vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline[packed]);
         vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_GRAPHICS,pl,0,1,&set,0,nullptr);
         vkCmdBindVertexBuffers(cb,0,1,&buffer,&vertexOffset);
+        if(batch) vkCmdBindIndexBuffer(cb,buffer,indexOffset,VK_INDEX_TYPE_UINT16);
         for(unsigned side=0;side<((packed || fullscreen) ? 2u : 1u);++side) {
             const VkDeviceSize at=rowsOffset+side*sizeof(ClipRows);
             if(packed) vkCmdBindVertexBuffers(cb,15,1,&buffer,&at);
             vkCmdSetViewport(cb,0,1,&tiles[side].viewport);
             vkCmdSetScissor(cb,0,1,&tiles[side].scissor);
-            vkCmdDraw(cb,4,1,0,0);
+            if(batch) vkCmdDrawIndexed(cb,4,1,1,-1,0);
+            else vkCmdDraw(cb,4,1,0,0);
         }
         vkCmdEndRenderPass(cb);
         VkBufferImageCopy copy{readOffset,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},{},{w,h,1}};
@@ -267,7 +274,8 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
     for(int step:{0,3,5}) {
         const float zoom=1+.2f*step;
         for(auto& lens:f.lenses) lens.tuning.marker_zoom=int8_t(step);
-        for(float distance:{.8f,2.f,8.f,100.f}) {
+        for(bool plane:{false,true}) for(float distance:{.8f,2.f,8.f,100.f}) {
+            for(auto& lens:f.lenses) lens.tuning.native_plane=int8_t(plane);
             const auto rows=marker_rows(rig,*transform);
             auto tiles=split_viewport(viewport,area,area.extent);
             CHECK(rows && tiles);
@@ -280,7 +288,9 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
                 const float y=(bottom[0]+474.f*a.span_y/h-bottom[eye])*h/lens.span_y;
                 const float dw=(475.f-904*a.center_x)*a.span_x/lens.span_x;
                 const float dh=(474.f-h*(1-a.center_y))*a.span_y/lens.span_y;
-                CHECK(!test.measure(true,eye,x+(zoom-1)*dw,y+(zoom-1)*dh,
+                const float rasterX=plane ? lens.center_x*904+zoom*dw : x+(zoom-1)*dw;
+                const float rasterY=plane ? (1-lens.center_y)*h+zoom*dh : y+(zoom-1)*dh;
+                CHECK(!test.measure(true,eye,rasterX,rasterY,
                     20*zoom*a.span_x/lens.span_x,8*zoom*a.span_y/lens.span_y,x,y));
             }
         }
@@ -295,7 +305,24 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
                 h*(1-lens.center_y)+(474.f-.5f*h)*sy,40*sx,8*sy,950,474));
         }
     }
-    std::puts("Marker raster and depth coordinates: 24 Native + 6 Shared eye checks passed");
+    std::puts("Marker raster and depth coordinates: 24 world + 24 HUD plane + 6 Shared eye checks passed");
+    // A central subpanel would straddle the atlas seam if drawn only once.
+    // Use a nonzero first index and vertex offset for each masked draw.
+    f.size=area.extent;
+    const VkRect2D clip{{860,421},{290,81}};
+    const auto panel=stock_hud_draw(f.lenses[0],StockHudKind::Screen,area,viewport,clip,true);
+    CHECK(panel);
+    const auto packed=pack_hud(f,*panel);
+    CHECK(packed && !test.draw(q,cb,packed->tiles.data(),{},.5f,false,true,true));
+    for(unsigned i=0;i<2;++i) {
+        const auto& [v,c]=packed->tiles[i];
+        const float x=c.offset.x+.5f*c.extent.width,y=c.offset.y+.5f*c.extent.height;
+        const auto begin=i*(w/2);
+        CHECK(c.extent.width>32 && c.extent.height>8);
+        CHECK(!test.measure(true,i,x-begin,y,float(c.extent.width),float(c.extent.height),
+            (x-v.x)/v.width*w-begin,(y-v.y)/v.height*h));
+    }
+    std::puts("Clipped indexed HUD subpanel: both eye masks and source coordinates passed");
     // Reuse the identity shader to export the fullscreen IBL lookup.
     // Only the scissor moves, so samples must retain their atlas coordinates.
     for(const int x:{0,602,1608}) {
@@ -307,5 +334,35 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
             CHECK(!test.measure(true,eye,x*.5f+50,146,100,64,x*.5f+50,146));
     }
     std::puts("Reflection scissor and full-width sampling: 6 eye checks passed");
+    // A shifted aperture, bounded from infinity through the near plane.
+    // Width 1808: bias -1/4 translates 113px, T/W sweeps another 113px.
+    {
+        const VkRect2D clip{{602,114},{200,64}};
+        const ClipRows shift{{1,0,-.25f,-.0625f},{0,1,0,0}};
+        auto tiles=split_viewport(viewport,clip,area.extent);
+        CHECK(tiles && reflection_clip(viewport,clip,area,*tiles,&shift,4)==ReflectionClip::Projected);
+        CHECK(!test.draw(q,cb,tiles->data(),{},.5f,false,true));
+        CHECK(!test.measure(true,0,351,146,100,64,351,146));
+        CHECK(!test.measure(true,1,181.5f,146,213,64,181.5f,146));
+    }
+    std::puts("Projected reflection retains packed coordinates in both eyes");
+    // A vertical lens shift expands only the right eye's lower boundary:
+    // ceil(800 + 1017/32) = 832. Flipping the viewport flips the fetch Y
+    // coordinate, not the scissor, which is always in framebuffer space.
+    for(bool flipped:{false,true}) {
+        auto v=viewport;
+        if(flipped) {v.y=v.height;v.height=-v.height;}
+        const VkRect2D clip{{0,0},{w,800}};
+        const ClipRows shift{{1,0,0,0},{0,1,flipped ? -.0625f : .0625f,0}};
+        auto tiles=split_viewport(v,clip,area.extent);
+        CHECK(tiles && !scissor_covers(v,clip,true));
+        CHECK(reflection_clip(v,clip,area,*tiles,&shift,10)==ReflectionClip::Projected);
+        CHECK(!test.draw(q,cb,tiles->data(),{},.5f,false,true));
+        for(unsigned eye:{0u,1u}) {
+            const float y=eye ? 416.f : 400.f;
+            CHECK(!test.measure(true,eye,452,y,904,2*y,452,flipped ? h-y : y));
+        }
+    }
+    std::puts("Bottom-only reflection clip: upright and inverted eye coordinates passed");
     return 0;
 }

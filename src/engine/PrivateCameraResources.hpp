@@ -628,6 +628,7 @@ public:
         bool has_opaque_alias{};
     };
     struct StockColorTarget {
+        // A depth-only pass supplies its bounds but no color generation.
         VkRect2D area{};
         uint64_t generation{};
     };

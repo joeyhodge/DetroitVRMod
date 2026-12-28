@@ -58,14 +58,18 @@ static_assert(sizeof(StockCameraRequest)==8 && StockCameraRequest{}.camera()==St
 struct StockHudTuning {
     int8_t subtitle_lift{}, hud_scale{}, hint_lift{}, marker_relief{}, inset{}, subtitle_fit{};
     // Published as a single lock-free word with the current pair.
-    int8_t marker_zoom{}, shared_markers{};
+    int8_t marker_zoom{};
+    // Separate opt-ins: a shared input in AFR/Sync says nothing about the
+    // depth of a Native marker. Keep the pair's publication one word.
+    int8_t shared_markers:4{}, native_plane:4{};
     static constexpr int lift_limit=3, scale_limit=2, relief_limit=3, zoom_limit=5;
     constexpr bool valid() const noexcept {
         return subtitle_lift>=-lift_limit && subtitle_lift<=lift_limit &&
             hud_scale>=-scale_limit && hud_scale<=scale_limit &&
             hint_lift>=0 && hint_lift<=lift_limit && marker_relief>=-relief_limit && marker_relief<=relief_limit &&
             inset>=0 && inset<=3 && subtitle_fit>=0 && subtitle_fit<=3 &&
-            marker_zoom>=0 && marker_zoom<=zoom_limit && shared_markers>=0 && shared_markers<=1;
+            marker_zoom>=0 && marker_zoom<=zoom_limit && shared_markers>=0 && shared_markers<=1 &&
+            native_plane>=0 && native_plane<=1;
     }
     constexpr StockHudTuning reading(bool held,unsigned boost,int prompt=0) const noexcept {
         auto effective=*this;
@@ -80,6 +84,7 @@ struct StockHudTuning {
     constexpr bool adjust_markers() const noexcept {return marker_relief || marker_zoom || shared_markers;}
     bool operator==(const StockHudTuning&) const = default;
 };
+static_assert(sizeof(StockHudTuning)==8);
 
 // Half angles in tangent space. The launcher preview and the two live
 // viewports use the same math; only the runtime supplies the actual lenses.

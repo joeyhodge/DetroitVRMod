@@ -359,9 +359,15 @@ struct Panel {
         slider("Hint lift",h.hint_lift,0,3);
         slider("Marker depth: near / far",h.marker_relief,-3,3,0,1,"%+d");
         slider("Choices + prompts",h.marker_zoom,0,StockHudTuning::zoom_limit,100,20,"%d%%%%");
-        bool shared=h.shared_markers!=0;
-        if(ui::Checkbox("Shared marker input (Synced / AFR)",&shared)) h.shared_markers=int8_t(shared);
-        hint("For doubled prompts drawn at the same position in both eyes. Leave off for correctly projected markers.");
+        if(app.choice.stereo==1) {
+            bool plane=h.native_plane!=0;
+            if(ui::Checkbox("Native prompts on HUD plane",&plane)) h.native_plane=int8_t(plane);
+            hint("Try for double vision on a single prompt. Uses HUD plane distance. Leave off for world depth.");
+        } else if(app.choice.stereo!=3) {
+            bool shared=h.shared_markers!=0;
+            if(ui::Checkbox("Shared marker input (Synced / AFR)",&shared)) h.shared_markers=int8_t(shared);
+            hint("For doubled prompts drawn at the same position in both eyes. Leave off for correctly projected markers.");
+        }
         int8_t boost=int8_t(p.boost);
         slider("LB / right-click boost",boost,0,2,0,10,"+%d%%%%");
         slider("Inspect: extra prompt size",p.detail.inspect_zoom,0,3,0,20,"+%d%%%%");
@@ -448,11 +454,13 @@ struct Panel {
             int n=0;
             int64_t elapsed{},pairs{};
             int64_t triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
+            int64_t checks{},exposure{},unresolved{};
             int longest{},handoff{};
             for(const auto& i:report.samples) {
                 samples[n++]=i.rate();peak=std::max(peak,i.rate());
                 elapsed+=i.ms;pairs+=i.pairs;
                 triples+=i.triples;split+=i.split;
+                checks+=i.checks;exposure+=i.exposure;unresolved+=i.unresolved;
                 reboundL+=i.reboundL;reboundR+=i.reboundR;reboundBoth+=i.reboundBoth;
                 flickerL+=i.flickerL;flickerR+=i.flickerR;flickerBoth+=i.flickerBoth;
                 longest=std::max(longest,i.gap_us);handoff=std::max(handoff,i.handoff_us);
@@ -460,8 +468,9 @@ struct Panel {
             ui::PlotHistogram("##pairs",samples,n,0,"Fresh pairs / second",0,peak*1.1f,{-1,102*u});
             ui::Text("Chart: %.1f pairs/s over %.1f s    Max gap %.1f ms    Max XR handoff %.1f ms",
                 1000.0*pairs/elapsed,elapsed*.001,longest*.001,handoff*.001);
-            if(triples || split) {
-                ui::Text("Brightness checks: %lld three-frame samples   /   %lld broad eye differences",triples,split);
+            if(triples || split || checks) {
+                ui::Text("Brightness: %lld triplets   /   %lld screen differences (%lld inconclusive)",triples,split,unresolved);
+                if(checks) ui::Text("Stereo lighting: %lld differences in %lld matched views",exposure,checks);
                 ui::Text("Left / right / both:   reversals %lld / %lld / %lld     alternating %lld / %lld / %lld",
                     reboundL,reboundR,reboundBoth,flickerL,flickerR,flickerBoth);
                 hint("Sampled before overlays, not inside the headset. Camera movement can also trigger these counts.");
@@ -495,6 +504,14 @@ struct Panel {
         }
         ui::EndDisabled();
         if(!app.output.empty()) {
+            const auto block=launch_script_block(app.output);
+            if(block!=ScriptBlock::None) {
+                if(block==ScriptBlock::Unsigned) {
+                    hint("Only for a verified, trusted download: right-click Launch.ps1 in the package folder, then Properties > Unblock > Apply. Retry the check.");
+                    if(ui::Button("Open package folder")) app.open(app.root);
+                }
+                hint("If policy requires signed scripts or disallows scripts, use an approved package or ask your administrator. No headset was tested.");
+            }
             ui::PushTextWrapPos(0);ui::TextUnformatted(app.output.c_str());ui::PopTextWrapPos();
         }
     }

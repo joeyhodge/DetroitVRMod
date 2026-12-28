@@ -134,16 +134,74 @@ inline std::optional<std::array<Tile,2>> split_viewport(const VkViewport& v,cons
     return out;
 }
 
+// Scissors are in framebuffer coordinates, while the aperture vertices use
+// clipRight = scale*clipLeft + bias*W + translation. Bound 1/W over the
+// entire Vulkan depth interval, not just one guessed mirror distance.
+inline float inverse_near(const std::array<float,16>& p) noexcept {
+    if(!(std::abs(p[11])>.99f && std::abs(p[14])>1.e-7f)) return 0;
+    const float farBias=p[10]/p[11];
+    const float limit=std::max(-farBias/p[14],(1.f-farBias)/p[14]);
+    return std::isfinite(limit) && limit>0 ? limit : 0;
+}
+
+// Use only for the portal silhouette or a read-only IBL stencil that
+// excludes the background. Those tests, not the box, own the exact shape.
+// Leave a clipped edge open: the other lens can see beyond the base view.
+inline bool project_aperture(const VkViewport& v,const VkRect2D& c,VkRect2D area,
+                             const ClipRows& rows,float maxInvW,std::array<Tile,2>& tiles) noexcept {
+    if(!(maxInvW>0 && std::isfinite(maxInvW)) || rows.x[1]!=0 || rows.y[0]!=0 ||
+       !c.extent.width || !c.extent.height || c.offset.x<0 || c.offset.y<0 ||
+       area.offset.x<0 || area.offset.y<0) return false;
+    const auto axis=[&](float start,float size,int32_t from,uint32_t length,float base,float span,
+                        int32_t bound,uint32_t extent,float scale,float bias,float translation,
+                        int32_t& offset,uint32_t& count) {
+        const double low=std::min(start,start+size),len=std::abs(size);
+        const double dst=std::min(base,base+span),w=std::abs(span);
+        if(!(low>=0 && len>0 && low+len<=16384 && dst>=0 && w>0 && dst+w<=16384 &&
+             scale>.4f && scale<2.5f && std::isfinite(bias) && std::isfinite(translation) &&
+             double(from)<low+len && double(from)+length>low)) return false;
+        const double sign=size<0 ? -1. : 1.;
+        const double drift=sign*translation*maxInvW;
+        const auto map=[&](double t,double delta) {
+            return dst+.5*w*(1.+scale*(2.*(t-low)/len-1.)+sign*bias+delta);
+        };
+        const double lo=from<=low ? dst : std::floor(map(from,std::min(0.,drift)));
+        const double hi=double(from)+length>=low+len ? dst+w :
+            std::ceil(map(double(from)+length,std::max(0.,drift)));
+        const double a=std::max({lo,std::floor(dst),double(bound)});
+        const double b=std::min({hi,std::ceil(dst+w),double(bound)+extent});
+        if(!(a<b)) return false;
+        offset=int32_t(a);count=uint32_t(b-a);
+        return true;
+    };
+    const auto& r=tiles[1].viewport;
+    VkRect2D out{};
+    if(!axis(v.x,v.width,c.offset.x,c.extent.width,r.x,r.width,area.offset.x,area.extent.width,
+             rows.x[0],rows.x[2],rows.x[3],out.offset.x,out.extent.width) ||
+       !axis(v.y,v.height,c.offset.y,c.extent.height,r.y,r.height,area.offset.y,area.extent.height,
+             rows.y[1],rows.y[2],rows.y[3],out.offset.y,out.extent.height) ||
+       int64_t(tiles[0].scissor.offset.x)+tiles[0].scissor.extent.width>out.offset.x) return false;
+    tiles[1].scissor=out;
+    return true;
+}
+
+// The aperture mask and its lighting pass must agree on partial coverage,
+// including a scissor cropped only at the bottom of an inverted viewport.
+inline bool scissor_covers(const VkViewport& v,const VkRect2D& c,bool checkHeight) noexcept {
+    return c.offset.x<=v.x && int64_t(c.offset.x)+c.extent.width>=v.x+v.width &&
+           (!checkHeight || (c.offset.y<=std::min(v.y,v.y+v.height) &&
+            int64_t(c.offset.y)+c.extent.height>=std::max(v.y,v.y+v.height)));
+}
+
 // The IBL shader reconstructs both rays from a single full-width quad.
 // A partial desktop scissor, unlike that quad, belongs in BOTH tiles.
 // Move only the scissors, and never expand outside the active render area.
-enum class ReflectionClip { Full, Paired, Unverified };
+enum class ReflectionClip { Full, Paired, Projected, Unverified };
 inline ReflectionClip reflection_clip(const VkViewport& viewport, const VkRect2D& scissor,
-                                      VkRect2D area, std::array<Tile,2>& tiles) noexcept {
+                                      VkRect2D area, std::array<Tile,2>& tiles,
+                                      const ClipRows* rows=nullptr,float maxInvW=0) noexcept {
     const auto end=[](int32_t x,uint32_t size) {return int64_t(x)+size;};
-    if(scissor.offset.x<=viewport.x &&
-       end(scissor.offset.x,scissor.extent.width)>=viewport.x+viewport.width)
-        return ReflectionClip::Full;
+    if(scissor_covers(viewport,scissor,rows!=nullptr)) return ReflectionClip::Full;
     for(const auto& tile:tiles) {
         const auto& c=tile.scissor;
         if(!c.extent.width || !c.extent.height ||
@@ -154,8 +212,9 @@ inline ReflectionClip reflection_clip(const VkViewport& viewport, const VkRect2D
     }
     if(end(tiles[0].scissor.offset.x,tiles[0].scissor.extent.width)>tiles[1].scissor.offset.x)
         return ReflectionClip::Unverified;
+    const bool projected=rows && project_aperture(viewport,scissor,area,*rows,maxInvW,tiles);
     for(auto& tile:tiles) tile.viewport=viewport;
-    return ReflectionClip::Paired;
+    return projected ? ReflectionClip::Projected : ReflectionClip::Paired;
 }
 
 // Detroit may draw the world into a supersampled 16:9 attachment and

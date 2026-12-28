@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/StockLightMatch.hpp"
 
 #include <array>
 #include <cstddef>
@@ -16,12 +17,15 @@ struct StockEyeContinuity {
     using Views=std::array<Tiles,2>;
     struct Lighting {
         bool multiple{}, distinct{}, unknown{}, clipped{}, unverified{};
+        bool projected{};
+        StockLightMatch match{};
     };
     struct Stats {
         unsigned triples{},left{},right{},both{},crop_changes{},max_delta{};
         unsigned oscillating_left{},oscillating_right{},oscillating_both{},exposure_split{};
         unsigned multiple_ibl{}, distinct_ibl{}, unknown_ibl{}, clipped_ibl{}, unverified_ibl{};
         unsigned split_multiple_ibl{}, split_clipped_ibl{};
+        unsigned reprojected_ibl{},matched_checks{},matched_points{},matched_exposure{},unmatched_splits{};
     };
     struct Frame {
         uint64_t cut{},tick{};
@@ -60,13 +64,7 @@ struct StockEyeContinuity {
         for(auto& t:result) t/=64;
         return result;
     }
-    void observe(Frame now,const Grid& left,const Grid& right,Stats& stats) noexcept {
-        const bool adjacent=now.cut && last.cut==now.cut && last.tick && now.tick>last.tick &&
-            now.tick_stride==last.tick_stride && now.tick-last.tick==now.tick_stride &&
-            now.width==last.width && now.height==last.height;
-        const bool crop=last.x==now.x && last.y==now.y && last.crop_w==now.crop_w && last.crop_h==now.crop_h;
-        if(adjacent && !crop) ++stats.crop_changes;
-        const Views next{measure(left),measure(right)};
+    static bool broad_difference(const Views& next) noexcept {
         // Disparity moves objects between tiles. Flag only a broad signed
         // difference, not absolute pixel differences at silhouettes.
         unsigned brighter_left{},brighter_right{};
@@ -76,7 +74,16 @@ struct StockEyeContinuity {
             brighter_left+=diff>=8;
             brighter_right+=diff<=-8;
         }
-        const bool split=brighter_left>=27 || brighter_right>=27;
+        return brighter_left>=27 || brighter_right>=27;
+    }
+    void observe(Frame now,const Grid& left,const Grid& right,Stats& stats) noexcept {
+        const bool adjacent=now.cut && last.cut==now.cut && last.tick && now.tick>last.tick &&
+            now.tick_stride==last.tick_stride && now.tick-last.tick==now.tick_stride &&
+            now.width==last.width && now.height==last.height;
+        const bool crop=last.x==now.x && last.y==now.y && last.crop_w==now.crop_w && last.crop_h==now.crop_h;
+        if(adjacent && !crop) ++stats.crop_changes;
+        const Views next{measure(left),measure(right)};
+        const bool split=broad_difference(next);
         stats.exposure_split+=split;
         // Join the pre-overlay samples to this accepted camera's ticket,
         // not to an occasional atlas log line from a nearby frame.
@@ -88,6 +95,11 @@ struct StockEyeContinuity {
         stats.unverified_ibl+=light.unverified;
         stats.split_multiple_ibl+=split && light.multiple;
         stats.split_clipped_ibl+=split && light.clipped;
+        stats.reprojected_ibl+=light.projected;
+        stats.matched_checks+=light.match.reliable();
+        stats.matched_points+=light.match.points;
+        stats.matched_exposure+=light.match.split();
+        stats.unmatched_splits+=split && !light.match.reliable();
         std::array<uint64_t,2> now_up{},now_down{};
         if(adjacent && crop && primed) {
             ++stats.triples;

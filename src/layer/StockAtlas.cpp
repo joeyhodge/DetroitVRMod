@@ -36,11 +36,13 @@ struct Program {
     mv::Program multiview{};
     bool depth{},color{},blend{},cloth{};
     LightProgram light{};
+    PortalRead portal{};
 };
 struct Record {
     std::optional<VkViewport> viewport;
     std::optional<VkRect2D> scissor;
     Program p;
+    PortalStencil stencil;
     Ticket ticket;
     uint32_t draws{};
     mv::Count replaced{};
@@ -50,7 +52,7 @@ struct Record {
         if(ticket && ticket!=f) {ticket->conflict=true;f->conflict=true;}
         else {ticket=f;draws+=n;}
     }
-    void unset() {viewport.reset();scissor.reset();p={};}
+    void unset() {viewport.reset();scissor.reset();p={};stencil={};}
 };
 struct State {
     Api api;
@@ -283,6 +285,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
             auto replacement=s.variants.find(fs->first);
             if(replacement==s.variants.end() || p->pStages[1-vs].pSpecializationInfo) return;
             fragment=replacement->second;
+            if(s.passes.contains(p->renderPass)) prog.portal=PortalRead::inspect(*p);
         }
         if(prog.light==LightProgram::PortalMask) {
             // The aperture must follow the room's geometry, not the full
@@ -371,6 +374,10 @@ void scissor(VkCommandBuffer cb,const VkRect2D* c) noexcept {
         i->second.scissor.reset();
         if(c) i->second.scissor=*c;
     }
+}
+void stencil(VkCommandBuffer cb,VkDynamicState which,VkStencilFaceFlags faces,uint32_t value) noexcept {
+    std::scoped_lock guard(gate);
+    if(auto it=state.recordings.find(cb);it!=state.recordings.end()) it->second.stencil.set(which,faces,value);
 }
 void bind(VkCommandBuffer cb,VkPipeline p) noexcept {
     std::scoped_lock guard(gate);
@@ -474,13 +481,38 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     if(r.p.cloth) ++f->cloth;
     Raster raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
     raster.multiview=r.p.multiview;raster.stream=state.stream;
-    if(fullscreen) {
-        // Never nest the atlas gate and the resource ledger. Only the pinned
-        // IBL shader pair needs the active render area, not every world draw.
+    if(r.p.light==LightProgram::PortalMask && !scissor_covers(raster.v,raster.c,true)) {
+        guard.unlock();
+        const auto area=LayerState::instance().private_camera_resources().stock_color_target(cb).area;
+        project_aperture(raster.v,raster.c,area,f->rows,f->maxInvW,raster.tiles);
+    } else if(fullscreen) {
+        // Never nest the atlas gate and the resource ledger. Copy dynamic
+        // state before dropping the gate; a worker can rehash recordings.
+        const auto portal=r.p.portal;
+        const auto values=r.stencil;
+        const bool aperture=portal.aperture(values);
         guard.unlock();
         const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
-        const auto clip=reflection_clip(raster.v,raster.c,target.area,raster.tiles);
-        if(clip==ReflectionClip::Paired) {
+        const auto clip=reflection_clip(raster.v,raster.c,target.area,raster.tiles,
+            aperture && target.generation ? &f->rows : nullptr,f->maxInvW);
+        if(clip!=ReflectionClip::Full && stock_display_launch.load()==StockDisplayLaunch::NativeFrame) {
+            static std::atomic_uint clipNotes{};
+            if(clipNotes.load()<8 && clipNotes.fetch_add(1)<8) {
+                std::ostringstream note;
+                note<<"Native reflection: pair="<<f->pair<<" target="<<target.generation
+                    <<" projected="<<(clip==ReflectionClip::Projected)<<" aperture="<<aperture
+                    <<" test="<<portal.compare<<':'<<values.mask[0].value_or(portal.mask)
+                    <<':'<<values.ref[0].value_or(portal.ref)<<" invNear="<<f->maxInvW
+                    <<" viewport="<<raster.v.x<<':'<<raster.v.y<<':'<<raster.v.width<<':'<<raster.v.height;
+                const auto rect=[&](const VkRect2D& c) {
+                    note<<c.offset.x<<':'<<c.offset.y<<':'<<c.extent.width<<':'<<c.extent.height;
+                };
+                note<<" original=";rect(raster.c);note<<" area=";rect(target.area);
+                note<<" left=";rect(raster.tiles[0].scissor);note<<" right=";rect(raster.tiles[1].scissor);
+                log::write(log::Level::Info,note.str());
+            }
+        }
+        if(clip==ReflectionClip::Paired || clip==ReflectionClip::Projected) {
             // Same fullscreen variant and probe constants, disjoint scissors.
             raster.left=raster.offset;
             raster.fullscreen=false;

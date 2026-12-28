@@ -1,8 +1,70 @@
 #pragma once
 
 #include <vulkan/vulkan_core.h>
+#include <array>
+#include <optional>
 
 namespace detroitvr::atlas {
+
+// The pinned IBL pair has both a background and an aperture pipeline.
+// Never expand the scissor on a draw that could shade cleared stencil.
+struct PortalStencil {
+    using Faces=std::array<std::optional<uint32_t>,2>;
+    Faces mask{},ref{};
+    void set(VkDynamicState which,VkStencilFaceFlags faces,uint32_t value) noexcept {
+        if(which!=VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK && which!=VK_DYNAMIC_STATE_STENCIL_REFERENCE) return;
+        auto& field=which==VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK ? mask : ref;
+        if(faces&VK_STENCIL_FACE_FRONT_BIT) field[0]=value;
+        if(faces&VK_STENCIL_FACE_BACK_BIT) field[1]=value;
+    }
+};
+struct PortalRead {
+    VkCompareOp compare{VK_COMPARE_OP_NEVER};
+    bool dynamicMask{},dynamicRef{};
+    uint32_t mask{},ref{};
+    static PortalRead inspect(const VkGraphicsPipelineCreateInfo& p) noexcept {
+        const auto* z=p.pDepthStencilState;
+        const auto* d=p.pDynamicState;
+        if(!z || z->pNext || !z->stencilTestEnable || z->depthTestEnable || z->depthWriteEnable ||
+           !d || (d->dynamicStateCount && !d->pDynamicStates)) return {};
+        const auto reads=[](const VkStencilOpState& f) {
+            return (f.compareOp==VK_COMPARE_OP_EQUAL || f.compareOp==VK_COMPARE_OP_NOT_EQUAL) &&
+                   f.passOp==VK_STENCIL_OP_KEEP && f.failOp==VK_STENCIL_OP_KEEP &&
+                   f.depthFailOp==VK_STENCIL_OP_KEEP;
+        };
+        if(!reads(z->front) || !reads(z->back) || z->front.compareOp!=z->back.compareOp) return {};
+        PortalRead out{z->front.compareOp};
+        for(uint32_t i=0;i<d->dynamicStateCount;++i) {
+            switch(d->pDynamicStates[i]) {
+            case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: out.dynamicMask=true;break;
+            case VK_DYNAMIC_STATE_STENCIL_REFERENCE: out.dynamicRef=true;break;
+            case VK_DYNAMIC_STATE_VIEWPORT: case VK_DYNAMIC_STATE_SCISSOR:
+            case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK: case VK_DYNAMIC_STATE_DEPTH_BIAS:
+            case VK_DYNAMIC_STATE_BLEND_CONSTANTS: break;
+            default:return {};
+            }
+        }
+        if(!out.dynamicMask) {
+            if(z->front.compareMask!=z->back.compareMask) return {};
+            out.mask=z->front.compareMask;
+        }
+        if(!out.dynamicRef) {
+            if(z->front.reference!=z->back.reference) return {};
+            out.ref=z->front.reference;
+        }
+        return out;
+    }
+    bool aperture(const PortalStencil& current) const noexcept {
+        if(compare!=VK_COMPARE_OP_EQUAL && compare!=VK_COMPARE_OP_NOT_EQUAL) return false;
+        for(unsigned i=0;i<2;++i) {
+            if((dynamicMask && !current.mask[i]) || (dynamicRef && !current.ref[i])) return false;
+            const auto m=(dynamicMask ? *current.mask[i] : mask)&0xffu;
+            const auto r=(dynamicRef ? *current.ref[i] : ref)&m;
+            if(!m || (compare==VK_COMPARE_OP_EQUAL)!=(r!=0)) return false;
+        }
+        return true;
+    }
+};
 
 // Both passes use the same XYZ silhouette and replace stencil on depth
 // success. Only one writes Z. Preserve dynamic stencil masks and reference.

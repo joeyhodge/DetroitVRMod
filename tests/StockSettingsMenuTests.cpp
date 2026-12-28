@@ -170,11 +170,21 @@ int main(int argc, char** argv) {
         flat[370*extent.width+160]==0xffebe365,"marker input row selected");
     for(size_t y=88;y<650;++y)
         for(size_t x=884;x<896;++x) require(flat[y*extent.width+x]==0xff22160a,"marker help right edge");
+    const auto previousRoute=stock_display_launch.exchange(StockDisplayLaunch::NativeHeadset);
+    input.hud.native_plane=1;
+    panel.update(input,StockFraming::Full);
+    const auto nativeChoice=wait_image(panel,shared);
+    require(panel.paint(nativeChoice,mono,1,VK_FORMAT_R8G8B8A8_UNORM,extent,scene) &&
+        flat[370*extent.width+160]==0xffebe365,"Native reading plane row selected");
+    for(size_t y=88;y<650;++y)
+        for(size_t x=884;x<896;++x) require(flat[y*extent.width+x]==0xff22160a,"Native prompt help right edge");
+    stock_display_launch=previousRoute;
+    input.hud.native_plane=0;
     input.page=LiveControls::Page::Camera;
     input.row=LiveControls::Row::Travel;
     input.camera={-4,-5,-10,10};
     panel.update(input,StockFraming::Full);
-    const auto camera=wait_image(panel,shared);
+    const auto camera=wait_image(panel,nativeChoice);
     require(panel.paint(camera,mono,1,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),"camera controls");
     input.page=LiveControls::Page::Profiles;
     input.row=LiveControls::Row::Duration;

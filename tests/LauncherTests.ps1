@@ -218,6 +218,15 @@ $lights=$quiet.Replace('reboundR=0','reboundR=1').Replace('flickerBoth=0','flick
 $alerts=@(Get-DetroitStockObservations $lights $state)
 if ($alerts.Count -ne 3 -or $alerts[0] -notlike '*right 1*' -or $alerts[1] -notlike '*both 2*' -or
     $alerts[2] -notlike '*10 samples*' -or (Get-DetroitStockObservations $lights $state)) {throw 'Incorrect visual alerts'}
+$raw=$quiet.Replace('exposureSplit=0','exposureSplit=10')
+if (Get-DetroitStockObservations "$raw matchedExposure=0 unmatchedSplits=0" @{}) {throw 'Parallax reported as exposure'}
+$checks=@{}
+if ((Get-DetroitStockObservations "$raw matchedExposure=0 unmatchedSplits=3" $checks) -notlike '*3 samples without*') {
+    throw 'Uncertain matches need a separate warning'
+}
+if ((Get-DetroitStockObservations "$quiet matchedExposure=2 unmatchedSplits=0" $checks) -notlike '*scene details*2 samples*') {
+    throw 'Matched alert hidden by an earlier inconclusive sample'
+}
 $guard='Native MV batch: opaque cap=0 cacheErrors=0 gpuOk=28 gpuFallback=0 poolCap=1'
 if (@(Get-DetroitStockObservations $guard $state).Count -ne 2 -or (Get-DetroitStockObservations $guard $state)) {
     throw 'Missing or duplicate guard/cache notice'

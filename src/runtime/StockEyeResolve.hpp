@@ -51,10 +51,11 @@ struct Shape {
     uint32_t pitch{},stride{},left0{},right0{},width{},height{},dst_width{},reuse{};
     uint32_t vignette{},clarity{};
     uint32_t motion{},weight{},contrast{},strip[2]{};
+    uint32_t native_light{};
     bool operator==(const Shape&) const = default;
     void subtitles(uint32_t left,uint32_t right,uint32_t level) noexcept {
         contrast=strip[0]=strip[1]=0;
-        if(!pitch || !height || !left || !right || !level || level>3) return;
+        if(!pitch || !height || !left || !right || (!level && !native_light) || level>3) return;
         const uint32_t full=stride/pitch, crop=left0/pitch;
         auto pixels=[&](uint32_t y){return (y*full+32767u)/65535u;};
         const auto band=[&](uint32_t normalized) -> uint32_t {
@@ -81,7 +82,7 @@ struct Shape {
     }
 };
 
-static_assert(sizeof(Shape)==60);
+static_assert(sizeof(Shape)==64);
 struct History {
     Shot last{};
     Shape layout{};

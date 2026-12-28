@@ -11,7 +11,7 @@ layout(push_constant) uniform Shape {
     uint pitch, stride, left0, right0;
     uint width, height, dstWidth, reuse;
     uint vignette, clarity;
-    uint motion, weight, contrast, strip[2];
+    uint motion, weight, contrast, strip[2], nativeLight;
 } s;
 
 vec4 fetch(uint base, int x) {
@@ -66,7 +66,7 @@ void main() {
     uint dst=t.z*s.stride+t.y*s.dstWidth+t.x;
     vec4 now;
     vec3 west,east,north,south;
-    bool neighborhood=s.clarity!=0 || (s.motion!=0 && s.reuse!=0);
+    bool neighborhood=s.clarity!=0 || ((s.nativeLight!=0 || s.motion!=0) && s.reuse!=0);
     if(s.width==s.dstWidth) {
         int x=int(t.x);
         now=fetch(row,x);
@@ -91,6 +91,14 @@ void main() {
             west=mix(a,b,f).rgb;east=mix(c,d,f).rgb;
         }
     }
+    // Use *current* neighbors to veto history around edges, not as blur
+    // taps. Measure before sharpening or the comfort vignette.
+    float flatness=0.0;
+    if(s.nativeLight!=0 && s.reuse!=0) {
+        float edge=max(max(maxError(west-now.rgb),maxError(east-now.rgb)),
+                       max(maxError(north-now.rgb),maxError(south-now.rgb)));
+        flatness=1.0-smoothstep(0.015,0.055,edge);
+    }
     if(s.clarity!=0) now.rgb=detail(now.rgb,west,east,north,south);
     // Grade once, prior to the history comparison. Re-blending a mask
     // after history would progressively darken the corners.
@@ -107,7 +115,8 @@ void main() {
         now.rgb*=1.0-darken*(1.0-smoothstep(.58,.9,min(now.r,min(now.g,now.b))));
     }
     if(s.reuse!=0 && !text) {
-        vec3 prev=unpackUnorm4x8(oldColor[dst]).rgb;
+        vec4 old=unpackUnorm4x8(oldColor[dst]);
+        vec3 prev=old.rgb;
         if(s.motion!=0) {
             vec3 low=min(now.rgb,min(min(west,east),min(north,south)));
             vec3 high=max(now.rgb,max(max(west,east),max(north,south)));
@@ -116,7 +125,20 @@ void main() {
         float delta=maxError(prev-now.rgb);
         float confidence=1.0-smoothstep(0.018,0.063,delta);
         float amount=s.weight==2u ? .2 : s.weight==3u ? .48 : .36;
-        now.rgb+=clamp(prev-now.rgb,vec3(-0.028),vec3(0.028))*(amount*confidence);
+        vec3 correction=clamp(prev-now.rgb,vec3(-0.028),vec3(0.028))*(amount*confidence);
+        if(s.nativeLight!=0) {
+            // Moderate alternating illumination used to fall outside the
+            // color rejection window. Only its common luminance component
+            // may get the wider window; do not borrow chroma or another eye.
+            vec3 change=old.rgb-now.rgb;
+            float luma=dot(change,vec3(0.25,0.5,0.25));
+            float neutral=1.0-smoothstep(0.006,0.021,maxError(change-vec3(luma)));
+            float light=flatness*neutral*(1.0-smoothstep(0.061,0.095,maxError(change)));
+            vec3 scalar=vec3(clamp(luma,-0.046,0.046)*amount);
+            correction=mix(correction,scalar,light);
+            if(old.a!=now.a) correction=vec3(0);
+        }
+        now.rgb+=correction;
     }
     color[dst]=packUnorm4x8(now);
 }

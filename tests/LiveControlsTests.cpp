@@ -163,6 +163,15 @@ void rendering_controls() {
     invalid=encoded;
     invalid.replace(invalid.rfind(" 3 1\n"),4," 3 257");
     require(!preferences::decode(invalid),"invalid shared marker flag rejected before narrowing");
+    h.native_plane=1;
+    const auto plane=preferences::encode(advanced);
+    require(plane.starts_with("DetroitVR-7 ") && preferences::decode(plane)==advanced,
+            "independent Native plane in a saved slot with shared Sync markers");
+    invalid=plane;
+    invalid.replace(invalid.rfind(" 1\n"),2," 17");
+    require(!preferences::decode(invalid),"reject truncated flag values before bit packing");
+    h.native_plane=0;
+    require(preferences::encode(advanced)==encoded,"default plane keeps legacy format");
     press(C::Down);
     require(press(C::Select).camera==StockCameraTuning{},"comfort reset");
     require(press(C::NextPage).page==C::Page::Detail,"detail page");
@@ -413,6 +422,15 @@ int main() {
                 "choice zoom bounded and reset without changing depth");
         tap(C::Down);
         require(tap(C::Right).hud.shared_markers==1,"shared marker input opt-in");
+        const auto nativeTap=[&](uint32_t k) {
+            c.poll({true},true,0,true);
+            return c.poll({true,false,false,k},true,0,true);
+        };
+        const auto plane=nativeTap(C::Right);
+        require(plane.hud.native_plane && plane.hud.shared_markers && plane.hud_changed,
+                "Native HUD plane is independent of shared input");
+        require(!nativeTap(C::Select).hud.native_plane && c.preferences().current.hud.shared_markers,
+                "reset only the current route");
         tap(C::Down);
         auto x=tap(C::Right);
         require(x.read_boost==1 && x.hud.hud_scale==0 && x.hud.reading(true,x.read_boost).hud_scale==1 &&

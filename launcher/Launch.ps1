@@ -496,9 +496,14 @@ function Get-DetroitStockObservations {
         $State.FlickerSeen=$true
         "Brightness: alternating tiles (left $($Matches[1]), right $($Matches[2]), both $($Matches[3])). Motion can also cause this."
     }
-    if (!$State.SplitSeen -and $Line -match ' exposureSplit=([1-9]\d*)\b') {
+    if (!$State.MatchedSplitSeen -and $Line -match ' matchedExposure=([1-9]\d*)\b') {
+        $State.MatchedSplitSeen=$true
+        "Brightness: corresponding scene details differ across eyes on $($Matches[1]) samples. Check the lighting."
+    }
+    if (!$State.SplitSeen -and ($Line -match ' unmatchedSplits=([1-9]\d*)\b' -or
+        ($Line -notmatch ' unmatchedSplits=' -and $Line -match ' exposureSplit=([1-9]\d*)\b'))) {
         $State.SplitSeen=$true
-        "Brightness: broad eye-to-eye difference on $($Matches[1]) samples. Check the scene and lighting."
+        "Brightness: broad screen difference on $($Matches[1]) samples without reliable scene matches. Parallax is possible."
     }
     if ($Line -match ' menuOpens=(\d+) menuRequested=([01]) menuPairs=(\d+) menuQuadUploads=(\d+)\b') {
         $opened = [long]$Matches[1] -gt 0

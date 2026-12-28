@@ -269,8 +269,10 @@ even if you disable both stick shortcuts.
   **Sync / AFR marker input** defaults to Per eye. Try Shared if a prompt is
   doubled but looks clear through either eye alone. It places identical input
   on a common two-metre plane. Switch back to Per eye if the game is already
-  supplying different positions. Native ignores this switch and projects
-  from depth for each eye. Enter / A restores a row's default.
+  supplying different positions. **Native prompts** is independent. It
+  defaults to World depth; HUD plane uses the reading distance under Detail
+  for binocular placement while retaining the two original depth lookups.
+  Enter / A restores a row's default.
   LB or right mouse boost adds 10% or 20% to recognized screen HUD size only
   while held (120% total cap). It does not activate investigation for you or
   enlarge arbitrary scene geometry. Reset reading / text also resets the two
@@ -342,8 +344,33 @@ Save before switching runtimes. **Profiles** can export an `.ini` backup and
 import one for review. Save or launch to apply it. Quit the game before editing.
 The launcher refuses to replace changed or unreadable headset preferences.
 `Desktop.ini` stores launch choices only. The shortcuts ignore it. Keep the
-previous build and preferences together; version 4 settings may not be
-readable in older builds. There is no need to copy new profiles back.
+previous build and preferences together. r147 reads versions 1-6 and writes
+version 7 only if Native HUD plane prompts are enabled in the current or
+a saved slot. Don't copy version 7 preferences back to r146.
+
+## Checking interactions
+
+For a prompt such as TAKE, leave Marker depth at Original and start at
+100% prompt size. If the prompt is single with either eye closed but
+double with both open, try **Reading > Native prompts > HUD plane**.
+The desktop equivalent is **HUD & text > Native prompts on HUD plane**.
+World depth remains the default. The plane option changes the separation
+of recognized labels, not the scene, game cursor, hit tests or occlusion
+samples. It can move a label away from the depth of the object. For
+Synced or AFR try Shared instead; the two settings are independent.
+
+Once a label is single, try **Choices + prompts** at 120% and then 140%.
+This scales around the viewing direction. If a peripheral prompt moves
+off screen, return to 100%. HUD scale changes screen-space hints, not
+world markers. The LB / right-click boost only acts while held.
+
+If a label appears twice in a single eye, or an analysis counter never
+appears, do not try to compensate with marker depth. Record the chapter,
+checkpoint, rendering mode and approximate time. Distinguish the unmodded
+flat game from the live desktop mirror. The per-session `detroitvr.log`
+includes sampled `Native graded HUD:` records for program, mask, indexed
+subrange and whether the draw was paired. This is not a pixel capture;
+it cannot prove a particular word was visible in both eyes.
 
 ## Persistence and diagnostics
 

@@ -21,7 +21,8 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
-    const bool v6=version=="DetroitVR-6";
+    const bool v7=version=="DetroitVR-7";
+    const bool v6=v7 || version=="DetroitVR-6";
     const bool v5=v6 || version=="DetroitVR-5";
     const bool v4=v5 || version=="DetroitVR-4";
     if((version!="DetroitVR-1" && version!="DetroitVR-2" && version!="DetroitVR-3" && !v4) ||
@@ -78,6 +79,11 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
                 *value=int8_t(field);
             }
         }
+        if(v7) {
+            int plane;
+            if(!(in>>plane) || plane<0 || plane>1) return false;
+            s.hud.native_plane=int8_t(plane);
+        }
         return s.valid();
     };
     if(!read(p.current)) return {};
@@ -103,12 +109,14 @@ inline std::string encode(const StockPreferences& p) {
         return s.camera.yaw || s.camera.lateral || s.camera.dolly || s.camera.hud_depth ||
                s.camera.bump || s.detail!=StockDetail{};
     };
-    const bool v6=extra(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extra);
+    const auto plane=[](const StockPreset& s) {return s.hud.native_plane!=0;};
+    const bool v7=plane(p.current) || std::any_of(p.saved.begin(),p.saved.end(),plane);
+    const bool v6=v7 || extra(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extra);
     const bool v5=v6 || markers(p.current) || std::any_of(p.saved.begin(),p.saved.end(),markers);
     const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " : v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
+       <<(v7 ? "DetroitVR-7 " : v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " : v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
        <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
     if(mask || scaled) out<<"render "<<mask<<'\n';
@@ -126,6 +134,7 @@ inline std::string encode(const StockPreferences& p) {
         if(v6) out<<' '<<int(s.camera.yaw)<<' '<<int(s.camera.lateral)<<' '<<int(s.camera.dolly)
                   <<' '<<int(s.camera.hud_depth)<<' '<<int(s.camera.bump)<<' '<<int(s.detail.sharp)
                   <<' '<<int(s.detail.stability)<<' '<<int(s.detail.contrast)<<' '<<int(s.detail.inspect_zoom);
+        if(v7) out<<' '<<int(s.hud.native_plane);
         out<<'\n';
     };
     write(p.current);

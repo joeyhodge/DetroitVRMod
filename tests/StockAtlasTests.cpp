@@ -356,12 +356,70 @@ int main(int argc,char** argv) {
         }
         CHECK(reflection_clip(vp,full,{},*tiles)==ReflectionClip::Full);
         CHECK(reflection_clip(vp,{{0,8},{1904,800}},full,*tiles)==ReflectionClip::Full);
+        // The mask and its IBL pass must reconstruct the same rows. Without a
+        // verified aperture, a full-width quad retains Detroit's vertical clip.
+        for(auto v:{vp,VkViewport{0,0,1850,1041,0,1}}) {
+            const VkRect2D bottom{{0,0},{1850,800}};
+            CHECK(scissor_covers(v,full,true));
+            CHECK(scissor_covers(v,{{0,0},{1904,1060}},true));
+            CHECK(!scissor_covers(v,bottom,true));
+            CHECK(!scissor_covers(v,{{0,1},{1850,1040}},true));
+            CHECK(!scissor_covers(v,{{0,0},{1850,1040}},true));
+            ClipRows vertical{{1,0,0,0},{0,1,v.height<0 ? -.04f : .04f,0}};
+            auto mask=split_viewport(v,bottom,full.extent);
+            CHECK(mask);
+            auto light=*mask;
+            CHECK(reflection_clip(v,bottom,full,light)==ReflectionClip::Full);
+            CHECK(project_aperture(v,bottom,full,vertical,10,*mask));
+            CHECK(reflection_clip(v,bottom,full,light,&vertical,10)==ReflectionClip::Projected);
+            CHECK(light.front().scissor.extent.height==800 && light.back().scissor.offset.y==0 &&
+                  light.back().scissor.extent.height==821 &&
+                  mask->back().scissor.extent.height==light.back().scissor.extent.height);
+        }
         const VkViewport high{0,0,2560,1440,0,1};
         const VkRect2D edge{{2161,100},{399,900}};
         auto corner=split_viewport(high,edge,{2560,1440});
         CHECK(corner && reflection_clip(high,edge,{{0,0},{2560,1440}},*corner)==ReflectionClip::Paired);
         CHECK((*corner)[0].scissor.offset.x==1080 && (*corner)[1].scissor.offset.x==2360 &&
               (*corner)[1].scissor.extent.width==200 && (*corner)[0].viewport.width==2560);
+        // The Hostage, elevator cut. At infinity the other lens is already
+        // 224 px left of the copied box; eye translation moves it farther.
+        const VkRect2D aperture{{776,455},{33,19}};
+        ClipRows shift{{1,0,-.485025f,-.0577753f},{0,1,0,0}};
+        auto projected=split_viewport(vp,aperture,full.extent);
+        CHECK(projected && reflection_clip(vp,aperture,full,*projected,&shift,100)==ReflectionClip::Projected);
+        CHECK(projected->front().scissor.offset.x==388 && projected->front().scissor.extent.width==17);
+        const auto& r=projected->back();
+        CHECK(r.viewport.x==0 && r.viewport.width==1850 && r.scissor.offset.x==925 &&
+              r.scissor.extent.width==181 && r.scissor.offset.y==455 && r.scissor.extent.height==19);
+        for(double inv:{0.,.4,2.,5.,100.}) for(double x:{776.,808.999}) {
+            const double pixel=.5*x+462.5*(shift.x[2]+shift.x[3]*inv);
+            CHECK(pixel<0 || (pixel>=0 && pixel<r.scissor.extent.width));
+        }
+        // Off-center negative-height viewport, vertical disparity and
+        // nonidentical lens scales. Check containment at both depth ends.
+        const VkViewport off{11,1045,1851,-1041,0,1};
+        const VkRect2D region{{11,4},{1851,1041}};
+        shift={{1.1f,0,.125f,.03f},{0,.97f,.04f,.01f}};
+        auto odd=split_viewport(off,aperture,{1904,1060});
+        CHECK(odd && project_aperture(off,aperture,region,shift,4,*odd));
+        const auto rect=odd->back().scissor;
+        for(double inv:{0.,4.}) for(double x:{776.,809.}) for(double y:{455.,474.}) {
+            const double u=937+462.5*(1+(2*(x-11)/1851-1)*1.1+.125+.03*inv);
+            const double v=1045-520.5*(1+(2*(1045-y)/1041-1)*.97+.04+.01*inv);
+            CHECK(u>=rect.offset.x && u<=rect.offset.x+rect.extent.width &&
+                  v>=rect.offset.y && v<=rect.offset.y+rect.extent.height);
+        }
+        CHECK(!project_aperture(off,aperture,{},shift,4,*odd));
+        shift.x[3]=NAN;
+        CHECK(!project_aperture(off,aperture,region,shift,4,*odd));
+        CHECK(odd->back().scissor.offset.x==rect.offset.x && odd->back().scissor.extent.width==rect.extent.width);
+        std::array<float,16> p{};
+        CHECK(!inverse_near(p));
+        p[11]=-1;p[14]=.125f;
+        CHECK(inverse_near(p)==8);
+        p[10]=-1;p[14]=-.125f;
+        CHECK(inverse_near(p)==8);
         Frame evidence;
         evidence.observe_ibl(17,ReflectionClip::Full);
         evidence.observe_ibl(17,ReflectionClip::Paired);
@@ -370,6 +428,83 @@ int main(int argc,char** argv) {
         CHECK(evidence.unknownIblImage && !evidence.distinctIblImage && evidence.unknownIblClip);
         evidence.observe_ibl(31,ReflectionClip::Full);
         CHECK(evidence.firstIblImage==17 && evidence.distinctIblImage);
+        evidence.observe_ibl(31,ReflectionClip::Projected);
+        CHECK(evidence.projectedIbl && evidence.pairedIblClip);
+    }
+    {
+        VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        ds.stencilTestEnable=true;
+        ds.front.compareOp=ds.back.compareOp=VK_COMPARE_OP_EQUAL;
+        VkDynamicState dyn[]{VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+        VkPipelineDynamicStateCreateInfo d{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        d.dynamicStateCount=2;d.pDynamicStates=dyn;
+        VkGraphicsPipelineCreateInfo p{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        p.pDepthStencilState=&ds;p.pDynamicState=&d;
+        PortalStencil current;
+        auto policy=PortalRead::inspect(p);
+        CHECK(!policy.aperture(current));
+        current.set(dyn[0],VK_STENCIL_FACE_FRONT_AND_BACK,0x81);
+        current.set(dyn[1],VK_STENCIL_FACE_FRONT_BIT,1);
+        CHECK(!policy.aperture(current));
+        current.set(dyn[1],VK_STENCIL_FACE_BACK_BIT,1);
+        CHECK(policy.aperture(current));
+        current.set(dyn[0],VK_STENCIL_FACE_FRONT_AND_BACK,0x80);
+        CHECK(!policy.aperture(current));
+        ds.front.compareOp=ds.back.compareOp=VK_COMPARE_OP_NOT_EQUAL;
+        CHECK(PortalRead::inspect(p).aperture(current));
+        ds.front.failOp=VK_STENCIL_OP_REPLACE;
+        CHECK(!PortalRead::inspect(p).aperture(current));
+        ds.front=ds.back;dyn[0]=VK_DYNAMIC_STATE_STENCIL_OP;
+        CHECK(!PortalRead::inspect(p).aperture(current));
+        d.dynamicStateCount=0;
+        ds.front.compareMask=ds.back.compareMask=1;
+        CHECK(PortalRead::inspect(p).aperture({}));
+        ds.depthWriteEnable=true;
+        CHECK(!PortalRead::inspect(p).aperture({}));
+    }
+    {
+        using Monitor=StockEyeContinuity;
+        constexpr unsigned width=512,height=129,pitch=1056;
+        std::vector<std::byte> source(4*pitch*height);
+        auto* l=source.data()+12;
+        auto* r=l+width*4;
+        const auto run=[&](int step,float y=0.f) {
+            for(unsigned j=0;j<32;++j) {
+                const size_t row=(2*j+1)*height/64*pitch;
+                unsigned noise=317*j+49;
+                for(unsigned i=0;i<width;++i) {
+                    noise=noise*1664525+1013904223;
+                    const unsigned disparity=96+8*(j%4);
+                    const auto value=40+(noise>>25);
+                    for(int c=0;c<3;++c) {
+                        l[4*(row+i)+c]=std::byte(value);
+                        if(i>=disparity) r[4*(row+i-disparity)+c]=std::byte(value+step);
+                    }
+                }
+            }
+            return StockLightMatch::measure<32>(l,r,width,height,pitch,{1,0,-.375f,-.05f},{0,1,y,0},10.f);
+        };
+        auto m=run(0);
+        CHECK(m.reliable() && !m.split() && m.points>80);
+        m=run(20);
+        CHECK(m.split() && m.right_brighter>=80);
+        m=run(-12);
+        CHECK(m.split() && m.left_brighter>=80);
+        CHECK(!run(0,.02f).reliable());
+        std::fill(source.begin(),source.end(),std::byte{90});
+        CHECK(!StockLightMatch::measure<32>(l,r,width,height,pitch,{1,0,0,-.05f},{0,1,0,0},10.f).reliable());
+        Monitor monitor;
+        Monitor::Frame candidate{1,1,1024,height,width,height,0,0,1};
+        Monitor::Stats stats;
+        Monitor::Grid a{},b{};
+        b.fill(std::byte{30});
+        monitor.observe(candidate,a,b,stats);
+        candidate.lighting.match=m;candidate.lighting.projected=true;
+        monitor.observe(candidate,a,a,stats);
+        candidate.lighting.match=run(0);
+        monitor.observe(candidate,a,b,stats);
+        CHECK(stats.exposure_split==2 && stats.unmatched_splits==1 && stats.matched_checks==2 &&
+              stats.matched_exposure==1 && stats.reprojected_ibl==2);
     }
     vp.width=vp.height=1024;CHECK(!split_viewport(vp,sc,{1904,1041}));
     {
@@ -558,6 +693,31 @@ int main(int argc,char** argv) {
         adjust_marker_tiles(frame,*divided,adjusted);
         CHECK((*divided)[0].viewport.width==925 && (*divided)[1].viewport.width==925);
         frame.lenses=before;
+    }
+    {
+        // Scaleform subpanel in a graded, odd-width render surface. The
+        // original scissor is not a screen rectangle in either eye anymore.
+        VkViewport v{0,0,1851,1041,0,1};
+        VkRect2D area{{0,0},{1851,1041}}, mask{{744,451},{375,116}};
+        auto& a=frame.lenses[0];
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,mask));
+        CHECK(!stock_hud_draw(a,StockHudKind::Strip,area,v,mask,true));
+        CHECK(!stock_hud_draw(a,StockHudKind::None,area,v,mask,true));
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,{{1800,0},{52,200}},true));
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,{{0,0},{0,120}},true));
+        CHECK(!stock_hud_draw(a,StockHudKind::Screen,area,v,{{0,-1},{320,99}},true));
+        auto panel=stock_hud_draw(a,StockHudKind::Screen,area,v,mask,true);
+        CHECK(panel && panel->clip && panel->clip->original.offset.x==744);
+        auto packed=pack_hud(frame,*panel);
+        CHECK(packed);
+        for(int i=0;i<2;++i) {
+            const auto& [vp,sc]=packed->tiles[i];
+            CHECK(sc.offset.x>=i*926 && sc.offset.x+sc.extent.width<=i*926+925);
+            CHECK(sc.offset.x==int(std::floor(vp.x+744.f/1851*vp.width)));
+            CHECK(sc.offset.y==int(std::floor(vp.y+451.f/1041*vp.height)));
+            CHECK(sc.offset.x+sc.extent.width==int(std::ceil(vp.x+1119.f/1851*vp.width)));
+            CHECK(sc.offset.y+sc.extent.height==int(std::ceil(vp.y+567.f/1041*vp.height)));
+        }
     }
     for(auto kind:{StockHudKind::Screen,StockHudKind::Strip}) {
         VkViewport viewport{0,0,1850,1041,0,1};

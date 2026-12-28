@@ -186,6 +186,9 @@ struct Session {
         }
         auto detected=profile_id(output);
         if(result || (task==Task::Detect && detected.empty())) {
+            if(launch_script_block(output)!=ScriptBlock::None) {
+                note("PowerShell blocked Launch.ps1 before the check ran. See Diagnostics.",true);return;
+            }
             note("Check failed. See Diagnostics for the original message.",true);return;
         }
         if(task==Task::Detect && (detected!=id || !profile.dirty())) {

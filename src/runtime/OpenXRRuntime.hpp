@@ -686,6 +686,7 @@ private:
         void record(std::chrono::nanoseconds elapsed) noexcept;
     } m_stock_delivery_budget;
     std::wstring m_simulator_stop_file;
+    unsigned m_clipped_samples{};
     std::shared_ptr<std::atomic_bool> m_simulator_stop_signal;
     std::chrono::steady_clock::time_point m_stock_pose_interest_until{};
     std::chrono::steady_clock::time_point m_stock_retry_interest{};

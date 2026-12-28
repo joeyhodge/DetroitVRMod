@@ -4222,6 +4222,12 @@ PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_tar
            a.image.subresource.layerCount!=1) return {};
         return {scope->area,a.image.image_generation};
     }
+    // A depth-only aperture can share the same scissor correction, but
+    // must never become evidence for a color-producing reflection draw.
+    for(const auto& a:scope->attachments)
+        if(a.roles==DepthStencil && a.image.image_generation && !a.image.swapchain &&
+           a.image.samples==VK_SAMPLE_COUNT_1_BIT && a.image.subresource.layerCount==1)
+            return {scope->area,0};
     return {};
 } catch(...) {return {};}
 
@@ -4237,6 +4243,9 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     if(slot->owner.load(std::memory_order_acquire)==cb) {
         recording=slot->narrow;
         if(!recording || !recording->hud.active || (!sample && !indexed && !recording->hud.strip)) return {};
+        // On a headset retain the fast rejection path for unrelated draws.
+        // Periodically sample unknown programs too, without GPU readback.
+        if(sample && mode==StockDisplayLaunch::NativeHeadset && (recording->hud.lens.pair&31u)) sample=nullptr;
         const auto hint=bound_raster_hint(*slot);
         if(!sample && hint.handle && hint.hud_candidate!=(indexed ? StockHudKind::Screen : StockHudKind::Strip) &&
             !(!indexed && hint.hud_candidate==StockHudKind::CachedStrip && recording->hud.lens.eye==1) &&

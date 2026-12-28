@@ -3267,17 +3267,27 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         stock_synced_sequential=false;
     }
     const auto original_route=stock_display_launch.load();
-    for(auto route:{StockDisplayLaunch::NativeFrame,StockDisplayLaunch::NativeHeadset}) {
+    for(auto route:{StockDisplayLaunch::NativeFrame,StockDisplayLaunch::NativeHeadset}) for(bool plane:{false,true}) {
         stock_display_launch=route;
         dispatch();
-        r.stock_hud_place(cb,{90,0,.62f,.5f,2.f,2.f});
+        StockHudLens left{90,0,.62f,.5f,2.f,2.f};
+        left.tuning.native_plane=int8_t(plane);
+        r.stock_hud_place(cb,left);
+        const VkRect2D mask{{745,455},{410,126}};
+        enter(scene,screen);
+        r.set_scissors(cb,0,{&mask,1});
+        const auto subpanel=r.stock_hud_raster(cb,true,24);
+        check(subpanel && subpanel->kind==StockHudKind::Screen && subpanel->clip &&
+            subpanel->clip->original.offset.x==745 && subpanel->clip->adjusted.offset.x!=745,
+            "captured Scaleform pipeline admits a bounded panel mask on the graded image");
+        r.end_render_pass(cb);
         for(auto p:objectives) {
             enter(other,p);check(!r.stock_hud_raster(cb,true,30),"no marker on ungraded image");r.end_render_pass(cb);
             enter(scene,p);
             const auto native=r.stock_hud_raster(cb,true,30);
             check(native && native->kind==StockHudKind::Marker && native->pair==90 && native->clip &&
                 native->adjusted.x==0 && native->adjusted.width==1920,
-                "packed marker needs both depth tiles even with comfort shift disabled");
+                "both world and reading plane markers still use both depth tiles");
             r.end_render_pass(cb);
         }
         r.end(cb,VK_SUCCESS);r.begin(cb,VK_SUCCESS,&begin);

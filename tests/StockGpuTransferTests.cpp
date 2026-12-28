@@ -311,8 +311,74 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             reference.assign(pixels,pixels+2*w*h);
         }
     }
+    // Feed identical A-B-A-B illumination to the previous and current
+    // resolve rules. The two eyes move in opposite directions. A nearby
+    // contour, a colored shift, alpha changes, text and a cut must survive.
+    const auto lighting=[&](bool motion,bool stabilize)->int {
+        auto job=gpu::Shape::make({w,h},{{4,0},{128,h}},true,64,false);
+        job.native_light=stabilize;
+        job.motion=motion;
+        const auto norm=[](uint32_t y){return (y*65535u+23)/47;};
+        const uint32_t strip=(norm(24)<<16)|norm(13);
+        job.subtitles(strip,strip,0);
+        CHECK(!job.contrast && bool(job.strip[1])==stabilize);
+        unsigned low[2]{},high[2]{};
+        for(unsigned pass=0;pass<7;++pass) {
+            job.reuse=pass && pass!=4;
+            std::vector<uint32_t> pattern(w*h,0xff00ff00);
+            for(unsigned eye:{0u,1u}) {
+                const auto base=eye ? job.right0 : job.left0;
+                const unsigned delta=pass==5 ? 72 : pass==6 ? 62 : (pass%2)*16;
+                const uint32_t gray=eye ? 165-delta : 64+delta;
+                for(unsigned j=0;j<h;++j) for(unsigned i=0;i<64;++i) {
+                    uint32_t px=0xbe000000u+0x10101u*gray;
+                    if(i==11) px=0xffffffff;
+                    if(i>=24 && i<32 && pass%2) px^=0x77000000u;
+                    if(i>=40 && i<50) px=0xff924000u+gray;
+                    pattern[base+j*w+i]=px;
+                }
+            }
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            VK(vkBeginCommandBuffer(xr.cb,&begin));
+            vkCmdUpdateBuffer(xr.cb,host,0,bytes,pattern.data());
+            VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
+            resolve.record(xr.cb,{host,{}},{},true,job,pass%2==1);
+            VkBufferCopy out{0,0,2*bytes};
+            vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&out);
+            bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&bar,0,nullptr,0,nullptr);
+            VK(vkEndCommandBuffer(xr.cb));
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submit.commandBufferCount=1;submit.pCommandBuffers=&xr.cb;
+            VK(vkQueueSubmit(xr.q,1,&submit,{}));VK(vkQueueWaitIdle(xr.q));
+            for(unsigned eye:{0u,1u}) {
+                const auto* pixels=static_cast<const uint32_t*>(ptr)+eye*job.stride;
+                const auto base=eye ? job.right0 : job.left0;
+                const auto value=pixels[1];
+                CHECK((value>>24)==0xbeu && ((value&255u)*0x10101u)==(value&0xffffffu));
+                if(pass==2) low[eye]=value&255u;
+                if(pass==3) high[eye]=value&255u;
+                if(pass==0 || pass==4 || pass==5) CHECK(value==pattern[base+1]);
+                if(stabilize) {
+                    CHECK(pixels[17*64+1]==pattern[base+17*w+1]);
+                    if(pass<6) for(unsigned i:{10u,11u,12u,27u,44u}) CHECK(pixels[i]==pattern[base+i]);
+                }
+            }
+        }
+        const auto l=int(high[0])-int(low[0]),r=int(low[1])-int(high[1]);
+        std::printf("Illumination swing (motion=%d stabilized=%d): L=%d R=%d / 255\n",motion,stabilize,l,r);
+        if(stabilize) CHECK(l>0 && l<=10 && r>0 && r<=10);
+        else CHECK(l==16 && r==16);
+        return 0;
+    };
+    CHECK(!lighting(false,false));
+    CHECK(!lighting(false,true));
     resolve.release_images();
     CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,bytes,true));
+    CHECK(!lighting(true,false));
+    CHECK(!lighting(true,true));
     CHECK(resolve.previous && resolve.previous!=resolve.result);
     auto grade=gpu::Shape::make({w,h},{{4,1},{128,h-2}},true,64,false);
     const auto norm=[](uint32_t y){return (y*65535u+23)/47;};

@@ -108,7 +108,7 @@ public:
 
     // Pad actions are already edges, not held keys. A stick tap is the old
     // dialogue shortcut only when the caller hasn't opted into the menu.
-    Update poll(Input input, bool enable_menu = false, uint32_t pad_edges = 0) noexcept {
+    Update poll(Input input, bool enable_menu = false, uint32_t pad_edges = 0, bool native = false) noexcept {
         Update out{false,false,m_layout};
         out.hud_controls=m_hud_controls;
         out.hud=m_hud;
@@ -218,7 +218,10 @@ public:
                         change(m_hud.marker_relief,-StockHudTuning::relief_limit,StockHudTuning::relief_limit);
                         break;
                     case Row::MarkerZoom: change(m_hud.marker_zoom,0,StockHudTuning::zoom_limit); break;
-                    case Row::MarkerInput: change(m_hud.shared_markers,0,1); break;
+                    case Row::MarkerInput:
+                        if(native) m_hud.native_plane=int8_t(!activate && step>0);
+                        else m_hud.shared_markers=int8_t(!activate && step>0);
+                        break;
                     case Row::Boost:
                         m_boost=uint8_t(activate ? 0 : std::clamp(m_boost+step,0,StockHudTuning::scale_limit));
                         break;
