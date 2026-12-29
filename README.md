@@ -169,8 +169,9 @@ The panel appears in the headset, not on the desktop mirror. The current
   per-eye targets and next-launch scale. Press **F10** again for comfort
   controls and separate HUD and subtitle insets.
 
-See [controls, profiles and performance](docs/DetroitVRStockProfiles.md)
-[r158 baseline](docs/Native-r158.md) and [r163 test notes](docs/Native-r163.md).
+See [controls, profiles and performance](docs/DetroitVRStockProfiles.md),
+[r158 baseline](docs/Native-r158.md), [r163 test notes](docs/Native-r163.md)
+and [r166 tracking, delivery and Native checks](docs/Native-r166.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
 [Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.

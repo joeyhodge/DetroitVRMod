@@ -565,10 +565,13 @@ void PrivateCameraResources::graphics_raster(VkPipeline handle, const VkGraphics
             p->second.graphics_pass=info.renderPass;p->second.graphics_pass_generation=pass->second.generation;
             if(m_stock_sample_filter && p->second.valid) {
                 const auto& shader=p->second.shader_digest_prefixes;
-                const auto kind=stock_hud_kind(shader[0],shader[4],
-                    single_display(stock_display_launch.load(std::memory_order_relaxed)));
-                if(kind!=StockHudKind::None && stock_hud_pipeline(info)) {
+                const auto native=single_display(stock_display_launch.load(std::memory_order_relaxed));
+                const auto kind=stock_hud_kind(shader[0],shader[4],native);
+                const auto clip=native && kind==StockHudKind::Marker ? stock_prompt_clip(info) : StockPromptClip::None;
+                if(kind!=StockHudKind::None && stock_hud_pipeline(info,
+                    stock_prompt_clip_matches(clip,shader[0],shader[4]))) {
                     p->second.stock_hud_kind=kind;
+                    p->second.prompt_clip=clip;
                 } else if(kind!=StockHudKind::None && info.pDepthStencilState && info.pColorBlendState) {
                     const auto& ds=*info.pDepthStencilState;
                     const auto& c=*info.pColorBlendState;
@@ -2367,6 +2370,7 @@ void PrivateCameraResources::begin_render_pass(VkCommandBuffer cb, const VkRende
                     // Only accept viewport/scissor commands set in this pass.
                     apply_stock_pipeline(command);
                     hud.active=true;
+                    hud.prompt.begin(a[1].description,info);
                     hud.area=info.renderArea;
                     hud.raster={};
                     hud.strip=previous_strip;
@@ -4275,14 +4279,26 @@ PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_tar
     return {};
 } catch(...) {return {};}
 
+// Set only after the layer has recorded the mask in both tiles. An
+// unmodified mask must never authorize a split of its colour draw.
+void PrivateCameraResources::stock_prompt_mask_recorded(VkCommandBuffer cb,uint64_t pair) noexcept try {
+    const auto guard=lock();
+    const auto it=m_commands.find(cb);
+    if(it==m_commands.end() || !it->second.recording) return;
+    auto& h=it->second.hud;
+    if(h.active && h.prompt.local && pair && h.lens.pair==pair) h.prompt.paired=true;
+} catch(...) {}
+
 std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
-    VkCommandBuffer cb,bool indexed,uint32_t count,HudSample* sample) noexcept try {
+    VkCommandBuffer cb,bool indexed,uint32_t count,HudSample* sample,bool marker_only) noexcept try {
     if(sample) *sample={};
     // As in stock_attachment_only, avoid the shared lock on unrelated draws.
     auto* slot=bind_slot(cb);
-    if(!cb || !slot || !count || (!indexed && count!=6)) return {};
+    if(!cb || !slot || !count) return {};
     const auto mode=stock_display_launch.load(std::memory_order_relaxed);
     const bool packed=mode==StockDisplayLaunch::Atlas || single_display(mode);
+    marker_only|=!indexed && count!=6;
+    if(marker_only && (!packed || count<3)) return {};
     Command* recording{};
     if(slot->owner.load(std::memory_order_acquire)==cb) {
         recording=slot->narrow;
@@ -4291,6 +4307,7 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
         // Periodically sample unknown programs too, without GPU readback.
         if(sample && mode==StockDisplayLaunch::NativeHeadset && (recording->hud.lens.pair&31u)) sample=nullptr;
         const auto hint=bound_raster_hint(*slot);
+        if(marker_only && hint.handle && hint.hud_candidate!=StockHudKind::Marker) return {};
         if(!sample && hint.handle && hint.hud_candidate!=(indexed ? StockHudKind::Screen : StockHudKind::Strip) &&
             !(!indexed && hint.hud_candidate==StockHudKind::CachedStrip && recording->hud.lens.eye==1) &&
             !((indexed || packed) && hint.hud_candidate==StockHudKind::Marker &&
@@ -4310,13 +4327,26 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     const auto* pipeline=bound_pipeline(cb,VK_PIPELINE_BIND_POINT_GRAPHICS);
     if(!pipeline) return {};
     const auto kind=pipeline->stock_hud_kind;
+    if(marker_only && kind!=StockHudKind::Marker) return {};
     if(sample) *sample={h.lens.pair,pipeline->shader_digest_prefixes[0],pipeline->shader_digest_prefixes[4],
         *h.raster.viewport,*h.raster.scissor,kind,pipeline->stock_hud_flags};
+    const auto phase=pipeline->prompt_clip;
+    if(phase!=StockPromptClip::None) {
+        const auto& v=*h.raster.viewport;
+        const auto& s=*h.raster.scissor;
+        const bool whole=single_display(mode) && indexed && !marker_only && !h.lens.eye &&
+           !v.x && !v.y && v.width==h.size.width && v.height==h.size.height &&
+           !s.offset.x && !s.offset.y && s.extent.width==h.size.width && s.extent.height==h.size.height;
+        const bool admit=command.hud.prompt.admit(phase,whole,count);
+        if(sample) sample->raster_flags|=(uint32_t(phase)<<16)|(uint32_t(h.prompt.local)<<18)|(uint32_t(h.prompt.paired)<<19);
+        if(!admit) return {};
+    }
     const bool cached=kind==StockHudKind::CachedStrip;
     if((kind==StockHudKind::Strip || cached) && (indexed || count!=6 || !h.strip)) return {};
     if(!indexed && (kind==StockHudKind::Screen || (kind==StockHudKind::Marker && !packed))) return {};
     auto draw=stock_hud_draw(h.lens,cached ? StockHudKind::Strip : kind,h.area,*h.raster.viewport,
         *h.raster.scissor,packed,m_stock_marker_limits);
+    if(draw) draw->prompt_mask=phase==StockPromptClip::Mask;
     if(draw && !draw->clip && !draw->eye && packed)
         draw->clip=StockHudDraw::Clip{*h.raster.scissor,*h.raster.scissor};
     if(!draw || draw->kind!=StockHudKind::Strip) return draw;

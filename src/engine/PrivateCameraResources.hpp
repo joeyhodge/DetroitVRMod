@@ -207,6 +207,7 @@ public:
     // Called under the resource lock immediately after the grading dispatch.
     bool stock_hud_pending(VkCommandBuffer cb,bool* immediate=nullptr) const noexcept;
     void stock_hud_place(VkCommandBuffer cb,StockHudLens lens) noexcept;
+    void stock_prompt_mask_recorded(VkCommandBuffer cb,uint64_t pair) noexcept;
     struct HudSample {
         uint64_t pair{},vs{},fs{};
         VkViewport viewport{};
@@ -215,7 +216,7 @@ public:
         uint32_t raster_flags{};
     };
     std::optional<StockHudDraw> stock_hud_raster(VkCommandBuffer cb,bool indexed,uint32_t count,
-        HudSample* sample=nullptr) noexcept;
+        HudSample* sample=nullptr,bool marker_only=false) noexcept;
     void set_viewports(VkCommandBuffer command, uint32_t first, std::span<const VkViewport> values);
     void set_scissors(VkCommandBuffer command, uint32_t first, std::span<const VkRect2D> values);
     void bind_vertices(VkCommandBuffer command, uint32_t first, std::span<const VkBuffer> buffers,
@@ -1532,6 +1533,7 @@ private:
         bool neutral_velocity_program{};
         StockHudKind stock_hud_kind{};
         uint32_t stock_hud_flags{};
+        StockPromptClip prompt_clip{};
         PrivateDisplayRasterPipeline display_raster;
         PrivateCameraRasterState::Pipeline replay_raster;
         PrivateAttachmentColor attachment_color{};
@@ -1834,6 +1836,7 @@ private:
             VkRect2D area{};
             StockBinds::Raster raster{};
             GlyphImage glyph{};
+            StockPromptScope prompt{};
             bool pending{},active{},strip{};
         } hud;
         std::atomic_bool recording{}, executable{};

@@ -185,6 +185,7 @@ struct Fake {
     XrResult wait_result{XR_SUCCESS}, begin_result{XR_SUCCESS}, locate_result{XR_SUCCESS}, end_result{XR_SUCCESS};
     XrTime ended_time{}, located_time{};
     float locate_offset{99.0f};
+    bool reject_prediction_once{};
     float ipd{1.f};
     bool canted{};
     XrQuaternionf locate_orientation{0,0,0,1};
@@ -325,6 +326,7 @@ bool matches_runtime_fov(const XrFovf& lens,unsigned eye) {
 }
 XRAPI_ATTR XrResult XRAPI_CALL locate(XrSession,const XrViewLocateInfo* info,XrViewState* state,uint32_t capacity,uint32_t* n,XrView* views) {
     ++f.locates;f.located_time=info->displayTime;if(XR_FAILED(f.locate_result)) return f.locate_result;
+    if(f.reject_prediction_once) {f.reject_prediction_once=false;return XR_ERROR_TIME_INVALID;}
     require(capacity==2,"paired locate"); *n=2;
     state->viewStateFlags=XR_VIEW_STATE_ORIENTATION_VALID_BIT|(f.invalid_views ? 0 : XR_VIEW_STATE_POSITION_VALID_BIT);
     for(unsigned i=0;i<2;++i) { views[i]={XR_TYPE_VIEW}; views[i].pose={f.locate_orientation,{f.locate_offset+i*f.ipd,3,0}}; views[i].fov={-.9f,.9f,.9f,-.9f}; }
@@ -700,6 +702,75 @@ struct OpenXRRuntimeTestHarness {
             "rounding up cannot wrap the runtime clock");
         r.m_display_clock=last;
         f.ipd=.064f;
+    }
+    static void prediction() {
+        using namespace std::chrono;
+        f={};
+        OpenXRRuntime r;setup(r);wmr_clock(r);
+        r.m_session_state=XR_SESSION_STATE_FOCUSED;
+        r.m_stock_world_visible=true;
+        r.m_stock_display_kind=OpenXRRuntime::StockFrameKind::World;
+        auto now=steady_clock::now();
+        auto& prediction=r.m_prediction;
+        constexpr int64_t tick=11'000'000;
+        const auto train=[&](uint64_t cut,int count) {
+            for(int i=0;i<count;++i) prediction.observe(35'000'000,tick,1,cut,now);
+        };
+        train(42,11);
+        require(!prediction.lead,"a handful of hitches cannot advance the view");
+        train(42,25);
+        require(prediction.lead==tick/2 && !prediction.target(INT64_MAX,tick,1,now).advance &&
+            !prediction.target(1,tick,2,now).advance && !prediction.target(1,tick,1,now+101ms).advance,
+            "bounded advance cannot cross overflow, recenter or a gap");
+        prediction.observe(2'230'000,tick,1,42,now);
+        require(prediction.lead==230'000,"fall immediately on faster deliveries");
+        train(43,1);require(!prediction.lead,"new shot discards old distribution");
+        train(43,24);
+        OpenXRRuntime::ScheduledCameraFrame s;
+        require(r.reserve_stock_render_locked(s),"test reservation");
+        CameraRenderPose p;
+        auto at=steady_clock::now();
+        const auto base=r.stock_tracking_time(at);
+        require(r.locate_stock_claim(s,p,at) && s.prediction.base==base &&
+            p.display_time==base+tick/2 && s.state.predictedDisplayTime==p.display_time &&
+            f.located_time==p.display_time && f.locates==1,"advanced pose is a real atomic stereo Locate");
+        const auto sequence=r.m_eye_view_sequence;
+        p.schedule=s.pose.schedule;
+        s.pose=p;
+        r.m_performance_requested=true;
+        f.locate_offset+=.01f;
+        r.audit_stock_prediction(s,at);
+        r.audit_stock_prediction(s,at+10ms);
+        require(f.locates==2 && f.located_time==p.display_time && r.m_eye_view_sequence==sequence &&
+            r.m_stock_outcomes.prediction.samples==1 && r.m_stock_outcomes.prediction.max_offset_um>=9900,
+            "bounded same-time audit never updates the camera or consumes a sequence");
+        f.reject_prediction_once=true;
+        require(r.locate_stock_claim(s,p,at) && f.locates==4 && p.display_time==base &&
+            !s.prediction.advance && !prediction.lead && r.m_stock_outcomes.prediction.invalid==1,
+            "unsupported future time retries on the unadjusted tick");
+        r.m_display_observed=at-60ms;
+        at-=35ms;
+        const auto stale=r.stock_tracking_time(at);
+        require(r.locate_stock_claim(s,p,at) && f.locates==6 && p.display_time>stale &&
+            r.m_stock_outcomes.prediction.retries==1 && !f.waits && !f.begins,
+            "stalled locate re-samples before either eye is owned, without frame calls");
+        auto& stats=r.m_stock_outcomes.prediction;
+        stats.delivered({100'000'000,5'000'000},135'000'000);
+        require(stats.base.percentile(95)==35 && stats.remaining.percentile(50)==30,
+            "separate target delta from time spent rendering");
+        StockDeliveryMonitor m;
+        m.observe_fence(28000);
+        for(int i=0;i<7;++i) m.observe_fence(9000);
+        require(!m.fence_calibrated() && m.tail_window(now,now-48ms,40000,now+52ms)==0us,
+            "cold fence samples do not arm the native pacing waits");
+        m.observe_fence(9000);
+        require(m.fence_calibrated() && m.assist_start(now)==7600us,"eight usable observations arm the copy tail");
+        require(m.tail_window(now,now-48ms,40000,now+52ms)==1500us &&
+            m.tail_window(now,now-41ms,40000,now+59ms)==0us &&
+            m.tail_window(now,now-48ms,40000,now+10ms)==0us &&
+            m.tail_window(now,now-28ms,20000,now+72ms)==0us,"only pace near a measured fence with slack");
+        m={};
+        require(!m.fence_calibrated(),"panel discards the old fence calibration");
     }
     static void native_overlap() {
         using Check=OpenXRRuntime::StockSubtitleContinuity;
@@ -3893,6 +3964,7 @@ int main() {
     }
     adjacent_stock_copies();
     detroitvr::OpenXRRuntimeTestHarness::native_overlap();
+    detroitvr::OpenXRRuntimeTestHarness::prediction();
     stock_viewport_pacing();
     for(bool paced:{false,true}) {
         stock_camera_shot_change(false,paced);

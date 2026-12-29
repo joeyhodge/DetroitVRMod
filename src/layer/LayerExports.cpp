@@ -451,6 +451,7 @@ void observe_fixed_draw(VkCommandBuffer cb,const char* name,VkDynamicState state
         if(fn.forward_only()) return fn(cb,args...);
         if constexpr(std::is_same_v<Fn,PFN_vkCmdSetStencilCompareMask>) {
             if(fn && atlas::enabled() && (state==VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK ||
+                                          state==VK_DYNAMIC_STATE_STENCIL_WRITE_MASK ||
                                           state==VK_DYNAMIC_STATE_STENCIL_REFERENCE))
                 atlas::stencil(cb,state,args...);
         }
@@ -759,16 +760,18 @@ void sample_graded_hud(const detroitvr::PrivateCameraResources::HudSample& h,
 
 template<class Draw>
 void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources,VkCommandBuffer cb,
-    PFN_vkCmdSetViewport self,PFN_vkCmdSetScissor self_clip,bool indexed,uint32_t count,Draw draw,bool subrange=false) {
+    PFN_vkCmdSetViewport self,PFN_vkCmdSetScissor self_clip,bool indexed,uint32_t count,Draw draw,
+    bool subrange=false,bool marker_only=false) {
     detroitvr::PrivateCameraResources::HudSample sample{};
     const auto inspect=atlas::single();
-    const auto hud=resources.stock_hud_raster(cb,indexed,count,inspect ? &sample : nullptr);
+    const auto hud=resources.stock_hud_raster(cb,indexed,count,inspect ? &sample : nullptr,marker_only);
     if(!hud) {
         if(sample.pair) sample_graded_hud(sample,indexed,count,false,subrange);
         return void(draw());
     }
     if(hud->kind==detroitvr::StockHudKind::Marker && atlas::enabled() && !hud->eye) {
         const bool paired=draw(&*hud);
+        if(paired && hud->prompt_mask) resources.stock_prompt_mask_recorded(cb,hud->pair);
         if(sample.pair) sample_graded_hud(sample,indexed,count,paired,subrange);
         return;
     }
@@ -4113,9 +4116,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(
                 stamp=atlas::render(command_buffer,[&]{fn(command_buffer,vertex_count,instance_count,first_vertex,first_instance);},marker);
                 return stamp!=0;
             };
+            // A glyph run can share a vertex stream with its outline. Only
+            // verified depth-tested markers may bypass the single-quad gate.
+            const bool batch=vertex_count!=6 || instance_count!=1 || first_vertex || first_instance;
             if(!metadata_only && LayerState::instance().config().stock_hud_safe_area &&
-                vertex_count==6 && instance_count==1 && !first_vertex && !first_instance)
-                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,false,vertex_count,draw);
+                (!batch || (atlas::single() && vertex_count>=3 && instance_count)))
+                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,
+                    false,vertex_count,draw,batch,batch);
             else draw();
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::Draw,vertex_count && instance_count,
@@ -4192,9 +4199,11 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(
             // single mesh. Preserve the exact original indices for both
             // tiles; the graded pass and shader checks still apply.
             const bool subrange=first_index || vertex_offset;
+            const bool batch=instance_count!=1 || first_instance;
             if(!metadata_only && LayerState::instance().config().stock_hud_safe_area &&
-                index_count && instance_count==1 && !first_instance && (!subrange || atlas::single()))
-                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,true,index_count,draw,subrange);
+                index_count && instance_count && ((!batch && !subrange) || atlas::single()))
+                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,
+                    true,index_count,draw,subrange || batch,batch);
             else draw();
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::DrawIndexed,index_count && instance_count,{},

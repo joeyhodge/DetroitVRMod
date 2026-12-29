@@ -561,6 +561,11 @@ struct Panel {
             if(s.vram_mib) ui::Text("Device-local usage %d MiB",s.vram_mib);
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
+            if(s.targets) {
+                ui::Text("Pose target lag p50: %d ms before / %d ms after    Adjusted %d of %d",
+                    s.base_ms,s.lag_ms,s.advanced,s.targets);
+                hint("Compared with the runtime's display target, not physical headset latency.");
+            }
             if(report.delivered) {
                 const auto& d=*report.delivered;
                 ui::Text("Native per eye: %d x %d rendered  /  %d x %d sent to XR resolve",

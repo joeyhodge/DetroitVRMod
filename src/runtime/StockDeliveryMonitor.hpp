@@ -186,17 +186,30 @@ public:
     bool pressure(Clock::time_point now) const noexcept {
         return misses>=2 && now>=last_miss && now-last_miss<std::chrono::milliseconds(500);
     }
-    // Estimate when this particular GPU tends to finish a right copy.
+    // Estimate when this GPU tends to finish the copy that closes a pair.
     // This only shifts the worker's first short fence wait, never the age limit.
     void observe_fence(int64_t us) noexcept {
         if(us<250 || us>24000) return;
         tail_us=samples ? (7*tail_us+us)/8 : us;
         samples=std::min(samples+1,16u);
     }
+    bool fence_calibrated() const noexcept { return samples>=8; }
     std::chrono::microseconds assist_start(Clock::time_point now) const noexcept {
-        if(samples<8) return std::chrono::microseconds(5000);
+        if(!fence_calibrated()) return std::chrono::microseconds(5000);
         const auto early=pressure(now) ? 2100 : 1400;
         return std::chrono::microseconds(std::clamp<int64_t>(tail_us-early,1500,8000));
+    }
+    // If the oldest of two outstanding Native frames is nearly done,
+    // let the worker release it before we predict the third view. Don't
+    // spend a frame interval waiting, and don't pace fast/unknown lanes.
+    std::chrono::microseconds tail_window(Clock::time_point now, Clock::time_point sampled,
+        int64_t queue_us,Clock::time_point expiry) const noexcept {
+        using namespace std::chrono;
+        if(!fence_calibrated() || queue_us<32'000 || queue_us>75'000 || tail_us<2500 ||
+           now<sampled || expiry-now<20ms) return {};
+        const auto elapsed=duration_cast<microseconds>(now-sampled).count()-queue_us;
+        if(elapsed<0 || elapsed<tail_us-2300 || elapsed>tail_us+1200) return {};
+        return microseconds(std::clamp<int64_t>(tail_us-elapsed+500,600,2000));
     }
     void report(std::ostringstream& out,Clock::time_point now,int64_t gap,uint64_t failed) {
         out<<" assistStartUs="<<assist_start(now).count()<<" pressure="<<pressure(now);

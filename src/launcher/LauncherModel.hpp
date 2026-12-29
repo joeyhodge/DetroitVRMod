@@ -314,6 +314,8 @@ struct Interval {
     int triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
     int checks{},exposure{},unresolved{};
     int expired{},dark{},late{},miss{},skip{},cut{},spectator{},cost_us{},vram_mib{};
+    int returned_ms{},targets{},advanced{},advance_us{},base_ms{},lag_ms{},ahead{};
+    int stale{},retry{},fallback{},paced{},woke{},paced_us{},fences{},fence_us{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
@@ -331,6 +333,13 @@ struct Interval {
         i.miss=field(" gapMiss="); i.skip=field(" renderSkips="); i.cut=field(" cutRestart=");
         i.spectator=field(" spectatorMiss="); i.cost_us=field(" maxTickUs=");
         i.vram_mib=field(" localUseMiB=");
+        i.returned_ms=field(" returnP95Ms=");
+        i.targets=field(" poseTargets=");i.advanced=field(" poseAdvance=");
+        i.advance_us=field(" poseLeadUs=");i.base_ms=field(" poseBaseP50Ms=");
+        i.lag_ms=field(" poseLagP50Ms=");i.ahead=field(" poseEarly=");
+        i.stale=field(" poseStale=");i.retry=field(" poseRetry=");i.fallback=field(" poseFallback=");
+        i.paced=field(" tailPaced=");i.woke=field(" tailWoke=");i.paced_us=field(" tailWaitUs=");
+        i.fences=field(" singleFenceN=");i.fence_us=field(" singleFenceUs=");
         if(!metric(line," unmatchedSplits=")) i.unresolved=i.split;
         if(!i.ms || !i.pairs) return {};
         return i;
@@ -402,11 +411,15 @@ struct Report {
     std::string timeline() const {
         // Export only aggregate numbers. No absolute paths or device IDs.
         std::ostringstream csv;
-        csv<<"interval_ms,fresh_pairs,max_gap_us,expired,dark_samples,late,gap_misses,render_skips,cut_restarts,spectator_misses,max_tick_us,queue_p95_ms,upload_us,max_xr_handoff_us,local_use_mib\n";
+        csv<<"interval_ms,fresh_pairs,max_gap_us,expired,dark_samples,late,gap_misses,render_skips,cut_restarts,spectator_misses,max_tick_us,queue_p95_ms,upload_us,max_xr_handoff_us,local_use_mib"
+              ",return_p95_ms,pose_targets,adjusted_targets,lead_sum_us,base_lag_p50_ms,lag_p50_ms,early_targets"
+              ",stale_locates,retries,fallbacks,tail_paced,tail_woke,tail_wait_sum_us,single_fences,single_fence_sum_us\n";
         for(const auto& s:samples)
             csv<<s.ms<<','<<s.pairs<<','<<s.gap_us<<','<<s.expired<<','<<s.dark<<','<<s.late<<','<<s.miss<<','
                <<s.skip<<','<<s.cut<<','<<s.spectator<<','<<s.cost_us<<','<<s.queue_ms<<','<<s.upload_us<<','
-               <<s.handoff_us<<','<<s.vram_mib<<'\n';
+               <<s.handoff_us<<','<<s.vram_mib<<','<<s.returned_ms<<','<<s.targets<<','<<s.advanced<<','
+               <<s.advance_us<<','<<s.base_ms<<','<<s.lag_ms<<','<<s.ahead<<','<<s.stale<<','<<s.retry<<','
+               <<s.fallback<<','<<s.paced<<','<<s.woke<<','<<s.paced_us<<','<<s.fences<<','<<s.fence_us<<'\n';
         return csv.str();
     }
     void refresh(const fs::path& dir,bool epic=false) {

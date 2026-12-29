@@ -39,6 +39,7 @@ struct Program {
     bool depth{},color{},blend{},cloth{};
     LightProgram light{};
     PortalRead portal{};
+    PortalWrite writer{};
 };
 struct Record {
     std::optional<VkViewport> viewport;
@@ -308,7 +309,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     if(prog.light==LightProgram::Marker) {
         // The exact VS/FS pair and the live graded attachment are checked
         // by stock_hud_raster at draw time, not inferred from cpos alone.
-        if(!stock_hud_pipeline(*p) || p->pStages[1-vs].stage!=VK_SHADER_STAGE_FRAGMENT_BIT) return;
+        if(!stock_hud_pipeline(*p,single()) || p->pStages[1-vs].stage!=VK_SHADER_STAGE_FRAGMENT_BIT) return;
         const auto fs=s.variants.find(p->pStages[1-vs].module);
         if(fs!=s.variants.end() && fs->second->light==LightProgram::Marker)
             fragment=fs->second;
@@ -337,12 +338,15 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
                 }
                 return;
             }
+            prog.writer=PortalWrite::inspect(*p);
         } else prog.color=true;
     } else {
         const auto it=s.passes.find(p->renderPass);
         if(it==s.passes.end() || !p->pDepthStencilState || !p->pDepthStencilState->depthTestEnable) return;
         prog.depth=p->pDepthStencilState->depthWriteEnable!=0;
         prog.color=it->second.colors!=0;prog.cloth=!vertex->matrices;
+        if(p->pDepthStencilState->stencilTestEnable)
+            prog.portal=PortalRead::inspect(*p,PortalRead::Reader::Geometry);
     }
     if(prog.color && p->pColorBlendState && p->pColorBlendState->attachmentCount &&
        p->pColorBlendState->pAttachments)
@@ -579,11 +583,12 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     } else if(fullscreen) {
         // Both eyes sample depth and normals in full atlas coordinates.
         rows=f->probe;
-    } else if(r.p.light==LightProgram::Billboard) {
+    } else if(r.p.light==LightProgram::Billboard || r.p.light==LightProgram::Sprite) {
         left=state.row(f->particles[0]);
         if(!left) {++f->missed;return {};}
         rows=f->particles[1];
         ++f->billboards;
+        if(r.p.light==LightProgram::Sprite) ++f->sprites;
     } else if(r.p.light==LightProgram::Flare) {
         // Screen-aligned light halo at infinity, no view-space translation.
         rows.x[3]=rows.y[3]=0;
@@ -612,12 +617,14 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     Raster raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
     raster.multiview=r.p.multiview;raster.stream=state.stream;
     if(r.p.light==LightProgram::PortalMask) {
+        const auto writes=r.p.writer.bits(r.stencil);
         guard.unlock();
         const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
         f->note_mask(target.depth);
         if(!scissor_covers(raster.v,raster.c,true)) {
             project_aperture(raster.v,raster.c,target.area,f->rows,f->maxInvW,raster.tiles);
             if(target.depth) expand_portal(raster.v,raster.c,target.area,f->clipDelta,*tiles,raster.tiles);
+            f->remember_mask(target.depth,writes,raster.c,raster.tiles);
         }
     } else if(fullscreen) {
         // Never nest the atlas gate and the resource ledger. Copy dynamic
@@ -634,6 +641,8 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         if(linked && (clip==ReflectionClip::Paired || clip==ReflectionClip::Projected) &&
            expand_portal(raster.v,raster.c,target.area,f->clipDelta,*tiles,raster.tiles))
             clip=ReflectionClip::Projected;
+        const bool shared=linked && (clip==ReflectionClip::Paired || clip==ReflectionClip::Projected) &&
+            f->match_mask(target.depth,portal.required_bits(values),raster.c,target.area,*tiles,raster.tiles);
         if(clip!=ReflectionClip::Full && single_display(stock_display_launch.load(std::memory_order_relaxed))) {
             // Include headset runs. Keep distinct outcomes and sample later
             // shots too: an opening reflection can predate the mirror by minutes.
@@ -645,7 +654,7 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
                 std::ostringstream note;
                 note<<"Native reflection: pair="<<f->pair<<" target="<<target.generation
                     <<" projected="<<(clip==ReflectionClip::Projected)<<" aperture="<<aperture
-                    <<" linkedMask="<<linked<<" depth="<<target.depth
+                    <<" linkedMask="<<linked<<" sharedClip="<<shared<<" depth="<<target.depth
                     <<" verifiedClip="<<(clip!=ReflectionClip::Unverified)
                     <<" test="<<portal.compare<<':'<<values.mask[0].value_or(portal.mask)
                     <<':'<<values.ref[0].value_or(portal.ref)<<" invNear="<<f->maxInvW
@@ -664,6 +673,19 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
             raster.fullscreen=false;
         }
         f->observe_ibl(target.generation,clip);
+    } else if(r.p.light==LightProgram::None && r.p.portal.compare==VK_COMPARE_OP_EQUAL &&
+              !scissor_covers(raster.v,raster.c,true) && f->apertureDepth) {
+        // The mirror's depth and material passes cannot stay at the flat
+        // scissor while its mask and lighting move. Never borrow a mask
+        // from another attachment or from another viewport on this frame.
+        const auto bits=r.p.portal.required_bits(r.stencil);
+        if(bits) {
+            guard.unlock();
+            const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
+            ++f->portalWorld;
+            if(f->match_mask(target.depth,bits,raster.c,target.area,*tiles,raster.tiles))
+                ++f->portalMatched;
+        }
     }
     return raster;
 } catch(...) {return {};}

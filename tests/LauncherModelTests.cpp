@@ -22,6 +22,14 @@ int main() {
     CHECK(frame && frame->vram_mib==1200);
     exportTest.samples.push_back(*frame);
     CHECK(exportTest.timeline().find("2000,92,102300,1,3,")!=std::string::npos);
+    CHECK(!frame->targets && !frame->fences);
+    const auto timing=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=90 returnP95Ms=53 "
+        "poseTargets=90 poseAdvance=78 poseLeadUs=360000 poseBaseP50Ms=37 poseLagP50Ms=32 poseEarly=0 "
+        "poseStale=2 poseRetry=1 poseFallback=0 tailPaced=15 tailWoke=14 tailWaitUs=19500 "
+        "singleFenceN=90 singleFenceUs=987654");
+    CHECK(timing && timing->targets==90 && timing->lag_ms==32);
+    exportTest.samples.push_back(*timing);
+    CHECK(exportTest.timeline().find(",53,90,78,360000,37,32,0,2,1,0,15,14,19500,90,987654\n")!=std::string::npos);
     const auto id=profile_id("OpenXR: A | B\nDVR_PROFILE=0123456789ABCDEF\r\nDone");
     CHECK(id==L"0123456789ABCDEF");
     CHECK(profile_id("DVR_PROFILE=0123456789ABCDEF\nDVR_PROFILE=0123456789ABCDEF").empty());

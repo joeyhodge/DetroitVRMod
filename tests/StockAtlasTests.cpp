@@ -305,6 +305,12 @@ int main(int argc,char** argv) {
         z.fill(.03f);
         std::fill_n(z.begin(),32,.75f);
         CHECK(guard.clearance(camera,z).value()==1.f);
+        std::fill_n(z.begin()+4*16,16,.375f);
+        std::fill_n(z.begin(),16,.03f);
+        CHECK(guard.clearance(camera,z).value()==1.f);
+        std::fill_n(z.begin()+13*16,16,.375f);
+        CHECK(std::abs(*guard.clearance(camera,z)-.08f)<1e-6f);
+        z.fill(.03f);
         std::fill_n(z.begin(),48,.75f);
         CHECK(guard.clearance(camera,z).value()<.055f);
         guard.reset(5);
@@ -321,6 +327,13 @@ int main(int argc,char** argv) {
         camera.pair++;
         CHECK(!guard.accept(camera,.02f,now+milliseconds(30)));
         CHECK(guard.limit(now+milliseconds(30))==.060f);
+        guard.reset(7,80);
+        CHECK(guard.accept({7,80,now},.15f,now+30ms));
+        CHECK(guard.accept({7,81,now+20ms},.13f,now+50ms));
+        CHECK(std::abs(guard.limit(now+50ms)-.01575f)<.00001f);
+        guard.reset(8,82);
+        CHECK(guard.accept({8,82,now+40ms},.13f,now+70ms));
+        CHECK(std::abs(guard.limit(now+70ms)-.02625f)<.00001f);
         camera.farBias=1;camera.numerator=-.03f;
         z.fill(.7f);
         CHECK(std::abs(*guard.clearance(camera,z)-.1f)<1e-6f);
@@ -381,13 +394,11 @@ int main(int argc,char** argv) {
                 auto& e=f.eyes[eye];
                 return glm::make_mat4(e.projection.data())*glm::make_mat4(e.view_delta.data())*world;
             };
-            auto base=clip(0);
-            base.x-=rows[0].x[2]*base.w;
-            base.y-=rows[0].y[2]*base.w;
+            const auto base=glm::make_mat4(f.eyes[0].view_delta.data())*world;
             for(unsigned i=0;i<2;++i) {
                 const auto& b=rows[i];
-                const float x=b.x[0]*base.x+b.x[2]*base.w+b.x[3];
-                const float y=b.y[1]*base.y+b.y[2]*base.w+b.y[3];
+                const float x=b.x[0]*base.x+b.x[2]*clip(0).w+b.x[3];
+                const float y=b.y[1]*base.y+b.y[2]*clip(0).w+b.y[3];
                 CHECK(std::abs(x-clip(i).x)<.00001f && std::abs(y-clip(i).y)<.00001f);
                 CHECK(b.x[1]==(i ? 1.f : -1.f));
             }
@@ -460,6 +471,36 @@ int main(int argc,char** argv) {
         CHECK(corner && reflection_clip(high,edge,{{0,0},{2560,1440}},*corner)==ReflectionClip::Paired);
         CHECK((*corner)[0].scissor.offset.x==1080 && (*corner)[1].scissor.offset.x==2360 &&
               (*corner)[1].scissor.extent.width==200 && (*corner)[0].viewport.width==2560);
+        {
+            // Motel, pair 13065. The recorded right lighting rectangle ended
+            // at 1811; simply halving the scene scissor starts at 1859.
+            const VkRect2D sink{{1159,608},{458,395}},extent{{0,0},{2560,1440}};
+            const auto base=split_viewport(high,sink,extent.extent);
+            CHECK(base && (*base)[1].scissor.offset.x==1859);
+            auto write=*base;
+            write[0].scissor={{579,608},{448,395}};
+            write[1].scissor={{1280,608},{531,395}};
+            std::array<stereo::Matrix4,2> delta{};
+            for(auto& e:delta) e={1,0,0,0,0,1,0,0,0,0,1,0,-.6f,0,0,1};
+            CHECK(expand_portal(high,sink,extent,delta,*base,write));
+            CHECK(write[1].scissor.offset.x==1280 && write[1].scissor.extent.width>=809);
+            Frame shot{};
+            shot.note_mask(5196);
+            shot.remember_mask(5196,4,sink,write);
+            auto scene=*base;
+            auto other=*base;
+            other[1].viewport.height=-1440;
+            CHECK(!shot.match_mask(5196,4,sink,extent,other,scene));
+            CHECK(!shot.match_mask(5195,4,sink,extent,*base,scene));
+            CHECK(!shot.match_mask(5196,0,sink,extent,*base,scene));
+            CHECK(scene[1].scissor.offset.x==1859);
+            CHECK(shot.match_mask(5196,4,sink,extent,*base,scene));
+            for(int eye=0;eye<2;++eye) {
+                const auto& c=scene[eye].scissor;
+                CHECK(c.offset.x==write[eye].scissor.offset.x && c.extent.width==write[eye].scissor.extent.width);
+                CHECK(c.offset.x>=1280*eye && c.offset.x+int(c.extent.width)<=1280*(eye+1));
+            }
+        }
         // The Hostage, elevator cut. At infinity the other lens is already
         // 224 px left of the copied box; eye translation moves it farther.
         const VkRect2D aperture{{776,455},{33,19}};
@@ -483,11 +524,26 @@ int main(int argc,char** argv) {
             auto untrusted=*mask;
             CHECK(!expand_portal(vp,aperture,full,deltas,*mask,untrusted));
             CHECK(untrusted[0].scissor.extent.width==mask->front().scissor.extent.width);
+            deltas[1][15]=1;deltas[1][11]=-2;
+            CHECK(expand_portal(vp,aperture,full,deltas,*mask,untrusted));
+            CHECK(untrusted[1].scissor.offset.x>=925 &&
+                untrusted[1].scissor.offset.x+untrusted[1].scissor.extent.width<=1850);
             Frame frame{};
             frame.note_mask(0);frame.note_mask(12);frame.note_mask(12);
             CHECK(frame.apertureDepth==12);
+            frame.remember_mask(12,4,aperture,shifted);
+            auto reader=*mask;
+            auto different=aperture;
+            ++different.offset.x;
+            CHECK(!frame.match_mask(12,4,different,full,*mask,reader));
+            CHECK(!frame.match_mask(12,8,aperture,full,*mask,reader));
+            CHECK(!frame.match_mask(12,4,aperture,{},*mask,reader));
+            CHECK(reader[1].scissor.extent.width==mask->back().scissor.extent.width);
+            CHECK(frame.match_mask(12,4,aperture,full,*mask,reader));
+            CHECK(reader[1].scissor.extent.width==shifted[1].scissor.extent.width);
             frame.note_mask(7);
             CHECK(frame.apertureDepth==UINT64_MAX);
+            CHECK(!frame.match_mask(12,4,aperture,full,*mask,reader));
         }
         const auto& r=projected->back();
         CHECK(r.viewport.x==0 && r.viewport.width==1850 && r.scissor.offset.x==925 &&
@@ -548,6 +604,30 @@ int main(int argc,char** argv) {
         CHECK(!policy.aperture(current));
         current.set(dyn[1],VK_STENCIL_FACE_BACK_BIT,1);
         CHECK(policy.aperture(current));
+        CHECK(!policy.required_bits(current));
+        auto stencil=current;
+        stencil.set(dyn[0],VK_STENCIL_FACE_FRONT_AND_BACK,1);
+        CHECK(policy.required_bits(stencil)==1);
+        {
+            using enum PortalRead::Reader;
+            auto geom=ds;
+            auto draw=p;
+            draw.pDepthStencilState=&geom;
+            CHECK(!PortalRead::inspect(draw,Geometry).required_bits(stencil));
+            geom.depthTestEnable=geom.depthWriteEnable=VK_TRUE;
+            CHECK(!PortalRead::inspect(draw,Lighting).required_bits(stencil));
+            CHECK(PortalRead::inspect(draw,Geometry).required_bits(stencil)==1);
+            geom.back.passOp=VK_STENCIL_OP_REPLACE;
+            CHECK(!PortalRead::inspect(draw,Geometry).required_bits(stencil));
+            geom.back=geom.front;
+            geom.depthBoundsTestEnable=VK_TRUE;
+            CHECK(!PortalRead::inspect(draw,Geometry).required_bits(stencil));
+        }
+        PortalWrite writer{true,true};
+        stencil.set(VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,VK_STENCIL_FACE_FRONT_BIT,1);
+        CHECK(!writer.bits(stencil));
+        stencil.set(VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,VK_STENCIL_FACE_BACK_BIT,3);
+        CHECK(writer.bits(stencil)==1);
         current.set(dyn[0],VK_STENCIL_FACE_FRONT_AND_BACK,0x80);
         CHECK(!policy.aperture(current));
         ds.front.compareOp=ds.back.compareOp=VK_COMPARE_OP_NOT_EQUAL;
@@ -740,6 +820,82 @@ int main(int argc,char** argv) {
         inert.front.passOp=VK_STENCIL_OP_KEEP;
         inert.back.compareOp=VK_COMPARE_OP_EQUAL;
         CHECK(!stock_inert_stencil(inert));
+        {
+            VkPipelineDepthStencilStateCreateInfo z{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+            z.stencilTestEnable=VK_TRUE;
+            z.front.compareOp=VK_COMPARE_OP_EQUAL;z.front.passOp=VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+            z.back=z.front;
+            VkPipelineColorBlendAttachmentState blend{};blend.blendEnable=VK_TRUE;
+            VkPipelineColorBlendStateCreateInfo color{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+            color.attachmentCount=1;color.pAttachments=&blend;
+            VkGraphicsPipelineCreateInfo p{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+            p.pDepthStencilState=&z;p.pColorBlendState=&color;
+            const auto mask=stock_prompt_clip(p);
+            CHECK(mask==StockPromptClip::Mask && !stock_inert_stencil(z));
+            CHECK(stock_prompt_clip_matches(mask,0x61907940ec5a83b2ULL,0x65b097fbf02c5a5dULL));
+            CHECK(!stock_prompt_clip_matches(mask,0x758a0c02bd1b4b5dULL,0x073260b4288a68c7ULL));
+            VkPipelineShaderStageCreateInfo stages[2]{};
+            VkPipelineViewportStateCreateInfo view{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+            view.viewportCount=view.scissorCount=1;
+            VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+            VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            dyn.dynamicStateCount=3;dyn.pDynamicStates=states;
+            p.stageCount=2;p.pStages=stages;p.pViewportState=&view;p.pDynamicState=&dyn;
+            CHECK(stock_hud_pipeline(p,true) && !stock_hud_pipeline(p));
+            blend.blendEnable=VK_FALSE;
+            CHECK(stock_hud_pipeline(p,true) && !stock_hud_pipeline(p));
+            z.back.failOp=VK_STENCIL_OP_REPLACE;
+            CHECK(stock_prompt_clip(p)==StockPromptClip::None && !stock_hud_pipeline(p,true));
+            z.back=z.front;blend.colorWriteMask=15;
+            CHECK(stock_prompt_clip(p)==StockPromptClip::None);
+            z.front.compareOp=VK_COMPARE_OP_LESS_OR_EQUAL;z.front.passOp=VK_STENCIL_OP_KEEP;z.back=z.front;
+            const auto ink=stock_prompt_clip(p);
+            CHECK(ink==StockPromptClip::Ink && stock_prompt_clip_matches(ink,0x758a0c02bd1b4b5dULL,0x073260b4288a68c7ULL));
+            CHECK(!stock_hud_pipeline(p,true));
+            blend.blendEnable=VK_TRUE;
+            CHECK(stock_hud_pipeline(p,true) && !stock_hud_pipeline(p));
+            CHECK(stock_prompt_clip_matches(ink,0x04475d06f03601fbULL,0x41cc8a48b6524096ULL));
+            CHECK(stock_prompt_clip_matches(ink,0x268980017befdd97ULL,0xc9ae00974ca4d372ULL));
+            CHECK(!stock_prompt_clip_matches(ink,0x04475d06f03601fbULL,0xc9ae00974ca4d372ULL));
+            CHECK(!stock_prompt_clip_matches(ink,0x61907940ec5a83b2ULL,0x65b097fbf02c5a5dULL));
+            z.depthWriteEnable=true;
+            CHECK(stock_prompt_clip(p)==StockPromptClip::None);
+            StockPromptScope scope;
+            VkAttachmentDescription attachment{};
+            VkClearValue clear[2]{};
+            VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            pass.clearValueCount=2;pass.pClearValues=clear;
+            scope.begin(attachment,pass);
+            CHECK(!scope.admit(mask,true,6));
+            attachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+            attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            scope.begin(attachment,pass);
+            CHECK(!scope.admit(ink,true,396) && !scope.admit(mask,false,6));
+            CHECK(scope.admit(mask,true,6) && !scope.admit(ink,true,396));
+            scope.paired=true;
+            CHECK(scope.admit(ink,true,396) && !scope.admit(ink,false,396));
+            CHECK(!scope.admit(mask,true,9) && !scope.admit(ink,true,396));
+            scope.paired=true;scope.begin(attachment,pass);
+            CHECK(!scope.admit(ink,true,396));
+            clear[1].depthStencil.stencil=1;scope.begin(attachment,pass);
+            CHECK(!scope.admit(mask,true,6));
+            VkClearAttachment a{VK_IMAGE_ASPECT_STENCIL_BIT};
+            VkClearRect rect{{{0,0},{2560,1440}},0,1};
+            scope.clear({2560,1440},a,rect);
+            CHECK(scope.admit(mask,true,6) && !scope.paired);
+            scope.paired=true;
+            a.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+            scope.clear({2560,1440},a,rect);
+            CHECK(scope.admit(ink,true,30));
+            a.aspectMask=VK_IMAGE_ASPECT_STENCIL_BIT;
+            scope.clear({2560,1440},a,rect);
+            CHECK(!scope.admit(ink,true,30));
+            scope.clear({2560,1441},a,rect);
+            CHECK(!scope.admit(mask,true,6));
+            attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+            scope.begin(attachment,pass);scope.clear({2560,1440},a,rect);
+            CHECK(!scope.admit(mask,true,6));
+        }
         CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xa811efadd5240e65ULL)==StockHudKind::None);
         auto divided=split_viewport(v,area,frame.size);
         CHECK(divided);
@@ -879,7 +1035,25 @@ int main(int argc,char** argv) {
             const bool coverage_shader=v.has_value();
             if(v) {
                 ++coverage;
-                CHECK(v->code[3]==src[3]+3 && v->code.size()==src.size()+15);
+                const bool strokes=src.size()*4==2288 || src.size()*4==2416;
+                const auto& code=v->code;
+                CHECK(code[3]==src[3]+(strokes ? 9 : 6) && code.size()==src.size()+(strokes ? 44 : 29));
+                // Only replace the occluded store; leave the other branch and
+                // the final alpha multiply intact.
+                bool conditional{};
+                for(size_t i=5;i<code.size();i+=code[i]>>16) {
+                    CHECK(code[i]>>16);
+                    if((code[i]&65535)!=SpvOpSelect || code[i+2]!=src[3]+5) continue;
+                    CHECK(!conditional && i>=15 && i+9<code.size());
+                    CHECK((code[i-15]&65535)==SpvOpFOrdGreaterThan && code[i-12]==code[i+5]);
+                    CHECK((code[i-10]&65535)==SpvOpFOrdLessThan && code[i-7]==code[i+5]);
+                    CHECK((code[i-5]&65535)==SpvOpLogicalAnd && code[i+3]==code[i-3]);
+                    CHECK((code[i+6]&65535)==SpvOpStore && code[i+8]==code[i+2]);
+                    const size_t tail=code.size()-i-9;
+                    CHECK(std::equal(code.end()-tail,code.end(),src.end()-tail));
+                    conditional=true;
+                }
+                CHECK(conditional);
                 auto other=src;
                 other.back()^=1;
                 CHECK(!marker_coverage_variant(other));
@@ -900,7 +1074,7 @@ int main(int argc,char** argv) {
                 CHECK(light_program(other,maskFS)==LightProgram::None && !vertex_variant(other));
             }
             if(!v) continue;
-            if(v->light==LightProgram::Billboard) {
+            if(v->light==LightProgram::Billboard || v->light==LightProgram::Sprite) {
                 // Validate data flow on the real capture as well as row math.
                 uint32_t y{},vertical{}; bool dot{};
                 for(size_t i=5;i<v->code.size();i+=v->code[i]>>16) {

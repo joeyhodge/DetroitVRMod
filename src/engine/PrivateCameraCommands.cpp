@@ -184,6 +184,11 @@ void PrivateCameraResources::clear_attachments(VkCommandBuffer cb,std::span<cons
     const auto c=m_commands.find(cb);if(c==m_commands.end() || !c->second.recording) return;
     if(attachments.empty() || rectangles.empty() || attachments.size()>64 || rectangles.size()>kRegions) {unsupported();return;}
     auto& command=c->second;
+    if(command.hud.active) for(const auto& a:attachments) {
+        if(!(a.aspectMask&VK_IMAGE_ASPECT_STENCIL_BIT)) continue;
+        if(rectangles.size()==1) command.hud.prompt.clear(command.hud.size,a,rectangles.front());
+        else command.hud.prompt.local=command.hud.prompt.paired=false;
+    }
     ImageMutation event;event.kind=ImageMutation::Kind::Attachments;event.render_scope=command.render_scope;
     event.resources_complete=command.inside_render_pass || (command.flags&VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT);
     event.attachments.assign(attachments.begin(),attachments.end());event.rectangles.assign(rectangles.begin(),rectangles.end());

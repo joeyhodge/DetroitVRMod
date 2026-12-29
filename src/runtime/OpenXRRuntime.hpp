@@ -5,6 +5,7 @@
 #include "runtime/StockEyeResolve.hpp"
 #include "runtime/StockFraming.hpp"
 #include "runtime/StockMono.hpp"
+#include "runtime/StockPosePrediction.hpp"
 #include "runtime/StockSettingsMenu.hpp"
 
 #ifndef XR_USE_PLATFORM_WIN32
@@ -290,7 +291,8 @@ private:
         bool discard=false,bool* detached_consumed=nullptr);
     bool replace_missed_stock_frame_locked();
     bool service_stock_pose_request_locked();
-    bool locate_camera_pose_locked(XrTime display_time,CameraRenderPose& pose);
+    bool locate_camera_pose_locked(XrTime display_time,CameraRenderPose& pose,
+        StockPosePrediction::Target* target=nullptr);
 
     bool load_openxr_loader();
     bool load_vulkan_loader();
@@ -562,6 +564,8 @@ private:
         std::chrono::steady_clock::time_point stock_expiry{};
         std::array<int64_t,2> claim_us{},queued_us{};
         StockPairTiming timing;
+        StockPosePrediction::Target prediction{};
+        XrPosef raw_left{};
         uint64_t stock_left_acquisition{};
         std::optional<ScheduledEyeTarget> stock_predecessor;
         uint32_t stock_queued_eyes{};
@@ -589,6 +593,8 @@ private:
         }
     };
     void reset_private_schedule() noexcept;
+    bool locate_stock_claim(ScheduledCameraFrame&,CameraRenderPose&,StockPosePrediction::Clock::time_point&);
+    void audit_stock_prediction(const ScheduledCameraFrame&,StockPosePrediction::Clock::time_point);
     bool stock_retry_matches(const ScheduledCameraFrame&) const noexcept;
     std::optional<AlternateEye> restart_stock_left(ScheduledCameraFrame&,const CameraFrameKey&,
         const CameraRenderPose&,ScheduledEyeTarget,CameraRenderPose&);
@@ -639,6 +645,11 @@ private:
     std::atomic_uint32_t m_predicted_hz{},m_refresh_hz{};
     bool m_refresh_extension{};
     StockDeliveryMonitor m_delivery_monitor;
+    bool m_legacy_pacing{};
+    std::chrono::steady_clock::time_point m_tail_retry{};
+    StockPosePrediction m_prediction;
+    StockPosePrediction::Clock::time_point m_next_pose_audit{};
+    bool m_fixed_prediction{};
     StockBurst m_stock_burst;
     StockFirstProjection m_stock_first_projection;
     std::atomic_uint32_t m_stock_menu_opens{};
@@ -669,6 +680,8 @@ private:
         }
     } m_stock_backlog;
     std::chrono::microseconds stock_lead_budget(const CameraFrameKey& key,
+        std::chrono::steady_clock::time_point now) const noexcept;
+    std::chrono::microseconds stock_tail_budget(const CameraFrameKey& key,
         std::chrono::steady_clock::time_point now) const noexcept;
     StockSettingsMenu m_stock_menu;
     StockSettingsMenu::Snapshot m_uploaded_menu;
@@ -876,6 +889,9 @@ private:
         }
     } m_stock_subtitles;
     struct StockOutcomes {
+        StockPoseReport prediction;
+        unsigned tail_paced{},tail_woke{},tail_busy{},single_fences{},single_presents{};
+        int64_t tail_wait_us{},single_fence_us{},single_present_us{};
         StockEyeContinuity::Stats tiles;
         uint64_t panels{},recoveries{},pairs{},dark{},same_pixels{},expired{},last_pair{},late_pairs{},repeats{};
         uint64_t fitted_pairs{},wide_pairs{},raw_pairs{};

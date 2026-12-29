@@ -22,6 +22,55 @@ struct Frame {
     std::array<ClipRows,2> particles{};
     std::array<stereo::Matrix4,2> clipDelta{};
     std::atomic_uint64_t apertureDepth{};
+    // Only used by the portal pass. Several worker recordings can contribute
+    // to one ticket; unrelated apertures must not inherit each other's bounds.
+    struct Aperture {
+        uint32_t writes{};
+        VkRect2D source{};
+        std::array<Tile,2> masks{};
+    };
+    std::mutex apertureMutex;
+    std::array<Aperture,4> apertures{};
+    unsigned apertureCount{};
+    void remember_mask(uint64_t depth,uint32_t bits,VkRect2D source,const std::array<Tile,2>& tiles) {
+        if(!depth || !bits || depth!=apertureDepth.load()) return;
+        std::scoped_lock lock(apertureMutex);
+        if(apertureCount<apertures.size())
+            apertures[apertureCount++]={bits,source,tiles};
+    }
+    bool match_mask(uint64_t depth,uint32_t bits,VkRect2D source,VkRect2D area,
+                    const std::array<Tile,2>& eyes,std::array<Tile,2>& tiles) {
+        if(!bits || !depth || depth==UINT64_MAX || depth!=apertureDepth.load()) return false;
+        auto next=tiles;
+        std::scoped_lock lock(apertureMutex);
+        bool matched=false;
+        const auto end=[](int32_t base,uint32_t size){return int64_t(base)+size;};
+        for(unsigned i=0;i<apertureCount;++i) {
+            const auto& a=apertures[i];
+            if((a.writes&bits)!=bits || a.source.offset.x!=source.offset.x ||
+               a.source.offset.y!=source.offset.y || a.source.extent.width!=source.extent.width ||
+               a.source.extent.height!=source.extent.height) continue;
+            for(unsigned eye=0;eye<2;++eye) {
+                const auto& m=a.masks[eye].scissor;
+                const auto& v=a.masks[eye].viewport;
+                const auto& t=eyes[eye].viewport;
+                if(v.x!=t.x || v.y!=t.y || v.width!=t.width || v.height!=t.height ||
+                   v.minDepth!=t.minDepth || v.maxDepth!=t.maxDepth) return false;
+                auto& r=next[eye].scissor;
+                const auto x=std::min(r.offset.x,m.offset.x),y=std::min(r.offset.y,m.offset.y);
+                const auto w=std::max(end(r.offset.x,r.extent.width),end(m.offset.x,m.extent.width));
+                const auto h=std::max(end(r.offset.y,r.extent.height),end(m.offset.y,m.extent.height));
+                if(x<area.offset.x || y<area.offset.y || w>end(area.offset.x,area.extent.width) ||
+                   h>end(area.offset.y,area.extent.height) || x<t.x || w>t.x+t.width ||
+                   y<std::min(t.y,t.y+t.height) || h>std::max(t.y,t.y+t.height)) return false;
+                r={{x,y},{uint32_t(w-x),uint32_t(h-y)}};
+            }
+            matched=true;
+        }
+        if(!matched || depth!=apertureDepth.load()) return false;
+        tiles=next;
+        return true;
+    }
     void note_mask(uint64_t id) noexcept {
         if(!id) return;
         uint64_t first{};
@@ -35,6 +84,7 @@ struct Frame {
     Clock::time_point until{};
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
+    std::atomic_uint32_t portalWorld{},portalMatched{};
     std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
     // A second lighting draw can target the same attachment. Do not infer
     // a second camera (or a mirror) from the draw count alone.
@@ -53,7 +103,7 @@ struct Frame {
         if(clip==ReflectionClip::Unverified) unknownIblClip=true;
         ++reflections;
     }
-    std::atomic_uint32_t markers{};
+    std::atomic_uint32_t markers{},sprites{};
     // A submitted draw's actual per-eye raster, not the XR image or the
     // requested scale. Draws are serialized by the atlas recording gate.
     struct RasterSize {
