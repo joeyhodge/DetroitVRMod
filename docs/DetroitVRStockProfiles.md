@@ -366,10 +366,14 @@ actions, use the usual keyboard or gamepad shortcuts.
   softens small authored translations, not physical head motion. Start at
   zero. **Shot guard** defaults to Off. Soft allows the first 2.5 cm of
   translation and rolls off toward a 6 cm limit on the camera midpoint.
-  Anchor holds that midpoint at Detroit's authored position. Both respect
-  head rotation and eye separation. Set to Off again to restore full lean.
-  These settings also limit manual position offsets. They do not query
-  walls or stop an individual eye from clipping into very close geometry.
+  Anchor holds that midpoint at Detroit's authored position. Depth (Native)
+  starts with the Soft limit and tightens it near foreground geometry when
+  the renderer has a readable scene depth attachment. It uses recent
+  completed samples, not collision meshes. Other modes or missing depth
+  use the Soft limit. None can correct a camera already inside geometry
+  or guarantee clearance for each eye. All modes keep head rotation and
+  eye separation. Set Off to restore unrestricted lean. The limits also
+  apply to manual position offsets.
   Press F10 again for Quick.
 
 ## Desktop profiles
@@ -387,10 +391,11 @@ The launcher refuses to replace changed or unreadable headset preferences.
 `Desktop.ini` (Steam) and `Desktop-Epic.ini` store launch choices only.
 `Installation.ini` stores the edition and optional manual path. The shortcuts
 ignore those files. Keep the previous build and preferences together.
-r158 reads prior headset preferences. It writes version 9 for Shot guard,
+r163 reads prior headset preferences. It writes version 9 for Shot guard,
 8 for a custom dialogue size or dialogue shortcut, and 7 for Native HUD
 plane prompts, including saved slots. Keep newer preferences in this
-build's folder: r148 does not understand version 8 or 9.
+build's folder: r148 does not understand version 8 or 9. r158 does not
+recognize the Depth option. Do not share modified files with either fallback.
 
 ## Checking interactions
 

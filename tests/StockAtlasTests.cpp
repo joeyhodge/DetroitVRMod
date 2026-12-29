@@ -295,6 +295,37 @@ int main(int argc,char** argv) {
         CHECK(rollback.withdraw(rollback.current()) && !rollback.current());
         CHECK(!rollback.advertise(d,9000));
     }
+    {
+        using namespace std::chrono;
+        DepthGuard guard;
+        const auto now=DepthGuard::Clock::now();
+        DepthGuard::Source camera{5,40,now,0,.03f};
+        std::array<float,DepthGuard::count> z{};
+        CHECK(!guard.clearance(camera,z));
+        z.fill(.03f);
+        std::fill_n(z.begin(),32,.75f);
+        CHECK(guard.clearance(camera,z).value()==1.f);
+        std::fill_n(z.begin(),48,.75f);
+        CHECK(guard.clearance(camera,z).value()<.055f);
+        guard.reset(5);
+        CHECK(guard.accept(camera,.04f,now));
+        CHECK(!guard.accept(camera,2.f,now));
+        CHECK(guard.limit(now)==0);
+        camera.pair++;
+        CHECK(!guard.accept(camera,1.f,now+milliseconds(181)));
+        camera.time+=milliseconds(21);
+        CHECK(guard.accept(camera,1.f,now+milliseconds(22)));
+        CHECK(guard.limit(now+milliseconds(23))<.002f);
+        CHECK(guard.limit(now+seconds(2))==.060f);
+        guard.reset(6);
+        camera.pair++;
+        CHECK(!guard.accept(camera,.02f,now+milliseconds(30)));
+        CHECK(guard.limit(now+milliseconds(30))==.060f);
+        camera.farBias=1;camera.numerator=-.03f;
+        z.fill(.7f);
+        CHECK(std::abs(*guard.clearance(camera,z)-.1f)<1e-6f);
+        z.fill(NAN);CHECK(!guard.clearance(camera,z));
+    }
     stereo::PrivateCameraFamily f{};
     for(int i=0;i<2;++i) {
         auto& e=f.eyes[i];
@@ -339,6 +370,26 @@ int main(int argc,char** argv) {
                 CHECK(glm::length(glm::vec3(ray)*distance-glm::vec3(right))<1e-6f*(1+distance));
                 CHECK(glm::length(glm::vec3(ray)*distance+glm::vec3(glm::make_vec4(light.y.data()))-
                     glm::vec3(left))<1e-6f*(1+distance));
+            }
+        }
+    }
+    {
+        const auto rows=billboard_rows(f,*other_eye(f,0));
+        for(float distance:{.2f,3.f,90.f}) for(float top:{-.12f,.12f}) {
+            const glm::vec4 world{.08f,top,-distance,1};
+            auto clip=[&](unsigned eye) {
+                auto& e=f.eyes[eye];
+                return glm::make_mat4(e.projection.data())*glm::make_mat4(e.view_delta.data())*world;
+            };
+            auto base=clip(0);
+            base.x-=rows[0].x[2]*base.w;
+            base.y-=rows[0].y[2]*base.w;
+            for(unsigned i=0;i<2;++i) {
+                const auto& b=rows[i];
+                const float x=b.x[0]*base.x+b.x[2]*base.w+b.x[3];
+                const float y=b.y[1]*base.y+b.y[2]*base.w+b.y[3];
+                CHECK(std::abs(x-clip(i).x)<.00001f && std::abs(y-clip(i).y)<.00001f);
+                CHECK(b.x[1]==(i ? 1.f : -1.f));
             }
         }
     }
@@ -416,6 +467,28 @@ int main(int argc,char** argv) {
         auto projected=split_viewport(vp,aperture,full.extent);
         CHECK(projected && reflection_clip(vp,aperture,full,*projected,&shift,100)==ReflectionClip::Projected);
         CHECK(projected->front().scissor.offset.x==388 && projected->front().scissor.extent.width==17);
+        {
+            auto mask=split_viewport(vp,aperture,full.extent);
+            CHECK(mask);
+            std::array<stereo::Matrix4,2> deltas{};
+            for(auto& p:deltas) p={1,0,0,0,0,1,0,0,0,0,1,0,.4f,-.12f,0,1};
+            auto shifted=*mask;
+            CHECK(expand_portal(vp,aperture,full,deltas,*mask,shifted));
+            for(unsigned i=0;i<2;++i) {
+                const auto& c=shifted[i].scissor;
+                CHECK(c.offset.x>=int(925*i) && c.offset.x+int(c.extent.width)<=int(925*(i+1)));
+                CHECK(c.extent.width>180 && c.extent.height>50);
+            }
+            deltas[1][15]=-1;
+            auto untrusted=*mask;
+            CHECK(!expand_portal(vp,aperture,full,deltas,*mask,untrusted));
+            CHECK(untrusted[0].scissor.extent.width==mask->front().scissor.extent.width);
+            Frame frame{};
+            frame.note_mask(0);frame.note_mask(12);frame.note_mask(12);
+            CHECK(frame.apertureDepth==12);
+            frame.note_mask(7);
+            CHECK(frame.apertureDepth==UINT64_MAX);
+        }
         const auto& r=projected->back();
         CHECK(r.viewport.x==0 && r.viewport.width==1850 && r.scissor.offset.x==925 &&
               r.scissor.extent.width==181 && r.scissor.offset.y==455 && r.scissor.extent.height==19);
@@ -600,7 +673,15 @@ int main(int argc,char** argv) {
     CHECK(!vertex_variant({}));
     CHECK(!marker_coverage_variant({}));
     CHECK(!marker_coverage_variant(std::vector<uint32_t>(2288/4,0)));
-    Recorder::publish(3,9,1,55,{1904,1041},&f);
+    // A command buffer may retire after the user toggles Depth off and
+    // back on during the very same shot. Do not reapply the old limit.
+    Recorder::publish(1,7,1,53,{1904,1041},&f,{},1);
+    auto delayed=Recorder::active.load()->guard;
+    CHECK(Recorder::probing && depth_guard.accept(delayed,.04f,Frame::Clock::now()));
+    Recorder::publish(2,8,1,54,{1904,1041},&f);
+    CHECK(!Recorder::probing && depth_guard.limit(Frame::Clock::now())==.060f);
+    Recorder::publish(3,9,1,55,{1904,1041},&f,{},1);
+    CHECK(!depth_guard.accept(delayed,.04f,Frame::Clock::now()));
     auto first=Recorder::find(3,9,1,55);
     CHECK(first && Recorder::active.load()==first && !Recorder::find(3,9,2,55));
     Recorder::publish(4,10,1,56,{1904,1041},&f);
@@ -645,6 +726,10 @@ int main(int argc,char** argv) {
         CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xa811efadd5240e65ULL,false)==StockHudKind::None);
         CHECK(stock_hud_kind(0x61907940ec5a83b2ULL,0x65b097fbf02c5a5dULL,false)==StockHudKind::None);
         CHECK(stock_hud_kind(0x61907940ec5a83b2ULL,0xa811efadd5240e65ULL,true)==StockHudKind::None);
+        CHECK(stock_hud_kind(0xaf9cf193f0083624ULL,0xa811efadd5240e65ULL,true)==StockHudKind::Marker);
+        CHECK(stock_hud_kind(0xaf9cf193f0083624ULL,0xa811efadd5240e65ULL,false)==StockHudKind::None);
+        CHECK(stock_hud_kind(0xfebb1b398220f414ULL,0x1182ed43c4ae365cULL,true)==StockHudKind::None);
+        CHECK(stock_hud_kind(0x61907940ec5a83b2ULL,0x1182ed43c4ae365cULL,true)==StockHudKind::None);
         CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xebbdf6b56011355eULL,true)==StockHudKind::None);
         VkPipelineDepthStencilStateCreateInfo inert{};
         inert.stencilTestEnable=true;
@@ -815,6 +900,18 @@ int main(int argc,char** argv) {
                 CHECK(light_program(other,maskFS)==LightProgram::None && !vertex_variant(other));
             }
             if(!v) continue;
+            if(v->light==LightProgram::Billboard) {
+                // Validate data flow on the real capture as well as row math.
+                uint32_t y{},vertical{}; bool dot{};
+                for(size_t i=5;i<v->code.size();i+=v->code[i]>>16) {
+                    const auto* op=v->code.data()+i;
+                    if((op[0]&65535)==SpvOpCompositeExtract && op[2]>=src[3] && op[4]==1 && !y) y=op[2];
+                    if((op[0]&65535)==SpvOpCompositeConstruct && (op[0]>>16)==7 && y && op[4]==y)
+                        vertical=op[2];
+                    if((op[0]&65535)==SpvOpDot && vertical && op[4]==vertical) dot=true;
+                }
+                CHECK(dot);
+            }
             CHECK(!vertex_variant(v->code));
             CHECK(!reflection_variant(v->code,fragment));
             CHECK(!marker_coverage_variant(v->code));

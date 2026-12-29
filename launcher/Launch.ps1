@@ -13,6 +13,7 @@ param(
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
+    [ValidateRange(0,7200)][int]$SimulatorSeconds=0,
     [switch]$SampleAtlas,
     [ValidateSet('Off','Audit','On')][string]$Multiview='Off',
     [switch]$CheckOnly,
@@ -28,6 +29,9 @@ param(
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+if ($SimulatorSeconds -and (!$sim -or $FlatOnly -or $SimulatorSeconds -lt 60)) {
+    throw 'SimulatorSeconds requires a simulator session and at least 60 seconds.'
+}
 function Test-DetroitMultiview {
     param([string]$render)
     if ($ProbeOnly -or $render -ne 'Native' -or $SceneScale -ne 'Game') {return $false}
@@ -817,8 +821,13 @@ try {
     $seen=$false; $pair=$false; $taa=$false; $eyes=0; $paced=$false; $notice=$false; $checked=$false; $warnFrame=$false; $offset=0L; $partial=""; $stopping=$false; $stopped=$false; $warned=$false
     $deliveryState=@{}; $terminalStereoLoss=$false; $framing=""; $watch=[Diagnostics.Stopwatch]::StartNew()
     while (!$game.WaitForExit(750)) {
-        if ($sim -and !$stopping -and ![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'S') {
-            New-Item -ItemType File -Path "$data\stop-stock-xr.request" | Out-Null
+        # A finite simulator session can drain even without an interactive console.
+        # Never close a game, touch saves or affect a physical runtime on timeout.
+        if ($sim -and !$stopping -and (
+            ($SimulatorSeconds -and $watch.Elapsed.TotalSeconds -ge $SimulatorSeconds) -or
+            (Test-Path -LiteralPath "$data\stop-stock-xr.request") -or
+            (![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'S'))) {
+            [IO.File]::WriteAllText("$data\stop-stock-xr.request",'')
             $stopping=$true
             Write-Host 'Requested simulator stop. Waiting for DetroitVR...'
         }
@@ -956,7 +965,8 @@ try {
         if (!$taa -and !$notice -and ($lines -match 'Stock AFR TAA submitted window=(4|600) .* current=0 ')) {
             $notice=$true;Write-Warning 'No current-color dispatch confirmed yet. Do not assume the comparison is active.'
         }
-        if ($stopping -and ($lines -match 'Isolated simulator stopped')) {
+        if ($sim -and ($lines -match 'Isolated simulator stopped')) {
+            $stopping=$true
             $stopped=$true;Write-Host 'Simulator stopped. Quit Detroit normally.'
         }
     }

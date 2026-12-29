@@ -2,6 +2,7 @@
 #include "layer/StockAtlasReflection.hpp"
 #include "layer/StockAtlasMarker.hpp"
 #include "layer/StockAtlasPortal.hpp"
+#include "layer/StockDepthCopy.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
 #include "common/NativeOutput.hpp"
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace detroitvr::atlas {
 namespace {
@@ -17,7 +19,7 @@ constexpr unsigned vertexSlot=15,capacity=4096;
 #define ATLAS_API(X) X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) \
     X(FreeMemory) X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateShaderModule) X(DestroyShaderModule) \
     X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) X(CmdSetScissor) X(CmdSetViewport) \
-    X(CmdBindVertexBuffers)
+    X(CmdBindVertexBuffers) X(CmdPipelineBarrier) X(CmdCopyImageToBuffer)
 struct Api {
 #define FIELD(fn) PFN_vk##fn fn{};
     ATLAS_API(FIELD)
@@ -46,7 +48,8 @@ struct Record {
     Ticket ticket;
     uint32_t draws{};
     mv::Count replaced{};
-    bool reserved{};
+    bool reserved{},oneTime{},wroteDepth{},submitted{};
+    int slot=-1;
     void inherit(const Ticket& f,uint32_t n) {
         if(!f || !n) return;
         if(ticket && ticket!=f) {ticket->conflict=true;f->conflict=true;}
@@ -78,16 +81,46 @@ struct State {
     std::unordered_map<VkShaderModule,LightProgram> effects;
     std::unordered_map<VkRenderPass,Pass> passes;
     std::unordered_map<VkPipeline,Program> programs;
+    static constexpr unsigned slots=16;
+    static constexpr VkDeviceSize stride=1280,base=capacity*sizeof(ClipRows);
+    static_assert(sizeof(float)*DepthGuard::count<=stride && base%256==0);
+    std::array<bool,slots> occupied{};
+    uint32_t sampled{},accepted{},guardNotes{},lastNote=UINT32_MAX;
+
     std::unordered_map<VkCommandBuffer,Record> recordings;
+    std::unordered_map<VkCommandPool,std::unordered_set<VkCommandBuffer>> pools;
+    uint64_t retired{},slowClones{};
+    // Only called on a successful implicit/explicit reset or release.
+    // The owner can no longer be pending; never read on a ring wrap or
+    // at present time. Unsubmitted command buffers just return their slot.
+    void discard(VkCommandBuffer cb,bool erase=true) noexcept {
+        if(auto it=recordings.find(cb);it!=recordings.end()) {
+            const auto& rec=it->second;
+            if(rec.slot>=0) {
+                occupied[rec.slot]=false;
+                if(rec.submitted && rec.ticket && !rec.ticket->conflict) {
+                    std::array<float,DepthGuard::count> pixels;
+                    std::memcpy(pixels.data(),static_cast<std::byte*>(data)+base+rec.slot*stride,sizeof(pixels));
+                    auto source=rec.ticket->guard;
+                    if(auto d=DepthGuard::clearance(source,pixels))
+                        accepted+=depth_guard.accept(source,*d,Frame::Clock::now());
+                }
+            }
+            if(erase) recordings.erase(it);
+            else it->second={};
+            ++retired;
+        }
+    }
+    void dispose(const Program& p) noexcept {
+        if(p.alternate) api.DestroyPipeline(device,p.alternate,nullptr);
+        if(p.multiview.handle) api.DestroyPipeline(device,p.multiview.handle,nullptr);
+    }
     uint32_t created{},refused{},failures{},modules{},depthPasses{},missNotes{},maskNotes{};
 } state;
 std::mutex gate;
 void clear() {
     auto& s=state;
-    for(auto& [_,p]:s.programs) {
-        if(p.alternate) s.api.DestroyPipeline(s.device,p.alternate,nullptr);
-        if(p.multiview.handle) s.api.DestroyPipeline(s.device,p.multiview.handle,nullptr);
-    }
+    for(auto& [_,p]:s.programs) s.dispose(p);
     if(s.data) s.api.UnmapMemory(s.device,s.memory);
     if(s.stream) s.api.DestroyBuffer(s.device,s.stream,nullptr);
     if(s.memory) s.api.FreeMemory(s.device,s.memory,nullptr);
@@ -105,7 +138,9 @@ bool setup(const DeviceState& dev) {
         if(value>100 && value<=200) s.scenePercent=value;
     }
     VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    b.size=capacity*sizeof(ClipRows);b.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    b.size=State::base+State::slots*State::stride;
+    b.usage=VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
     if(s.api.CreateBuffer(s.device,&b,nullptr,&s.stream)!=VK_SUCCESS) return false;
     VkMemoryRequirements req{};
     s.api.GetBufferMemoryRequirements(s.device,s.stream,&req);
@@ -213,7 +248,10 @@ void open(const DeviceState& dev) noexcept try {
 } catch(...) {}
 void shutdown(VkDevice d) noexcept {
     std::scoped_lock guard(gate);
-    if(d==state.device) {Recorder::active.store({});clear();}
+    if(d==state.device) {
+        Recorder::active.store({});Recorder::probing=false;
+        depth_guard.reset();clear();
+    }
 }
 void pass(VkDevice d,VkRenderPass h,const VkRenderPassCreateInfo* p) noexcept try {
     std::scoped_lock guard(gate);
@@ -253,10 +291,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     std::unique_lock guard(gate);
     auto& s=state;
     if(d!=s.device) return;
-    if(auto node=s.programs.extract(h);node) {
-        if(node.mapped().alternate) s.api.DestroyPipeline(d,node.mapped().alternate,nullptr);
-        if(node.mapped().multiview.handle) s.api.DestroyPipeline(d,node.mapped().multiview.handle,nullptr);
-    }
+    if(auto node=s.programs.extract(h);node) s.dispose(node.mapped());
     if(!p || !p->pStages) return;
     unsigned vs=0;
     while(vs<p->stageCount && p->pStages[vs].stage!=VK_SHADER_STAGE_VERTEX_BIT) ++vs;
@@ -314,22 +349,29 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
         prog.blend=p->pColorBlendState->pAttachments[0].blendEnable!=0;
     guard.unlock();
     using Clock=std::chrono::steady_clock;
-    const bool measure=mv::enabled();
-    const auto start=measure?Clock::now():Clock::time_point{};
+    const auto start=Clock::now();
     if(pair && !fragment && !prog.blend && prog.light==LightProgram::None)
         prog.multiview=mv::candidate(*p);
     prog.alternate=clone(*p,vs,*vertex,fragment.get(),&prog.multiview,pair.get());
-    const auto done=measure?Clock::now():start;
+
     // Never lose stereo placement just because an optional coverage shader
     // was rejected. Keep the same per-eye vertex path with stock shading.
     if(!prog.alternate && fragment && prog.light==LightProgram::Marker) {
         fragment.reset();
         prog.alternate=clone(*p,vs,*vertex,nullptr);
     }
+    const auto done=Clock::now();
     guard.lock();
-    if(measure) {
+    // Never publish a partly built pipeline or leak either half if indexing fails.
+    if(prog.alternate) {
+        try {
+            if(!s.programs.emplace(h,prog).second) {s.dispose(prog);return;}
+        } catch(...) {s.dispose(prog);throw;}
+    } else s.dispose(prog);
+    {
         const auto us=[](auto span){return uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(span).count());};
         const auto t=us(done-start);
+        s.slowClones+=t>=10000;
         if(prog.multiview.handle) {
             s.pairedUs+=t;s.maxPairedUs=std::max(s.maxPairedUs,t);++s.pairedCount;
         } else {
@@ -338,7 +380,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     }
     if(prog.alternate) ++s.created;
     else ++s.failures;
-    s.programs.emplace(h,prog);
+
     if(fragment || prog.light==LightProgram::PortalMask || (s.created+s.failures)%1000==1) {
         std::ostringstream msg;
         msg<<"Native atlas pipelines: modules="<<s.modules<<" created="<<s.created
@@ -346,15 +388,47 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
             <<" reflection="<<bool(fragment && prog.alternate && prog.light==LightProgram::Reflection)
             <<" portalMask="<<bool(prog.alternate && prog.light==LightProgram::PortalMask)
             <<" markerCoverage="<<bool(fragment && prog.alternate && prog.light==LightProgram::Marker);
-        if(measure) msg<<" paired="<<s.pairedCount
+        msg<<" live="<<s.programs.size()<<" recordings="<<s.recordings.size()
+                       <<" retired="<<s.retired<<" pools="<<s.pools.size()
+                       <<" over10ms="<<s.slowClones<<" paired="<<s.pairedCount
                        <<" singleUs="<<s.cloneUs<<" batchUs="<<s.pairedUs
                        <<" maxSingleUs="<<s.maxCloneUs<<" maxBatchUs="<<s.maxPairedUs;
         guard.unlock();
         log::write(log::Level::Info,msg.str());
     }
 } catch(...) {}
-void begin(VkCommandBuffer cb) noexcept try {
-    std::scoped_lock guard(gate);state.recordings[cb]={};
+void allocated(VkDevice d,VkCommandPool pool,std::span<const VkCommandBuffer> handles) noexcept try {
+    std::scoped_lock guard(gate);
+    if(d!=state.device) return;
+    auto& entries=state.pools[pool];
+    for(auto h:handles) {state.discard(h);entries.insert(h);}
+} catch(...) {}
+void released(VkDevice d,VkCommandPool pool,std::span<const VkCommandBuffer> handles) noexcept {
+    std::scoped_lock guard(gate);
+    if(d!=state.device) return;
+    const auto it=state.pools.find(pool);
+    for(auto h:handles) {
+        state.discard(h);
+        if(it!=state.pools.end()) it->second.erase(h);
+    }
+}
+void reset_pool(VkDevice d,VkCommandPool pool,bool destroy) noexcept {
+    std::scoped_lock guard(gate);
+    if(d!=state.device) return;
+    if(auto it=state.pools.find(pool);it!=state.pools.end()) {
+        for(auto h:it->second) state.discard(h);
+        if(destroy) state.pools.erase(it);
+    }
+}
+void reset(VkCommandBuffer cb) noexcept {
+    std::scoped_lock guard(gate);
+    state.discard(cb);
+}
+void begin(VkCommandBuffer cb,VkCommandBufferUsageFlags flags) noexcept try {
+    std::scoped_lock guard(gate);
+    state.discard(cb,false);
+    state.recordings[cb].oneTime=(flags&VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)!=0 &&
+                                 !(flags&VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
 } catch(...) {}
 void reserve_vertex_input(VkCommandBuffer cb,uint32_t first,uint32_t count) noexcept {
     if(first>vertexSlot || vertexSlot-first>=count) return;
@@ -392,7 +466,10 @@ void executed(VkCommandBuffer cb,std::span<const VkCommandBuffer> seconds) noexc
     auto i=db.find(cb);
     if(i==db.end()) return;
     i->second.unset();
-    for(auto h:seconds) if(auto j=db.find(h);j!=db.end()) i->second.inherit(j->second.ticket,j->second.draws);
+    for(auto h:seconds) if(auto j=db.find(h);j!=db.end()) {
+        i->second.inherit(j->second.ticket,j->second.draws);
+        i->second.wroteDepth|=j->second.wroteDepth;
+    }
 }
 void replaced(VkCommandBuffer cb,mv::Count n) noexcept {
     if(!n.passes) return;
@@ -402,11 +479,59 @@ void replaced(VkCommandBuffer cb,mv::Count n) noexcept {
         c.passes+=n.passes;c.depth+=n.depth;c.opaque+=n.opaque;
     }
 }
+void sample_depth(VkCommandBuffer cb) noexcept try {
+    if(!Recorder::probing.load(std::memory_order_relaxed)) return;
+    auto& s=state;
+    Ticket f;
+    bool oneTime{};
+    {
+        std::scoped_lock guard(gate);
+        const auto it=s.recordings.find(cb);
+        if(it==s.recordings.end() || !std::exchange(it->second.wroteDepth,false)) return;
+        f=it->second.ticket;
+        oneTime=it->second.oneTime;
+        if(!f || !f->guard.cut || f->pair%3 || f->sampled || !f->valid()) return;
+    }
+    // Do not hold the atlas mutex across a resource-ledger lookup.
+    const auto tile=f->depthEye.read();
+    if(tile.width<128 || tile.height<128) return;
+    const auto z=LayerState::instance().private_camera_resources().stock_guard_depth(cb,{2*tile.width,tile.height});
+    if(!z) return;
+    std::unique_lock guard(gate);
+    auto it=s.recordings.find(cb);
+    if(it==s.recordings.end() || it->second.ticket!=f || it->second.slot>=0) return;
+    const auto& image=z->image;
+    const auto& desc=z->description;
+    const bool ready=oneTime && (image.usage&VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+        !(image.usage&VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) &&
+        desc.storeOp==VK_ATTACHMENT_STORE_OP_STORE && desc.finalLayout==VK_IMAGE_LAYOUT_GENERAL;
+    if(s.guardNotes<4 || (ready && s.sampled%300==1 && s.lastNote!=s.sampled)) {
+        ++s.guardNotes;
+        s.lastNote=s.sampled;
+        std::ostringstream msg;
+        msg<<"Native depth guard: usable="<<ready<<" once="<<oneTime<<" usage="<<image.usage
+           <<" store="<<desc.storeOp<<" final="<<desc.finalLayout<<" samples="<<s.sampled
+           <<" accepted="<<s.accepted<<" radius="<<depth_guard.limit(Frame::Clock::now());
+        log::write(log::Level::Info,msg.str());
+    }
+    if(!ready) return;
+    auto free=std::find(s.occupied.begin(),s.occupied.end(),false);
+    if(free==s.occupied.end() || f->sampled.exchange(true)) return;
+    *free=true;
+    const auto slot=it->second.slot=int(free-s.occupied.begin());
+    ++s.sampled;
+    const VkDeviceSize base=State::base+slot*State::stride;
+    const auto api=s.api; const auto stream=s.stream;
+    guard.unlock();
+
+    record_depth_copy(cb,image.image,tile,stream,base,api.CmdPipelineBarrier,api.CmdCopyImageToBuffer);
+} catch(...) {}
 void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
     std::scoped_lock guard(gate);
     auto& db=state.recordings;
     for(auto& sub:info) for(unsigned n=0;n<sub.commandBufferCount;++n) {
         if(auto i=db.find(sub.pCommandBuffers[n]);i!=db.end() && i->second.ticket) {
+            i->second.submitted=true;
             auto& frame=*i->second.ticket;
             const auto id=reinterpret_cast<uintptr_t>(queue);
             if(frame.graphics && frame.graphics!=id) frame.conflict=true;
@@ -455,9 +580,9 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         // Both eyes sample depth and normals in full atlas coordinates.
         rows=f->probe;
     } else if(r.p.light==LightProgram::Billboard) {
-        left=state.row({{1,-1,0,0},{0,1,0,0}});
+        left=state.row(f->particles[0]);
         if(!left) {++f->missed;return {};}
-        rows.x[1]=1;
+        rows=f->particles[1];
         ++f->billboards;
     } else if(r.p.light==LightProgram::Flare) {
         // Screen-aligned light halo at infinity, no view-space translation.
@@ -474,17 +599,26 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     if(r.p.color) ++f->color;
     if(r.p.depth) ++f->depth;
     if(r.p.light==LightProgram::None) {
-        if(r.p.depth) f->depthEye.observe(tiles->front().viewport);
+        if(r.p.depth) {
+            const auto& v=tiles->front().viewport;
+            f->depthEye.observe(v);
+            if(v.x==0 && std::min(v.y,v.y+v.height)==0 && v.minDepth==0 && v.maxDepth==1)
+                r.wroteDepth=true;
+        }
         if(r.p.color) f->colorEye.observe(tiles->front().viewport);
     }
     if(r.p.blend) ++f->alpha;
     if(r.p.cloth) ++f->cloth;
     Raster raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
     raster.multiview=r.p.multiview;raster.stream=state.stream;
-    if(r.p.light==LightProgram::PortalMask && !scissor_covers(raster.v,raster.c,true)) {
+    if(r.p.light==LightProgram::PortalMask) {
         guard.unlock();
-        const auto area=LayerState::instance().private_camera_resources().stock_color_target(cb).area;
-        project_aperture(raster.v,raster.c,area,f->rows,f->maxInvW,raster.tiles);
+        const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
+        f->note_mask(target.depth);
+        if(!scissor_covers(raster.v,raster.c,true)) {
+            project_aperture(raster.v,raster.c,target.area,f->rows,f->maxInvW,raster.tiles);
+            if(target.depth) expand_portal(raster.v,raster.c,target.area,f->clipDelta,*tiles,raster.tiles);
+        }
     } else if(fullscreen) {
         // Never nest the atlas gate and the resource ledger. Copy dynamic
         // state before dropping the gate; a worker can rehash recordings.
@@ -493,8 +627,13 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         const bool aperture=portal.aperture(values);
         guard.unlock();
         const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
-        const auto clip=reflection_clip(raster.v,raster.c,target.area,raster.tiles,
+        auto clip=reflection_clip(raster.v,raster.c,target.area,raster.tiles,
             aperture && target.generation ? &f->rows : nullptr,f->maxInvW);
+        const bool linked=aperture && target.generation && target.depth &&
+            target.depth!=UINT64_MAX && f->apertureDepth==target.depth;
+        if(linked && (clip==ReflectionClip::Paired || clip==ReflectionClip::Projected) &&
+           expand_portal(raster.v,raster.c,target.area,f->clipDelta,*tiles,raster.tiles))
+            clip=ReflectionClip::Projected;
         if(clip!=ReflectionClip::Full && single_display(stock_display_launch.load(std::memory_order_relaxed))) {
             // Include headset runs. Keep distinct outcomes and sample later
             // shots too: an opening reflection can predate the mirror by minutes.
@@ -506,6 +645,7 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
                 std::ostringstream note;
                 note<<"Native reflection: pair="<<f->pair<<" target="<<target.generation
                     <<" projected="<<(clip==ReflectionClip::Projected)<<" aperture="<<aperture
+                    <<" linkedMask="<<linked<<" depth="<<target.depth
                     <<" verifiedClip="<<(clip!=ReflectionClip::Unverified)
                     <<" test="<<portal.compare<<':'<<values.mask[0].value_or(portal.mask)
                     <<':'<<values.ref[0].value_or(portal.ref)<<" invNear="<<f->maxInvW

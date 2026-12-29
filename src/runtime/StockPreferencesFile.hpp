@@ -111,7 +111,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
         }
         if(v9) {
             int guard;
-            if(!(in>>guard) || guard<0 || guard>2) return false;
+            if(!(in>>guard) || guard<0 || guard>3) return false;
             s.camera.guard=int8_t(guard);
         }
         return s.valid();

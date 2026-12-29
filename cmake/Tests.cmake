@@ -27,6 +27,8 @@ if(DVR_TEST_VULKAN)
     target_compile_definitions(DetroitVRStockGpuTransferTests PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(DetroitVRStockGpuTransferTests PRIVATE "${DVR_TEST_VULKAN}" DetroitVRSpirvReflect)
     add_test(NAME DetroitVRStockGpuTransfer COMMAND DetroitVRStockGpuTransferTests)
+    add_test(NAME DetroitVRStockDepthGpu COMMAND DetroitVRStockGpuTransferTests --depth)
+    set_tests_properties(DetroitVRStockDepthGpu PROPERTIES FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD-")
     add_test(NAME DetroitVRStockMarkerGpu COMMAND DetroitVRStockGpuTransferTests
         "${CMAKE_BINARY_DIR}/fixtures/StockMarker.vert.spv" "${CMAKE_BINARY_DIR}/fixtures/StockMarker.frag.spv")
     add_test(NAME DetroitVRMultiviewGpu COMMAND DetroitVRStockGpuTransferTests --multiview
@@ -38,7 +40,7 @@ if(DVR_TEST_VULKAN)
             "${CMAKE_BINARY_DIR}/fixtures/StockPrompt.${layout}.frag.spv")
     endforeach()
     set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu DetroitVRMultiviewGpu
-        DetroitVRStockPromptGpu-solid DetroitVRStockPromptGpu-batch PROPERTIES
+        DetroitVRStockPromptGpu-solid DetroitVRStockPromptGpu-batch DetroitVRStockDepthGpu PROPERTIES
         LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
 endif()
 add_executable(DetroitVRStockLogTests tests/StockLogTests.cpp src/common/Log.cpp)

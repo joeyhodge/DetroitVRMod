@@ -245,7 +245,7 @@ void rendering_controls() {
     require(press(C::Left).camera.yaw==-1,"yaw override");
     for(int i=0;i<4;++i) press(C::Down);
     require(press(C::Right).camera.guard==1 && press(C::Right).camera.guard==2 &&
-        press(C::Select).camera.guard==0,"soft and anchored shot guards can be cleared in the headset");
+        press(C::Right).camera.guard==3 && press(C::Select).camera.guard==0,"shot guards can be cleared in the headset");
     require(press(C::NextPage).page==C::Page::Quick,"rig page wraps to quick");
     press(C::NextPage);press(C::NextPage);
     for(int i=0;i<5;++i) press(C::Down);
@@ -270,7 +270,7 @@ void rendering_controls() {
     StockCameraRequest req;
     req.set(rig);
     require(req.camera()==rig,"publish all fields atomically");
-    for(int guard=1;guard<=2;++guard) {
+    for(int guard=1;guard<=3;++guard) {
         auto guarded=advanced;
         auto& camera=guarded.current.camera;
         camera.guard=int8_t(guard);

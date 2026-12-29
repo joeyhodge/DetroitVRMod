@@ -374,8 +374,8 @@ struct Panel {
         slider("Game camera bump filter",cam.bump,0,3);
         int guard=cam.guard;
         ui::SetNextItemWidth(260*u);
-        if(ui::Combo("Shot guard",&guard,"Off\0Soft 6 cm\0Anchor\0")) cam.guard=int8_t(guard);
-        hint("Limit lean and offsets in tight shots. Anchor keeps head turns and stereo but disables positional travel. Applies until turned off, not automatic collision detection.");
+        if(ui::Combo("Shot guard",&guard,"Off\0Soft 6 cm\0Anchor\0Depth (Native)\0")) cam.guard=int8_t(guard);
+        hint("Anchor removes lean. Depth tightens Soft near geometry when Native depth is available. Both preserve head turns and stereo. Not a collision guarantee.");
         int axis=cam.horizon;
         ui::SetNextItemWidth(260*u);
         if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0Cinema Y\0")) cam.horizon=int8_t(axis);

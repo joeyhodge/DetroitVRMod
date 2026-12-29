@@ -13,7 +13,7 @@ struct StockCameraTuning {
     // Authored rig only. 1 = Y up, 2 = Z up. Never filter the headset.
     int8_t horizon{}, damping{}, vignette{};
     int8_t yaw{}, lateral{}, dolly{}, hud_depth{}, bump{};
-    int8_t guard{}; // 0 = unbounded, 1 = soft 6 cm, 2 = authored midpoint
+    int8_t guard{}; // 0 off, 1 soft, 2 authored midpoint, 3 depth-limited soft
     constexpr float reading_distance() const noexcept {return 2.f+.2f*hud_depth;}
     // HUD depth travels with the stereo pair, but belongs to HUD settings.
     constexpr void reset_camera() noexcept {
@@ -29,7 +29,7 @@ struct StockCameraTuning {
             height>=-10 && height<=10 && forward>=-10 && forward<=10 &&
             horizon>=0 && horizon<=3 && damping>=0 && damping<=3 && vignette>=0 && vignette<=3 &&
             yaw>=-4 && yaw<=4 && lateral>=-20 && lateral<=20 && dolly>=-10 && dolly<=15 &&
-            hud_depth>=-1 && hud_depth<=5 && bump>=0 && bump<=3 && guard>=0 && guard<=2;
+            hud_depth>=-1 && hud_depth<=5 && bump>=0 && bump<=3 && guard>=0 && guard<=3;
     }
     bool operator==(const StockCameraTuning&) const = default;
 };

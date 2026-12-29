@@ -170,7 +170,7 @@ The panel appears in the headset, not on the desktop mirror. The current
   controls and separate HUD and subtitle insets.
 
 See [controls, profiles and performance](docs/DetroitVRStockProfiles.md)
-and [r158 changes and test checklist](docs/Native-r158.md).
+[r158 baseline](docs/Native-r158.md) and [r163 test notes](docs/Native-r163.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
 [Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.

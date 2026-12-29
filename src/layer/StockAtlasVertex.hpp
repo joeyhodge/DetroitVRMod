@@ -323,7 +323,14 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool 
         const U px=raster(a,rightX),py=raster(b,rightY);
         emit(SpvOpCompositeConstruct,{vec,result,px,py,z,w});
     } else {
-        emit(SpvOpDot,{scalar,rightY,b,coord});
+        // Billboard X uses a spare lane to encode the packed-depth tile.
+        // Reusing its zeroed Y for the vertical dot collapses each quad.
+        U vertical=coord;
+        if(particle) {
+            vertical=next++;
+            emit(SpvOpCompositeConstruct,{vec,vertical,x,y,w,one});
+        }
+        emit(SpvOpDot,{scalar,rightY,b,vertical});
         U px=rightX,py=rightY;
         if(multiview) {
             // Keep the game's left clip position bit-for-bit. Select viewport

@@ -3079,6 +3079,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     const auto result = fn(device, allocate_info, command_buffers);
+    if(result==VK_SUCCESS && atlas::enabled())
+        atlas::allocated(device,allocate_info->commandPool,{command_buffers,allocate_info->commandBufferCount});
     if(result==VK_SUCCESS && mv::enabled())
         mv::allocated(device,allocate_info->commandPool,allocate_info->level,
                       {command_buffers,allocate_info->commandBufferCount});
@@ -3118,6 +3120,7 @@ VKAPI_ATTR void VKAPI_CALL vkFreeCommandBuffers(
     const auto fn=recording_call<vkFreeCommandBuffers>(device,"vkFreeCommandBuffers",private_resources);
     if(fn.forward_only()) return fn(device, command_pool, command_buffer_count, command_buffers);
     if(!fn.fn) return;
+    if(atlas::enabled() && command_buffers) atlas::released(device,command_pool,{command_buffers,command_buffer_count});
     if(mv::enabled() && command_buffers) mv::forget(device,command_pool,{command_buffers,command_buffer_count});
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
@@ -3159,6 +3162,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     const auto result = fn(command_buffer, flags);
+    if(result==VK_SUCCESS && atlas::enabled()) atlas::reset(command_buffer);
     if(result==VK_SUCCESS && mv::enabled()) mv::forget(device,{}, {&command_buffer,1});
     if (result == VK_SUCCESS &&
         private_camera_recording_tracking_enabled(
@@ -3194,6 +3198,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     const auto result = fn(device, command_pool, flags);
+    if(result==VK_SUCCESS && atlas::enabled()) atlas::reset_pool(device,command_pool,false);
     if(result==VK_SUCCESS && mv::enabled()) mv::reset_pool(device,command_pool,false);
     if (result == VK_SUCCESS &&
         LayerState::instance().is_primary_device(device) &&
@@ -3226,6 +3231,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyCommandPool(
     const auto fn=recording_call<vkDestroyCommandPool>(device,"vkDestroyCommandPool",private_resources);
     if(fn.forward_only()) return fn(device, command_pool, allocator);
     if(!fn.fn) return;
+    if(atlas::enabled()) atlas::reset_pool(device,command_pool,true);
     if(mv::enabled()) mv::reset_pool(device,command_pool,true);
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
@@ -3285,7 +3291,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
         recording.pInheritanceInfo=&inherited;
     }
     const auto result = fn(command_buffer, &recording);
-    if(result==VK_SUCCESS && atlas::enabled()) atlas::begin(command_buffer);
+    if(result==VK_SUCCESS && atlas::enabled()) atlas::begin(command_buffer,recording.flags);
     if(result==VK_SUCCESS && mv::enabled()) mv::begin(command_buffer,adjusted,guarded);
     if (private_camera_recording_tracking_enabled(runtime_config)) {
         LayerState::instance().private_camera_recordings().began(command_buffer, adjusted.flags, result);
@@ -3591,6 +3597,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer command_buffer) {
         if(!fn) return;
         fn(command_buffer);
         if(mv::enabled() && !metadata_only) atlas::replaced(command_buffer,mv::end(command_buffer));
+        if(resources && atlas::enabled() && !metadata_only) atlas::sample_depth(command_buffer);
         if(scaleform_ui_tracking_enabled(LayerState::instance().config()))
             LayerState::instance().ui_overlay_probe().on_end_render_pass(command_buffer,!metadata_only);
         if(resources) resources->end_render_pass(command_buffer);

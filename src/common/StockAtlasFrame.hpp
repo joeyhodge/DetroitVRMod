@@ -1,5 +1,6 @@
 #pragma once
 #include "common/StockAtlasPlan.hpp"
+#include "common/StockDepthGuard.hpp"
 #include "engine/StockHud.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
 #include <memory>
@@ -18,7 +19,17 @@ struct Frame {
     uint64_t schedule{},pair{},cut{},tick{};
     VkExtent2D size{};
     ClipRows rows{},probe{};
+    std::array<ClipRows,2> particles{};
+    std::array<stereo::Matrix4,2> clipDelta{};
+    std::atomic_uint64_t apertureDepth{};
+    void note_mask(uint64_t id) noexcept {
+        if(!id) return;
+        uint64_t first{};
+        if(!apertureDepth.compare_exchange_strong(first,id) && first!=id) apertureDepth=UINT64_MAX;
+    }
     float maxInvW{};
+    DepthGuard::Source guard{};
+    std::atomic_bool sampled{};
     std::optional<ClipRows> marker;
     std::array<StockHudLens,2> lenses{};
     Clock::time_point until{};
@@ -149,9 +160,10 @@ struct Recorder {
     static inline std::atomic<Ticket> active;
     static inline std::mutex lock;
     static inline Ticket slots[8];
+    static inline std::atomic_bool probing{};
     static void publish(uint64_t schedule,uint64_t pair,uint64_t cut,uint64_t tick,
                         VkExtent2D size,const stereo::PrivateCameraFamily* family,
-                        std::array<StockHudLens,2> lenses={}) noexcept try {
+                        std::array<StockHudLens,2> lenses={},float metresScale=0) noexcept try {
         active.store({});
         if(!schedule || !pair || !cut || !tick || !family) return;
         const auto rows=other_eye(*family,0);
@@ -160,11 +172,20 @@ struct Recorder {
         f->schedule=schedule;f->pair=pair;f->cut=cut;f->tick=tick;
         f->size=size;f->rows=*rows;
         f->probe=probe_rows(*family,*rows);
-        f->maxInvW=inverse_near(family->eyes[0].projection);
+        f->particles=billboard_rows(*family,*rows);
+        f->clipDelta={family->eyes[0].clip_delta,family->eyes[1].clip_delta};
+        const auto& p=family->eyes[0].projection;
+        f->maxInvW=inverse_near(p);
+        if(metresScale>0 && std::isfinite(metresScale)) {
+            depth_guard.reset(cut,pair);
+            f->guard={cut,pair,Frame::Clock::now(),p[10]/p[11],p[14]/metresScale};
+        }
         f->marker=marker_rows(*family,*rows);
         f->lenses=lenses;
         f->until=Frame::Clock::now()+std::chrono::milliseconds(120);
         std::scoped_lock guard(lock);
+        if(probing.exchange(f->guard.cut!=0,std::memory_order_relaxed) && !f->guard.cut)
+            depth_guard.reset();
         slots[pair%8]=f;
         active.store(f);
     } catch(...) {active.store({});}

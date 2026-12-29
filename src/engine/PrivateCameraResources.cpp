@@ -4221,6 +4221,29 @@ void PrivateCameraResources::stock_hud_place(VkCommandBuffer cb,StockHudLens len
     if(!lens.eye || lens.pair!=m_stock_strip.pair) m_stock_strip={};
 } catch(...) {}
 
+std::optional<PrivateCameraResources::Attachment> PrivateCameraResources::stock_guard_depth(
+    VkCommandBuffer cb,VkExtent2D size) const noexcept try {
+    const auto guard=lock();
+    const auto it=m_commands.find(cb);
+    if(m_failed || it==m_commands.end()) return {};
+    const auto& cmd=it->second;
+    const auto& scope=cmd.render_scope;
+    if(!cmd.recording || cmd.level!=VK_COMMAND_BUFFER_LEVEL_PRIMARY || cmd.conditional_scope_seen ||
+       !cmd.inside_render_pass || !scope || !scope->single_subpass || scope->has_opaque_alias ||
+       scope->area.offset.x || scope->area.offset.y || scope->area.extent.width!=size.width ||
+       scope->area.extent.height!=size.height) return {};
+    for(const auto& a:scope->attachments) {
+        const auto& i=a.image;
+        if(a.roles==DepthStencil && i.image_generation && !i.swapchain && i.image &&
+           i.samples==VK_SAMPLE_COUNT_1_BIT && i.subresource.layerCount==1 && !i.subresource.baseArrayLayer &&
+           !i.subresource.baseMipLevel && i.subresource.levelCount==1 && i.extent.width>=size.width &&
+           i.extent.height>=size.height && i.storage_format==VK_FORMAT_D32_SFLOAT_S8_UINT &&
+           i.format==i.storage_format && (i.subresource.aspectMask&VK_IMAGE_ASPECT_DEPTH_BIT))
+            return a;
+    }
+    return {};
+} catch(...) {return {};}
+
 PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_target(
     VkCommandBuffer cb) const noexcept try {
     const auto guard=lock();
@@ -4230,18 +4253,25 @@ PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_tar
     const auto& scope=cmd.render_scope;
     if(!cmd.recording || cmd.level!=VK_COMMAND_BUFFER_LEVEL_PRIMARY || cmd.conditional_scope_seen ||
        !cmd.inside_render_pass || !scope || !scope->single_subpass) return {};
+    uint64_t depth{};
+    for(const auto& a:scope->attachments)
+        if(a.roles==DepthStencil && !scope->has_opaque_alias && a.image.image_generation &&
+           a.image.format==VK_FORMAT_D32_SFLOAT_S8_UINT && !a.image.swapchain &&
+           a.image.samples==VK_SAMPLE_COUNT_1_BIT && a.image.subresource.layerCount==1 &&
+           !a.image.subresource.baseArrayLayer && !a.image.subresource.baseMipLevel)
+            depth=a.image.image_generation;
     for(const auto& a:scope->attachments) {
         if(a.roles!=Color || a.color_slot!=0) continue;
         if(!a.image.image_generation || a.image.swapchain || a.image.samples!=VK_SAMPLE_COUNT_1_BIT ||
            a.image.subresource.layerCount!=1) return {};
-        return {scope->area,a.image.image_generation};
+        return {scope->area,a.image.image_generation,depth};
     }
     // A depth-only aperture can share the same scissor correction, but
     // must never become evidence for a color-producing reflection draw.
     for(const auto& a:scope->attachments)
         if(a.roles==DepthStencil && a.image.image_generation && !a.image.swapchain &&
            a.image.samples==VK_SAMPLE_COUNT_1_BIT && a.image.subresource.layerCount==1)
-            return {scope->area,0};
+            return {scope->area,0,depth};
     return {};
 } catch(...) {return {};}
 
@@ -4256,14 +4286,14 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     Command* recording{};
     if(slot->owner.load(std::memory_order_acquire)==cb) {
         recording=slot->narrow;
-        if(!recording || !recording->hud.active || (!sample && !indexed && !recording->hud.strip)) return {};
+        if(!recording || !recording->hud.active || (!sample && !indexed && !recording->hud.strip && !packed)) return {};
         // On a headset retain the fast rejection path for unrelated draws.
         // Periodically sample unknown programs too, without GPU readback.
         if(sample && mode==StockDisplayLaunch::NativeHeadset && (recording->hud.lens.pair&31u)) sample=nullptr;
         const auto hint=bound_raster_hint(*slot);
         if(!sample && hint.handle && hint.hud_candidate!=(indexed ? StockHudKind::Screen : StockHudKind::Strip) &&
             !(!indexed && hint.hud_candidate==StockHudKind::CachedStrip && recording->hud.lens.eye==1) &&
-            !(indexed && hint.hud_candidate==StockHudKind::Marker &&
+            !((indexed || packed) && hint.hud_candidate==StockHudKind::Marker &&
                 (packed || recording->hud.lens.tuning.adjust_markers()))) return {};
     }
     const auto guard=lock();
@@ -4284,7 +4314,7 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
         *h.raster.viewport,*h.raster.scissor,kind,pipeline->stock_hud_flags};
     const bool cached=kind==StockHudKind::CachedStrip;
     if((kind==StockHudKind::Strip || cached) && (indexed || count!=6 || !h.strip)) return {};
-    if((kind==StockHudKind::Screen || kind==StockHudKind::Marker) && !indexed) return {};
+    if(!indexed && (kind==StockHudKind::Screen || (kind==StockHudKind::Marker && !packed))) return {};
     auto draw=stock_hud_draw(h.lens,cached ? StockHudKind::Strip : kind,h.area,*h.raster.viewport,
         *h.raster.scissor,packed,m_stock_marker_limits);
     if(draw && !draw->clip && !draw->eye && packed)

@@ -1,4 +1,5 @@
 #include "runtime/StockGpuBridge.hpp"
+#include "layer/StockDepthCopy.hpp"
 #include "runtime/StockGpuRegions.hpp"
 #include "runtime/StockSceneRect.hpp"
 #include "runtime/StockEyeResolve.hpp"
@@ -70,7 +71,7 @@ struct Driver {
     VkCommandPool pool{};
     VkCommandBuffer cb{};
     VkPhysicalDeviceMemoryProperties props{};
-    enum class Task { Transfer, Marker, Multiview };
+    enum class Task { Transfer, Marker, Multiview, Depth };
     int init(Task task=Task::Transfer) {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.apiVersion=VK_API_VERSION_1_1;
@@ -84,6 +85,14 @@ struct Driver {
         for(auto gpu:all) {
             // Prompt raster tests use one device. They do not need external
             // memory or a headset, so a software ICD can run them as well.
+            if(task==Task::Depth) {
+                VkImageFormatProperties format{};
+                if(vkGetPhysicalDeviceImageFormatProperties(gpu,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    0,&format)!=VK_SUCCESS) continue;
+                pd=gpu;
+                break;
+            }
             if(task==Task::Marker) {
                 VkPhysicalDeviceProperties p{};
                 VkFormatProperties format{};
@@ -465,7 +474,127 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
 int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*,const char*);
 int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
 
+// Exercise the production depth transfer, including nonzero offsets and
+// re-recording, without a game capture. Each patch has a unique exact float.
+static int check_depth(Driver& g) {
+    const auto d=g.d;
+    constexpr VkExtent2D eye{256,192}, full{eye.width*2,eye.height};
+    constexpr auto format=VK_FORMAT_D32_SFLOAT_S8_UINT;
+    constexpr uint32_t prefix=64,words=atlas::DepthGuard::count,total=words+prefix*2;
+    struct Objects {
+        VkDevice d;
+        VkImage image{};
+        VkImageView view{};
+        VkBuffer buffer{};
+        VkDeviceMemory depth{},host{};
+        VkRenderPass pass{};
+        VkFramebuffer fb{};
+        VkFence fence{};
+        void* data{};
+        ~Objects() {
+            if(data) vkUnmapMemory(d,host);
+            vkDestroyFence(d,fence,nullptr);
+            vkDestroyFramebuffer(d,fb,nullptr);
+            vkDestroyRenderPass(d,pass,nullptr);
+            vkDestroyImageView(d,view,nullptr);
+            vkDestroyImage(d,image,nullptr);
+            vkDestroyBuffer(d,buffer,nullptr);
+            vkFreeMemory(d,depth,nullptr);
+            vkFreeMemory(d,host,nullptr);
+        }
+    } o{d};
+    const auto allocate=[&](VkMemoryRequirements r,VkMemoryPropertyFlags bits,VkDeviceMemory& m) -> int {
+        for(unsigned i=0;i<g.props.memoryTypeCount;++i) {
+            if((r.memoryTypeBits&(1u<<i)) && (g.props.memoryTypes[i].propertyFlags&bits)==bits) {
+                VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                a.allocationSize=r.size;a.memoryTypeIndex=i;
+                VK(vkAllocateMemory(d,&a,nullptr,&m));
+                return 0;
+            }
+        }
+        return 77;
+    };
+    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image.imageType=VK_IMAGE_TYPE_2D;image.format=format;
+    image.extent={full.width,full.height,1};image.mipLevels=image.arrayLayers=1;
+    image.samples=VK_SAMPLE_COUNT_1_BIT;
+    image.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    VK(vkCreateImage(d,&image,nullptr,&o.image));
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(d,o.image,&req);
+    if(int rc=allocate(req,0,o.depth)) return rc;
+    VK(vkBindImageMemory(d,o.image,o.depth,0));
+    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view.image=o.image;view.format=format;view.viewType=VK_IMAGE_VIEW_TYPE_2D;
+    view.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT,0,1,0,1};
+    VK(vkCreateImageView(d,&view,nullptr,&o.view));
+    VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    buffer.size=total*sizeof(float);
+    buffer.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    VK(vkCreateBuffer(d,&buffer,nullptr,&o.buffer));
+    vkGetBufferMemoryRequirements(d,o.buffer,&req);
+    if(int rc=allocate(req,VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,o.host)) return rc;
+    VK(vkBindBufferMemory(d,o.buffer,o.host,0));
+    VK(vkMapMemory(d,o.host,0,buffer.size,0,&o.data));
+    VkAttachmentDescription attachment{};
+    attachment.format=format;attachment.samples=VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp=attachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.finalLayout=VK_IMAGE_LAYOUT_GENERAL;
+    VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pDepthStencilAttachment=&ref;
+    VkRenderPassCreateInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    pass.pAttachments=&attachment;pass.attachmentCount=pass.subpassCount=1;pass.pSubpasses=&sub;
+    VK(vkCreateRenderPass(d,&pass,nullptr,&o.pass));
+    VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fb.renderPass=o.pass;fb.width=full.width;fb.height=full.height;fb.layers=fb.attachmentCount=1;
+    fb.pAttachments=&o.view;
+    VK(vkCreateFramebuffer(d,&fb,nullptr,&o.fb));
+    VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VK(vkCreateFence(d,&fence,nullptr,&o.fence));
+    for(unsigned frame=0;frame<3;++frame) {
+        auto mapped=static_cast<float*>(o.data);
+        std::fill_n(mapped,total,-1.f);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VK(vkBeginCommandBuffer(g.cb,&begin));
+        VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        rp.renderPass=o.pass;rp.framebuffer=o.fb;rp.renderArea.extent=full;
+        VkClearValue clear{};
+        rp.clearValueCount=1;rp.pClearValues=&clear;
+        vkCmdBeginRenderPass(g.cb,&rp,VK_SUBPASS_CONTENTS_INLINE);
+        const auto value=[&](unsigned patch) {return float(1+patch+18*frame)/64.f;};
+        unsigned patch{};
+        for(auto x0:{0,256}) for(auto y:{48,96,144}) for(auto x:{64,128,192}) {
+            VkClearAttachment a{};
+            a.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
+            a.clearValue.depthStencil.depth=value(patch++);
+            VkClearRect rect{{{x0+x-2,y-2},{4,4}},0,1};
+            vkCmdClearAttachments(g.cb,1,&a,1,&rect);
+        }
+        vkCmdEndRenderPass(g.cb);
+        atlas::record_depth_copy(g.cb,o.image,eye,o.buffer,prefix*sizeof(float),vkCmdPipelineBarrier,vkCmdCopyImageToBuffer);
+        VK(vkEndCommandBuffer(g.cb));
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount=1;submit.pCommandBuffers=&g.cb;
+        VK(vkQueueSubmit(g.q,1,&submit,o.fence));
+        VK(vkWaitForFences(d,1,&o.fence,VK_TRUE,UINT64_MAX));
+        VK(vkResetFences(d,1,&o.fence));
+        VK(vkResetCommandBuffer(g.cb,0));
+        for(unsigned n=0;n<total;++n)
+            CHECK(mapped[n]==(n<prefix || n>=prefix+words ? -1.f : value((n-prefix)/16)));
+    }
+    std::puts("Both depth tiles: all 864 samples and both slot boundaries matched across three recordings");
+    return 0;
+}
+
 int main(int argc,char** argv) {
+    if(argc==2 && !strcmp(argv[1],"--depth")) {
+        Driver gpu;
+        if(int ret=gpu.init(Driver::Task::Depth)) return ret;
+        return check_depth(gpu);
+    }
     if(argc==4 && !strcmp(argv[1],"--multiview")) {
         Driver gpu;
         if(int ret=gpu.init(Driver::Task::Multiview)) return ret;

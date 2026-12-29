@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/StockFraming.hpp"
+#include "engine/StockNativePrompts.hpp"
 
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
@@ -25,11 +26,9 @@ inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs, bool native=false) 
     if((vs==0x2ec882adc667363fULL && fs==0xe7b640a029214777ULL) ||
        (vs==0x88f62a3735e712bcULL && fs==0xa811efadd5240e65ULL))
         return StockHudKind::Marker;
-    // Native motel: batched colour and a solid quad. Both pass clip position
-    // through cpos and sample scene depth. Ordinary 2D quads must stay flat.
-    if(native && ((vs==0x9abc4e22cc8090f5ULL && fs==0xa811efadd5240e65ULL) ||
-                  (vs==0x61907940ec5a83b2ULL && fs==0x65b097fbf02c5a5dULL)))
-        return StockHudKind::Marker;
+    // Match mesh, glyph, fill and instanced siblings by complete interface,
+    // not input device or draw count. Ordinary 2D quads must stay flat.
+    if(native && native_prompt_program(vs,fs)) return StockHudKind::Marker;
     if((fs==0x41cc8a48b6524096ULL && (vs==0x04475d06f03601fbULL || vs==0x85a956f2588475abULL)) ||
        (fs==0x073260b4288a68c7ULL && vs==0x758a0c02bd1b4b5dULL) ||
        (fs==0xc9ae00974ca4d372ULL && vs==0x268980017befdd97ULL))

@@ -284,7 +284,7 @@ public:
                     case Row::Lateral: change(camera.lateral,-20,20); break;
                     case Row::Dolly: change(camera.dolly,-10,15); break;
                     case Row::Bump: change(camera.bump,0,3); break;
-                    case Row::ShotGuard: change(camera.guard,0,2); break;
+                    case Row::ShotGuard: change(camera.guard,0,3); break;
                     case Row::RigReset: if(activate) camera.yaw=camera.lateral=camera.dolly=camera.bump=camera.guard=0; break;
                     case Row::Inset: change(m_hud.inset,0,3); break;
                     case Row::SubtitleFit: change(m_hud.subtitle_fit,0,3); break;

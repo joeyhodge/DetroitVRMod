@@ -77,6 +77,20 @@ inline std::optional<ClipRows> other_eye(const stereo::PrivateCameraFamily& fami
     return out;
 }
 
+// uid 366 projects an already view-space vertex but zeroes projection[2].xy.
+// Restore the optical centres once. The side lane is NOT a multiplier for Y.
+inline std::array<ClipRows,2> billboard_rows(const stereo::PrivateCameraFamily& family,
+                                             const ClipRows& right) noexcept {
+    const auto& l=family.eyes[0].projection;
+    const auto& r=family.eyes[1].projection;
+    ClipRows a{{1,-1,l[8]/l[11],0},{0,1,l[9]/l[11],0}};
+    auto b=right;
+    b.x[1]=1;
+    b.x[2]=r[8]/r[11];
+    b.y[2]=r[9]/r[11];
+    return {a,b};
+}
+
 struct Tile { VkViewport viewport; VkRect2D scissor; };
 
 // Scaleform projects using its own MVP, so clip W need not be in game
@@ -182,6 +196,52 @@ inline bool project_aperture(const VkViewport& v,const VkRect2D& c,VkRect2D area
              rows.y[1],rows.y[2],rows.y[3],out.offset.y,out.extent.height) ||
        int64_t(tiles[0].scissor.offset.x)+tiles[0].scissor.extent.width>out.offset.x) return false;
     tiles[1].scissor=out;
+    return true;
+}
+
+// The engine's scissor can be in the authored camera, before head motion.
+// Union it with its eight projected frustum corners, never shrink or cross
+// a tile. Only a verified stencil silhouette can bound this extra coverage.
+inline bool expand_portal(const VkViewport& v,VkRect2D clip,VkRect2D area,
+                          const std::array<stereo::Matrix4,2>& delta,
+                          const std::array<Tile,2>& eyes,std::array<Tile,2>& target) noexcept {
+    if(!area.extent.width || !area.extent.height || !clip.extent.width || !clip.extent.height ||
+       !(v.width>0 && std::abs(v.height)>0) || area.offset.x<0 || area.offset.y<0) return false;
+    auto next=target;
+    bool changed=false;
+    for(unsigned i=0;i<2;++i) {
+        const auto& t=eyes[i].viewport;
+        const auto m=glm::make_mat4(delta[i].data());
+        if(!(t.width>0 && std::abs(t.height)>0) || !(std::abs(glm::determinant(m))>1e-7f)) return false;
+        const float x0=std::max(t.x,float(area.offset.x));
+        const float x1=std::min(t.x+t.width,float(area.offset.x)+area.extent.width);
+        const float y0=std::max(std::min(t.y,t.y+t.height),float(area.offset.y));
+        const float y1=std::min(std::max(t.y,t.y+t.height),float(area.offset.y)+area.extent.height);
+        auto& c=next[i].scissor;
+        float a=float(c.offset.x),b=a+c.extent.width,h=float(c.offset.y),k=h+c.extent.height;
+        if(!(a>=x0 && b<=x1 && h>=y0 && k<=y1 && a<b && h<k && b<=16384 && k<=16384)) return false;
+        for(unsigned p=0;p<8;++p) {
+            const float x=float(clip.offset.x)+((p&1) ? clip.extent.width : 0);
+            const float y=float(clip.offset.y)+((p&2) ? clip.extent.height : 0);
+            const auto q=m*glm::vec4{2*(x-v.x)/v.width-1,2*(y-v.y)/v.height-1,float(p>>2),1};
+            // A horizon crossing has no bounded screen-space solution.
+            if(!(q.w>1e-5f && std::isfinite(q.w))) return false;
+            const float u=t.x+.5f*t.width*(q.x/q.w+1),w=t.y+.5f*t.height*(q.y/q.w+1);
+            if(!std::isfinite(u) || !std::isfinite(w)) return false;
+            a=std::min(a,u);b=std::max(b,u);h=std::min(h,w);k=std::max(k,w);
+        }
+        const auto l=int32_t(std::max(std::ceil(x0),std::floor(a)));
+        const auto r=int32_t(std::min(std::floor(x1),std::ceil(b)));
+        const auto top=int32_t(std::max(std::ceil(y0),std::floor(h)));
+        const auto bottom=int32_t(std::min(std::floor(y1),std::ceil(k)));
+        if(l>=r || top>=bottom) return false;
+        changed|=c.offset.x!=l || c.offset.y!=top || c.extent.width!=uint32_t(r-l) ||
+                 c.extent.height!=uint32_t(bottom-top);
+        c={{l,top},{uint32_t(r-l),uint32_t(bottom-top)}};
+    }
+    if(!changed || int64_t(next[0].scissor.offset.x)+next[0].scissor.extent.width>next[1].scissor.offset.x)
+        return false;
+    target=next;
     return true;
 }
 
