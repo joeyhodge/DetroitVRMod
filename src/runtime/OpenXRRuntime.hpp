@@ -116,7 +116,7 @@ public:
         mark.subtitle.store(pair,std::memory_order_release);
     }
     // The held input never selects a camera or a layer.
-    uint32_t stock_motion_keys() const noexcept override { return m_motion.controls(); }
+    void stock_motion_input(LiveControls::Input& input) const noexcept override {m_motion.read(input);}
     void stock_inspection_input(bool held) noexcept override {
         m_stock_rmb.store(held,std::memory_order_relaxed);
     }
@@ -146,6 +146,7 @@ public:
             if(input.menu_open) m_stock_menu_opens.fetch_add(1,std::memory_order_relaxed);
             m_settings_open_serial.fetch_add(1,std::memory_order_relaxed);
         }
+        m_motion.configure(input,m_settings_open_serial.load(std::memory_order_relaxed));
         StockPerformance values{};
         HeadsetInfo device{};
         if(measure || (input.menu_open && input.page==LiveControls::Page::Rendering)) {
@@ -423,6 +424,9 @@ private:
     XrSpace m_local_space{XR_NULL_HANDLE};
     XrSpace m_view_space{XR_NULL_HANDLE};
     StockXrActions m_motion{};
+    bool m_hp_controller{};
+    void sample_controllers(const XrFrameState&) noexcept;
+    void controller_surface(bool world,XrTime time,const XrCompositionLayerQuad* quad) noexcept;
     XrSessionState m_session_state{XR_SESSION_STATE_UNKNOWN};
     XrEnvironmentBlendMode m_environment_blend_mode{
         XR_ENVIRONMENT_BLEND_MODE_OPAQUE};

@@ -101,6 +101,31 @@ int main() {
         CHECK(std::abs(StockNativeRenderView::steady_rig(bank,comfort.calibration,1.f,{})[1][0])<1.e-5f);
         const auto overhead=glm::rotate(glm::mat4(1.f),1.5f,glm::vec3{1,0,0});
         CHECK(StockNativeRenderView::steady_rig(overhead,comfort.calibration,1.f,{})==overhead);
+        comfort.calibration.horizon=0;
+        comfort.calibration.cinema=3;
+        CHECK(StockNativeRenderView::steady_rig(overhead,comfort.calibration,1.f,{})==overhead);
+        const auto pitched=tilt*glm::rotate(glm::mat4(1.f),.19f,glm::vec3{1,0,0});
+        const auto flat=StockNativeRenderView::steady_rig(pitched,comfort.calibration,1.f,{});
+        CHECK(std::abs(flat[1].x)<1e-5f && std::abs(flat[1].z)<1e-5f);
+        const auto pan=glm::rotate(glm::mat4(1.f),.060f,glm::vec3{0,1,0});
+        const auto old=matrix(glm::mat4{1.f});
+        auto smooth=StockNativeRenderView::steady_rig(pan,comfort.calibration,1.f,old);
+        CHECK(smooth[2].x>.03f && smooth[2].x<.05f);
+        const auto changed=matrix(glm::rotate(glm::mat4(1.f),1.8f,glm::vec3{0,1,0}));
+        CHECK(!StockNativeRenderView::tracked(changed,comfort,0,1.f,{},{},old));
+        comfort.calibration.pitch=5;
+        const auto trimmed=StockNativeRenderView::steady_rig(pitched,comfort.calibration,1.f,{});
+        CHECK(std::abs(trimmed[1].z+std::sin(glm::radians(10.f)))<1e-5f);
+        const auto eyes=comfort.relative_poses;
+        l=StockNativeRenderView::tracked(left->authored,comfort,0,1.f);
+        r=StockNativeRenderView::tracked(bumped,comfort,1,1.f,left->authored);
+        CHECK(l && r && l->comfort_origin && l->comfort_origin==r->comfort_origin);
+        CHECK(std::abs(glm::length(glm::vec3(world(r->applied)[3]-world(l->applied)[3]))-.064f)<1e-5f);
+        CHECK(std::memcmp(eyes.data(),comfort.relative_poses.data(),sizeof(eyes))==0);
+        checked.pose=std::make_shared<const CameraRenderPose>(comfort);
+        checked.stock_render_view=r;
+        NativeCameraCullingPlan cinema;
+        CHECK(cinema.prepare(checked,stock_mapping) && cinema.family()->authored.view==*r->comfort_origin);
     }
     // A three-metre orbit can move over half a metre per game tick.
     // The renderer must still use exactly one centre for both eyes.

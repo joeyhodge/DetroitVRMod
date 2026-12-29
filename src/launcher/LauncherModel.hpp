@@ -85,6 +85,7 @@ struct Options {
     bool multiview{};
     bool start_client{};
     bool motion_menu{};
+    bool motion_play{};
     void preset(unsigned index) {
         if(index>2) return;
         const auto keep_client=start_client;
@@ -170,7 +171,7 @@ struct Options {
         std::wstring out(s.begin(),s.end());
         if(install.epic) out+=L" -Store Epic";
         if(task==Task::Launch && start_client) out+=L" -StartClient";
-        if(task==Task::Launch && motion_menu) out+=L" -MotionMenu";
+        if(task==Task::Launch && motion_menu) out+=motion_play ? L" -MotionPlay" : L" -MotionMenu";
         if(task!=Task::Detect) out+=install.folder_arg();
         if(task==Task::Launch && portable()) out+=L" -ExpectedProfile "+std::wstring(profile);
         return out;

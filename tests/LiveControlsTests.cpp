@@ -246,7 +246,8 @@ void rendering_controls() {
     for(int i=0;i<4;++i) press(C::Down);
     require(press(C::Right).camera.guard==1 && press(C::Right).camera.guard==2 &&
         press(C::Right).camera.guard==3 && press(C::Select).camera.guard==0,"shot guards can be cleared in the headset");
-    require(press(C::NextPage).page==C::Page::Quick,"rig page wraps to quick");
+    require(press(C::NextPage).page==C::Page::Cinema && press(C::NextPage).page==C::Page::Hands &&
+        press(C::NextPage).page==C::Page::Bindings && press(C::NextPage).page==C::Page::Quick,"motion pages wrap to quick");
     press(C::NextPage);press(C::NextPage);
     for(int i=0;i<5;++i) press(C::Down);
     auto reset=press(C::Select);

@@ -259,6 +259,7 @@ the game, so adjust settings somewhere safe, such as the pause screen.
 | Action | Default |
 | --- | --- |
 | Open or close settings | Insert / tap both sticks together |
+| Toggle authored-camera leveling | F5 |
 | Toggle dialogue size for supported world prompts | F6 |
 | Open Rendering directly, or close it | F7 |
 | Open Headset from Rendering | F10 |
@@ -280,13 +281,61 @@ size (160% initially) on the Detail page. It affects all recognized prompt
 parts, not just text, until toggled off or Detroit loses focus. It does not
 recognize the start/end of a conversation. Inspection takes priority.
 
-**OpenXR controllers for settings (test)** is opt-in under Graphics, for one
-launch (`-MotionMenu`). Let both controllers return to neutral after startup
-or a focus change. Right stick click toggles settings, left click recenters.
-Use the right stick to navigate and right/left triggers for select/back. A
-supported right controller can pulse on menu input. These are settings
-controls, not game input or hand tracking. If the runtime does not supply
-actions, use the usual keyboard or gamepad shortcuts.
+## Tracked controllers
+
+Both permissions are off by default, for one launch only. To start, open
+**Graphics** and check **OpenXR controllers for settings** (`-MotionMenu`).
+Leave **Also control Detroit** off to test just the menu. Connect and wake
+the controllers and release all buttons. Click the right stick to open
+or close DetroitVR settings; click the left stick to recenter.
+
+Aim at a row on the settings quad. The orange underline indicates the
+target. On the left or right end of a row, pull the trigger to decrease or
+increase; in the middle, pull to activate or reset. Use the first row ends
+to change pages. The other trigger goes back. Use the right stick to move
+or edit, even if the menu ray is unavailable. **Hands > Menu ray** selects
+right (default), left, or stick only. With stick only, right trigger selects.
+The pointer targets the DetroitVR settings layer, not desktop windows.
+If settings are drawn directly on a scene with no quad, use stick navigation.
+
+**Also control Detroit** (`-MotionPlay`, includes the menu) enables an
+experimental keyboard/mouse translation for focused 3D scenes. It needs
+both tracked controllers and the game's standard keyboard/mouse bindings.
+Use the regular gamepad or keyboard/mouse to get through Detroit's own
+menus. Avoid operating the same control on multiple devices at once.
+
+| Physical control | Default in a live 3D scene |
+| --- | --- |
+| Left stick | Walk using eight WASD directions |
+| Right stick | Look using relative mouse movement |
+| Left trigger | Switch camera (Ctrl) |
+| Right trigger | Hold left mouse; move the hand in the direction of the prompt, then release |
+| Left grip | Shift |
+| Right grip | Hold right mouse to investigate. Rotate the controller from the starting direction to move the cursor |
+
+An investigation movement is **relative**, not an absolute hit test against
+game objects. While holding the right grip, pull the trigger to use/drag.
+Releasing the trigger re-anchors the pointing direction. The game decides
+whether the interaction succeeded. No virtual gamepad, visible in-world
+hands, automatic QTEs or changes to game files are involved.
+
+On **Hands**, change the walking hand, deadzone, look speed, vertical
+inversion and vibration. On **Bindings**, each trigger and grip can be
+Off, Use/drag, Inspect, Camera, Shift or Space. Setting a gesture gain to
+zero leaves its button active. Feedback marks menu actions, button presses
+and crossing the gesture threshold, **not** an in-game success report.
+Zero vibration disables it. Choices persist per profile without turning
+on controller permissions at the next launch. Keep older packages separate:
+custom bindings and cinematic adjustments use a newer profile format.
+
+If a hand loses tracking, Detroit loses focus, the menu opens, or fresh
+world images stop arriving, release both hands' controls before resuming.
+If controllers are not available, keyboard and gamepad shortcuts still work.
+Suggested profiles include Microsoft motion controllers, HP when the runtime
+offers the extension, Oculus Touch, Index, Vive wands (menu and trackpad)
+and Khronos Simple (menu and select only). Availability and haptics depend
+on the active PC runtime. These are tracked controller poses, not optical
+finger tracking.
 
 ## Pages
 
@@ -324,7 +373,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
   Shortcuts and stats are shared between the three slots, not between runtimes.
 - **Rendering:** Hold F7 briefly with Detroit
-  focused. Or from the first row of Quick settings press Left five times, or press F10
+  focused. Or from the first row of Quick settings press Left eight times, or press F10
   four times. The Route status row lets you inspect AFR, synchronized
   sequential and native status. It does **not** change rendering method.
   Desktop (in AFR: left eye or alternating engine
@@ -334,7 +383,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   These options are shared by all three slots in the profile. Pair stats changes immediately.
   This page requires the stock AFR profile with safe defaults and a writable
   preference path. A preference cannot enable an unavailable shader option.
-- **Headset:** From Rendering press F10, or go left four times from the first Quick row.
+- **Headset:** From Rendering press F10, or go left seven times from the first Quick row.
   Shows runtime, headset, Vulkan binding, channel order, allocated targets
   and profile. Display Hz comes from the runtime if available; otherwise XR
   cadence uses the predicted display period. Neither is the game's frame rate.
@@ -344,7 +393,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   Detroit's render resolution or menus. A non-default setting uses an extra
   blit, so smaller is not necessarily faster. The runtime's maximum sizes
   still apply. Try 100% first.
-- **Motion / inset:** From Headset press F10, or go left three times from the first
+- **Motion / inset:** From Headset press F10, or go left six times from the first
   Quick row. Start with all controls off. Horizon assist reduces small authored
   banks about the chosen up axis (Y or Z); leave it off if the shot tilts the
   wrong way. Damping reduces small game-camera movements, tapering out by
@@ -359,7 +408,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   in both views. Extra inspection zoom increases recognized prompts while
   holding LB or right-click, capped at 200% including the reading zoom.
   HUD plane adjusts the Full lens reading plane from 180 to 300 cm.
-- **Rig:** From Detail press F10, or go left once from Quick. Side and
+- **Rig:** From Detail press F10, or go left four times from Quick. Side and
   dolly offsets add to the normal camera controls. These can clip into
   scenery or the player model; they are not a first-person head attachment.
   Yaw assist adds or subtracts a small angle near center. The bump filter
@@ -374,7 +423,17 @@ actions, use the usual keyboard or gamepad shortcuts.
   or guarantee clearance for each eye. All modes keep head rotation and
   eye separation. Set Off to restore unrestricted lean. The limits also
   apply to manual position offsets.
-  Press F10 again for Quick.
+- **Cinema:** F5 toggles leveling (starts at 2/3). The effect reduces
+  game-camera roll and pitch and softens brief pans. Steep overhead views
+  fade out of leveling. It operates on the authored rig, not the physical
+  head pose. It does not detect cutscenes; toggle it off when the shot ends.
+  Pitch trim is independent (+ looks up, 2 degrees per step). The height,
+  side, forward and guard controls edit the same values as Camera and Rig.
+  These offsets apply to all 3D scenes until reset; try 1 cm at a time.
+  Reset these controls does not change Dolly, Horizon assist or world scale.
+- **Hands / Bindings:** From Cinema press F10 once or twice. See
+  [Tracked controllers](#tracked-controllers). F10 from Bindings returns
+  to Quick.
 
 ## Desktop profiles
 

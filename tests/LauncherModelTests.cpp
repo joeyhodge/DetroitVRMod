@@ -112,6 +112,14 @@ int main() {
     CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")!=std::wstring::npos);
     CHECK(motion.args(Task::Detect).find(L"-MotionMenu")==std::wstring::npos);
     CHECK(motion.save(config) && !Options::read(config).motion_menu);
+    motion.motion_play=true;
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionPlay")!=std::wstring::npos);
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")==std::wstring::npos);
+    CHECK(motion.args(Task::Check,id).find(L"-MotionPlay")==std::wstring::npos);
+    CHECK(motion.args(Task::Detect,id).find(L"-MotionPlay")==std::wstring::npos);
+    CHECK(motion.save(config) && !Options::read(config).motion_play);
+    motion.motion_menu=false;
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionPlay")==std::wstring::npos);
     Options paired{3,1};
     paired.multiview=true;
     CHECK(paired.save(config) && !Options::read(config).multiview);

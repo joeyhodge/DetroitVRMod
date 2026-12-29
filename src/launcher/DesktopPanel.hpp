@@ -280,8 +280,13 @@ struct Panel {
         ui::EndDisabled();
         if(!c.large_native()) hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
-        ui::Checkbox("OpenXR controllers for settings (test)",&c.motion_menu);
-        if(c.motion_menu) hint("One launch. Stick clicks: left recenter, right menu. Right stick to navigate; triggers: right select, left back. No game input.");
+        ui::Checkbox("OpenXR controllers for settings",&c.motion_menu);
+        if(c.motion_menu) {
+            ui::Checkbox("Also control Detroit (experimental)",&c.motion_play);
+            hint(c.motion_play ?
+                "One launch. Sends WASD and mouse input during focused 3D play. Open settings with right stick click to edit Hands and Bindings." :
+                "Menu only. Click right stick for settings, left to recenter. Aim and trigger to select. No game input.");
+        } else c.motion_play=false;
         if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
             ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview);
@@ -379,6 +384,9 @@ struct Panel {
         int axis=cam.horizon;
         ui::SetNextItemWidth(260*u);
         if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0Cinema Y\0")) cam.horizon=int8_t(axis);
+        slider("Cinematic leveling (F5)",cam.cinema,0,3);
+        slider("Pitch trim",cam.pitch,-6,6,0,2,"%+d deg");
+        hint("F5 reduces authored roll and pitch until toggled off. Pitch trim and offsets apply to all 3D shots, not headset tracking.");
         slider("Game camera damping",cam.damping,0,3);
         slider("Vignette",cam.vignette,0,3);
         hint("Yaw assist adds a small turn near center. Damping and bump filtering affect the game rig, not head tracking. Vignette needs a temporal preset.");

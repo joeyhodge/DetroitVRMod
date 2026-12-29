@@ -162,6 +162,11 @@ The panel appears in the headset, not on the desktop mirror. The current
 </p>
 
 - **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
+- **F5** toggles cinematic leveling. Use **Cinema** to trim the angle,
+  adjust offsets, or limit lean. It never turns off physical head tracking.
+- **Graphics > OpenXR controllers for settings** enables the menu ray for
+  one launch. **Also control Detroit** is a separate, experimental opt-in.
+  [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
 - **F8** cycles through Full lens, Fitted and Wide.
@@ -261,8 +266,9 @@ accepts two independent, process-local switches, for example:
 ## Which headset?
 
 The headset is the display for the **Windows PC** game. This is not an
-Android, SteamOS or standalone headset port. Keep using Detroit's gamepad
-or keyboard/mouse controls; OpenXR head tracking does not map motion controllers.
+Android, SteamOS or standalone headset port. Detroit's gamepad or keyboard
+and mouse are still the default. Keep them nearby for menus and prompts
+not covered by the optional motion bindings.
 
 - **Original WMR / Reverb G2:** keep the working Mixed Reality Portal and
   [OpenXR-Vk-D3D12 interop layer](https://github.com/mbucchia/OpenXR-Vk-D3D12)

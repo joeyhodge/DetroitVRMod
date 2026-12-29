@@ -37,10 +37,13 @@ struct Model {
     StockDetail detail{};
     bool reader{};
     int8_t dialogue_zoom{};
+    StockMotionOptions hands{};
+    LiveControls::Pointer pointer{};
+    uint8_t controllers{},tracking{};
     bool operator==(const Model&) const = default;
 };
 
-constexpr int width = 768, height = 576;
+constexpr int width = LiveControls::panel_width, height = LiveControls::panel_height;
 constexpr auto base = IM_COL32(10, 22, 34, 255);
 constexpr auto white = IM_COL32(238, 247, 253, 255);
 constexpr auto cyan = IM_COL32(101, 227, 235, 255);
@@ -71,6 +74,9 @@ void draw_panel(const Model& model) {
     const bool native=single_display(stock_display_launch.load(std::memory_order_acquire));
     const bool mono=stock_mono();
     const char* title=model.page==Page::Quick ? "Quick settings" :
+        model.page==Page::Cinema ? "Cinematic comfort" :
+        model.page==Page::Hands ? "Motion controllers" :
+        model.page==Page::Bindings ? "Hands / gestures" :
         model.page==Page::Comfort ? "Motion / inset" :
         model.page==Page::Detail ? "Detail / reading" :
         model.page==Page::Rig ? "Rig / motion" :
@@ -88,16 +94,70 @@ void draw_panel(const Model& model) {
 
     int index{};
     const auto row = [&](Row id, const char* label, const char* value) {
-        const float pitch=model.hud_controls ? 44.f : 55.f;
-        const float y = 82.f + pitch * index++;
+        const float pitch=model.hud_controls ? float(LiveControls::row_pitch) : 55.f;
+        const float y = LiveControls::row_top + pitch * index++;
         const bool selected = model.row == id;
         ImGui::SetCursorPos({24,y});
         ImGui::PushStyleColor(ImGuiCol_Text, selected ? base : white);
         ImGui::Selectable(label, selected, 0, {width-48,pitch-5});
         ImGui::PopStyleColor();
         list->AddText({width-44-ImGui::CalcTextSize(value).x,y+(pitch-32)*.5f}, selected ? base : cyan, value);
+        if(selected && model.pointer.page==int(model.page)) {
+            const float x=model.pointer.side<0 ? 24.f : model.pointer.side>0 ? width-200.f : 200.f;
+            const float end=model.pointer.side<0 ? 200.f : model.pointer.side>0 ? width-24.f : width-200.f;
+            list->AddRectFilled({x,y+pitch-9},{end,y+pitch-4},IM_COL32(255,155,55,255));
+        }
     };
-    if(model.page==Page::Detail) {
+    if(model.page==Page::Hands || model.page==Page::Bindings) {
+        const auto& h=model.hands;
+        if(!h.valid()) { ImGui::End();return; }
+        char text[40];
+        if(model.page==Page::Hands) {
+            row(Row::HandsPage,"  Settings page","< Hands >");
+            row(Row::Pointer,"  Menu ray",h.pointer==2 ? "< Left >" : h.pointer ? "< Right >" : "< Stick only >");
+            row(Row::SwapSticks,"  Walk stick",h.swap_sticks ? "< Right >" : "< Left >");
+            std::snprintf(text,sizeof text,"< %d%% >",h.deadzone*10);
+            row(Row::Deadzone,"  Stick deadzone",text);
+            std::snprintf(text,sizeof text,"< %d / 5 >",int(h.turn));
+            row(Row::TurnSpeed,"  Look speed",h.turn ? text : "< Off >");
+            row(Row::Invert,"  Look Y",h.invert ? "< Inverted >" : "< Normal >");
+            std::snprintf(text,sizeof text,"< %d%% >",h.haptics*25);
+            row(Row::Haptics,"  Vibration",h.haptics ? text : "< Off >");
+            row(Row::HandsReset,"  Reset hand settings","Enter / A");
+            row(Row::HandsClose,"  Close settings","Back / B");
+        } else {
+            constexpr const char* names[]{"< Off >","< Use / drag >","< Inspect >","< Camera >","< Shift >","< Space >"};
+            row(Row::BindPage,"  Settings page","< Bindings >");
+            row(Row::TriggerL,"  Left trigger",names[h.bindings[0]]);
+            row(Row::TriggerR,"  Right trigger",names[h.bindings[1]]);
+            row(Row::GripL,"  Left grip",names[h.bindings[2]]);
+            row(Row::GripR,"  Right grip",names[h.bindings[3]]);
+            std::snprintf(text,sizeof text,"< %d / 4 >",int(h.drag));
+            row(Row::Drag,"  Hand drag gain",h.drag ? text : "< Off >");
+            std::snprintf(text,sizeof text,"< %d / 4 >",int(h.pointing));
+            row(Row::Pointing,"  Inspect ray gain",h.pointing ? text : "< Off >");
+            row(Row::BindReset,"  Reset bindings","Enter / A");
+            row(Row::BindClose,"  Close settings","Back / B");
+        }
+    } else if(model.page==Page::Cinema) {
+        const auto& c=model.camera;
+        char value[32];
+        row(Row::CinemaPage,"  Settings page","< Cinema >");
+        std::snprintf(value,sizeof value,"< %d / 3 >",int(c.cinema));
+        row(Row::Level,"  Auto-level rig (F5)",c.cinema ? value : "< Off >");
+        std::snprintf(value,sizeof value,"< %+d deg >",2*c.pitch);
+        row(Row::Pitch,"  Look up / down",value);
+        std::snprintf(value,sizeof value,"< %+d cm >",int(c.height));
+        row(Row::ShotHeight,"  Height",value);
+        std::snprintf(value,sizeof value,"< %+d cm >",int(c.lateral));
+        row(Row::ShotSide,"  Side",value);
+        std::snprintf(value,sizeof value,"< %+d cm >",int(c.forward));
+        row(Row::ShotForward,"  Forward",value);
+        row(Row::ShotLimit,"  Shot guard",c.guard==3 ? "< Depth >" : c.guard==2 ? "< Anchor >" :
+            c.guard ? "< Soft 6 cm >" : "< Off >");
+        row(Row::ShotReset,"  Reset these controls","Enter / A");
+        row(Row::CinemaClose,"  Close settings","Back / B");
+    } else if(model.page==Page::Detail) {
         const auto& d=model.detail;
         if(!d.valid()) {ImGui::End();return;}
         constexpr const char* sharp[]{"< Preset >","< Off >","< Mild >","< Clarity >","< Strong >"};
@@ -332,8 +392,15 @@ void draw_panel(const Model& model) {
             "Adjacent game ticks. Choose at launch.";
         if((native || mono) && model.row==Row::Spectator) help="Hold last image across short gaps.";
     }
+    if(model.page==Page::Cinema) help="F5 levels shots. Offsets stay until reset.";
+    if(model.page==Page::Hands || model.page==Page::Bindings)
+        help=model.controllers==2 ? (model.tracking==3 ? "Both tracked. Play resumes in 3D." :
+            model.tracking==1 ? "Waiting for right controller tracking." :
+            model.tracking==2 ? "Waiting for left controller tracking." : "Waiting for both tracked controllers.") :
+            model.controllers ? "Menu only. Enable play at launch." : "Enable controllers in launcher Graphics.";
     list->AddText({32,496}, white, help);
-    list->AddText({32,533}, secondary, model.page==Page::Rendering ?
+    list->AddText({32,533}, secondary, model.pointer.page==int(model.page) ?
+        "Trigger: minus   /   select   /   plus" : model.page==Page::Rendering ?
         "F7: close   F10: headset   B: close" : model.hud_controls ?
         "First row: left / right or F10 to turn page" : "Enter / A: select     Backspace / B: close");
     ImGui::End();
@@ -393,6 +460,7 @@ bool rasterize(const ImDrawData& data, const unsigned char* atlas, int aw, int a
 struct StockSettingsMenu::Image {
     std::vector<uint32_t> rgba, bgra;
     bool compact{};
+    Page page{Page::Count};
 };
 
 namespace {
@@ -426,6 +494,7 @@ StockSettingsMenu::Snapshot render(const Model& model) {
     ImGui::Render();
     auto result = std::make_shared<StockSettingsMenu::Image>();
     result->compact=model.compact;
+    if(!model.compact && model.hud_controls) result->page=model.page;
     result->rgba.assign(width*height,base);
     if (!rasterize(*ImGui::GetDrawData(), atlas, aw, ah, result->rgba)) return {};
     result->bgra.resize(width*height);
@@ -480,7 +549,8 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         !input.menu_open, input.menu_open && input.page!=Page::Rendering && input.page!=Page::Headset ? StockPerformance{} : metrics,
         input.page,input.read_boost,input.performance,input.menu_open && input.page==Page::Reading && input.inspect,
         input.camera,input.shortcuts,input.selected,input.occupied,
-        input.running,input.requested,input.depth_option,input.route_info,headset,input.detail,input.reader,input.dialogue_zoom};
+        input.running,input.requested,input.depth_option,input.route_info,headset,input.detail,input.reader,input.dialogue_zoom,
+        input.motion,input.pointer,input.controllers,input.page==Page::Hands ? input.tracking : uint8_t{}};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);
@@ -503,6 +573,7 @@ StockSettingsMenu::Snapshot StockSettingsMenu::snapshot() const noexcept {
 }
 
 bool StockSettingsMenu::compact(const Snapshot& image) noexcept { return image && image->compact; }
+LiveControls::Page StockSettingsMenu::page(const Snapshot& image) noexcept {return image ? image->page : Page::Count;}
 
 VkRect2D StockSettingsMenu::bounds(VkRect2D scene,bool compact) noexcept {
     const auto w=scene.extent.width,h=scene.extent.height;

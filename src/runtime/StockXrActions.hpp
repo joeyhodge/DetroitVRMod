@@ -1,47 +1,147 @@
 #pragma once
 
 #include "runtime/StockMotionKeys.hpp"
-#include <openxr/openxr.h>
+#include "runtime/StockMotionOutput.hpp"
 #include <atomic>
 #include <cstdio>
 #include <type_traits>
 
 namespace detroitvr {
 
-// Session owner performs every OpenXR call. The input polling thread only
-// reads the mailbox. This is optional: even attach failure must leave the
-// keyboard/gamepad, view spaces and the rest of session startup untouched.
-class StockXrActions {
+// Only the session owner calls OpenXR. Present consumes one coherent menu
+// sample, never a click from one controller frame and a ray from another.
+template<class Output>
+class SessionActions {
+    using C=LiveControls;
+    using Clock=std::chrono::steady_clock;
+    struct Packet {uint32_t keys{}; C::Pointer pointer{}; uint8_t mode{};};
+    static_assert(sizeof(Packet)==8);
+    struct Settings {
+        StockMotionOptions options{};
+        bool menu{},foreground{};
+        uint64_t serial{};
+        Clock::time_point seen{};
+    };
+    struct HandPaths {
+        XrPath path{};
+        XrSpace aim{},grip{};
+    } hands[2]{};
+    struct Actions {
+        XrAction menu{},center{},navigate{},select{},back{},pulse{},walk{},grasp{},aim{},grip{};
+    } a;
     XrActionSet group{};
-    XrAction menu{},center{},navigate{},select{},back{},pulse{};
     PFN_xrDestroyActionSet destroy{};
     PFN_xrSyncActions sync{};
     PFN_xrGetActionStateBoolean boolean{};
     PFN_xrGetActionStateFloat scalar{};
     PFN_xrGetActionStateVector2f vector{};
+    PFN_xrGetActionStatePose pose{};
+    PFN_xrLocateSpace locate{};
+    PFN_xrDestroySpace destroySpace{};
     PFN_xrApplyHapticFeedback vibrate{};
-    bool attached{};
-    uint32_t active{}, previous{};
+    PFN_xrStopHapticFeedback stop{};
+    bool attached{},spatial{},playing{},menu_was_open{};
+    uint32_t active{},previous{};
+    uint32_t press{};
+    C::Pointer pressed_target{};
+    bool stick_navigation{};
     StockMotionKeys input{};
-    std::atomic_uint32_t keys{};
+    std::atomic<Packet> mail{};
+    std::mutex config_lock;
+    Settings settings{};
+    motion::Surface surface{};
+    uint64_t surface_serial{};
+    motion::Driver driver;
+    Output output;
+    XrTime last_pulse[2]{}, last_time{},world_time{},surface_time{};
+    uint64_t last_epoch{};
+    int last_pointer{-1};
 
     void clear() noexcept {
-        input.reset(); active=previous=0; keys.store(0,std::memory_order_release);
+        input.reset();active=previous=press=0;
+        pressed_target={};stick_navigation=false;
+        driver.cancel();
+        if(playing) output.post({},nullptr);
+        mail.store({0,{},mode()},std::memory_order_release);
+    }
+    void silence(XrSession session) noexcept {
+        for(unsigned i=0;i<2;i++) {
+            if(session && stop && last_pulse[i]) {
+                XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
+                hi.action=a.pulse;hi.subactionPath=hands[i].path;
+                stop(session,&hi);
+            }
+            last_pulse[i]=0;
+        }
+    }
+    void buzz(XrSession session,XrTime now,int level,unsigned mask,float strength) noexcept {
+        if(!vibrate || !level || now<=0) return;
+        for(unsigned i=0;i<2;++i) {
+            if(!(mask&(1u<<i)) || (last_pulse[i] && now-last_pulse[i]<55'000'000)) continue;
+            XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
+            hi.action=a.pulse;hi.subactionPath=hands[i].path;
+            XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+            vibration.duration=18'000'000;
+            vibration.amplitude=level*.25f*strength;
+            vibration.frequency=XR_FREQUENCY_UNSPECIFIED;
+            if(vibrate(session,&hi,reinterpret_cast<const XrHapticBaseHeader*>(&vibration))==XR_SUCCESS)
+                last_pulse[i]=now;
+        }
     }
 public:
-    uint32_t controls() const noexcept { return keys.load(std::memory_order_acquire); }
-    // Group (including its actions) outlives the session it is attached to.
-    void release() noexcept {
-        if(group && destroy) destroy(group);
-        group=XR_NULL_HANDLE;
-        attached=false;
+    uint8_t mode() const noexcept {return playing ? 2 : attached ? 1 : 0;}
+    uint32_t controls() const noexcept {return mail.load().keys;}
+    void read(C::Input& in) const noexcept {
+        const auto value=mail.load(std::memory_order_acquire);
+        in.keys|=value.keys;
+        in.pointer=value.pointer;
+        in.controllers=value.mode&3u;
+        in.tracking=value.mode>>2;
+    }
+    void configure(const C::Update& state,uint64_t serial) noexcept {
+        if(!mail.load(std::memory_order_relaxed).mode || !state.motion.valid()) return;
+        std::lock_guard lock(config_lock);
+        settings={state.motion,state.menu_open,state.foreground,serial,Clock::now()};
+    }
+    // Called only after xrEndFrame accepted the corresponding output.
+    void presented(bool world,XrTime time,motion::Surface next={},uint64_t serial=0) noexcept {
+        world_time=world ? time : 0;
+        surface=next;surface_time=time;
+        surface_serial=serial;
+    }
+    void unfocus(XrSession session) noexcept {
+        if(!attached) return;
+        silence(session);
+        last_time=world_time=0;
+        surface={};
         clear();
     }
-
-    bool setup(PFN_xrGetInstanceProcAddr proc,XrInstance instance,XrSession session) noexcept {
+    void detach(XrSession session) noexcept {
+        unfocus(session);
+        output.stop();
+        for(auto& hand:hands) for(auto* space:{&hand.aim,&hand.grip}) {
+            if(*space && destroySpace) destroySpace(*space);
+            *space=XR_NULL_HANDLE;
+        }
+        attached=spatial=playing=menu_was_open=false;
+        last_pointer=-1;
+        clear();
+    }
+    // Destroy the group only after its session and dependent spaces.
+    void release() noexcept {
+        detach(XR_NULL_HANDLE);
+        if(group && destroy) destroy(group);
+        group=XR_NULL_HANDLE;
+        a={};
+        std::lock_guard lock(config_lock);
+        settings={};
+    }
+    bool setup(PFN_xrGetInstanceProcAddr proc,XrInstance instance,XrSession session,
+               bool play=false,bool hp=false) noexcept {
         if(!proc || !instance || !session || group) return false;
         auto resolve=[&](const char* name,auto& entry) {
             PFN_xrVoidFunction p{};
+            entry=nullptr;
             if(XR_FAILED(proc(instance,name,&p)) || !p) return false;
             entry=reinterpret_cast<std::remove_reference_t<decltype(entry)>>(p);
             return true;
@@ -51,91 +151,240 @@ public:
         PFN_xrStringToPath path{};
         PFN_xrSuggestInteractionProfileBindings suggest{};
         PFN_xrAttachSessionActionSets attach{};
+        PFN_xrCreateActionSpace createSpace{};
         if(!resolve("xrCreateActionSet",createSet) || !resolve("xrDestroyActionSet",destroy) ||
            !resolve("xrCreateAction",createAction) || !resolve("xrStringToPath",path) ||
            !resolve("xrSuggestInteractionProfileBindings",suggest) ||
            !resolve("xrAttachSessionActionSets",attach) || !resolve("xrSyncActions",sync) ||
            !resolve("xrGetActionStateBoolean",boolean) || !resolve("xrGetActionStateFloat",scalar) ||
            !resolve("xrGetActionStateVector2f",vector)) return false;
-        vibrate=nullptr;
+        spatial=resolve("xrCreateActionSpace",createSpace) && resolve("xrDestroySpace",destroySpace) &&
+            resolve("xrGetActionStatePose",pose) && resolve("xrLocateSpace",locate);
         resolve("xrApplyHapticFeedback",vibrate);
+        resolve("xrStopHapticFeedback",stop);
         XrActionSetCreateInfo info{XR_TYPE_ACTION_SET_CREATE_INFO};
         std::snprintf(info.actionSetName,sizeof info.actionSetName,"detroitvr");
-        std::snprintf(info.localizedActionSetName,sizeof info.localizedActionSetName,"DetroitVR settings");
+        std::snprintf(info.localizedActionSetName,sizeof info.localizedActionSetName,"DetroitVR");
         XrActionSet created{};
         if(XR_FAILED(createSet(instance,&info,&created))) return false;
         group=created;
-        XrActionSuggestedBinding bindings[6]{};
-        uint32_t count{};
-        auto bind=[&](XrAction& action,XrActionType type,const char* id,const char* label,const char* component) {
+
+        XrPath sides[2]{};
+        for(unsigned i=0;i<2;++i) {
+            if(XR_FAILED(path(instance,i ? "/user/hand/right" : "/user/hand/left",&sides[i]))) return false;
+            hands[i].path=sides[i];
+        }
+        auto create=[&](XrAction& action,XrActionType type,const char* id,const char* label,bool both=false) {
             XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
             ci.actionType=type;
+            if(both) {ci.countSubactionPaths=2;ci.subactionPaths=sides;}
             std::snprintf(ci.actionName,sizeof ci.actionName,"%s",id);
             std::snprintf(ci.localizedActionName,sizeof ci.localizedActionName,"%s",label);
-            XrPath binding{};
-            if(XR_FAILED(path(instance,component,&binding)) || XR_FAILED(createAction(group,&ci,&action))) return false;
-            bindings[count++]={action,binding};
+            XrAction result{};
+            if(XR_FAILED(createAction(group,&ci,&result))) return false;
+            action=result;
             return true;
         };
-        if(!bind(menu,XR_ACTION_TYPE_BOOLEAN_INPUT,"menu","Settings","/user/hand/right/input/thumbstick/click") ||
-           !bind(center,XR_ACTION_TYPE_BOOLEAN_INPUT,"center","Recenter","/user/hand/left/input/thumbstick/click") ||
-           !bind(navigate,XR_ACTION_TYPE_VECTOR2F_INPUT,"navigate","Navigate","/user/hand/right/input/thumbstick") ||
-           !bind(select,XR_ACTION_TYPE_FLOAT_INPUT,"select","Select","/user/hand/right/input/trigger/value") ||
-           !bind(back,XR_ACTION_TYPE_FLOAT_INPUT,"back","Back","/user/hand/left/input/trigger/value")) return false;
-        if(vibrate && !bind(pulse,XR_ACTION_TYPE_VIBRATION_OUTPUT,"pulse","Settings feedback","/user/hand/right/output/haptic"))
+        if(!create(a.menu,XR_ACTION_TYPE_BOOLEAN_INPUT,"menu","Settings") ||
+           !create(a.center,XR_ACTION_TYPE_BOOLEAN_INPUT,"center","Recenter") ||
+           !create(a.navigate,XR_ACTION_TYPE_VECTOR2F_INPUT,"navigate","Right stick") ||
+           !create(a.select,XR_ACTION_TYPE_FLOAT_INPUT,"select","Right trigger") ||
+           !create(a.back,XR_ACTION_TYPE_FLOAT_INPUT,"back","Left trigger")) return false;
+        if(vibrate && !create(a.pulse,XR_ACTION_TYPE_VIBRATION_OUTPUT,"pulse","Controller feedback",true))
             vibrate=nullptr;
+        if(spatial) {
+            spatial=create(a.aim,XR_ACTION_TYPE_POSE_INPUT,"aim","Pointer",true) &&
+                    create(a.grip,XR_ACTION_TYPE_POSE_INPUT,"grip","Palm",true);
+            if(spatial && play) play=create(a.walk,XR_ACTION_TYPE_VECTOR2F_INPUT,"walk","Left stick") &&
+                create(a.grasp,XR_ACTION_TYPE_BOOLEAN_INPUT,"grasp","Squeeze",true);
+        }
+        struct Profile {const char* name;bool squeeze_value{},pad{},simple{},hp_only{};};
+        const Profile profiles[]{
+            {"/interaction_profiles/microsoft/motion_controller"},
+            {"/interaction_profiles/oculus/touch_controller",true},
+            {"/interaction_profiles/valve/index_controller",true},
+            {"/interaction_profiles/htc/vive_controller",false,true},
+            {"/interaction_profiles/khr/simple_controller",false,false,true},
+            {"/interaction_profiles/hp/mixed_reality_controller",true,false,false,true}
+        };
         bool accepted{};
-        for(const char* name : {"/interaction_profiles/microsoft/motion_controller",
-                                "/interaction_profiles/oculus/touch_controller",
-                                "/interaction_profiles/valve/index_controller"}) {
+        for(const auto& p:profiles) {
+            if((p.hp_only && !hp) || (!spatial && (p.simple || p.pad))) continue;
             XrInteractionProfileSuggestedBinding profile{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-            if(XR_FAILED(path(instance,name,&profile.interactionProfile))) continue;
-            profile.countSuggestedBindings=count;
+            if(XR_FAILED(path(instance,p.name,&profile.interactionProfile))) continue;
+            XrActionSuggestedBinding bindings[16]{};
+            bool valid=true;
+            for(unsigned i=0;i<2;++i) {
+                auto bind=[&](XrAction action,const char* component) {
+                    if(!action) return;
+                    char name[96]{};
+                    std::snprintf(name,sizeof name,"/user/hand/%s/%s",i ? "right" : "left",component);
+                    XrPath binding{};
+                    if(XR_FAILED(path(instance,name,&binding))) {valid=false;return;}
+                    bindings[profile.countSuggestedBindings++]={action,binding};
+                };
+                bind(i ? a.menu : a.center,p.simple || p.pad ? "input/menu/click" : "input/thumbstick/click");
+                bind(i ? a.select : a.back,p.simple ? "input/select/click" : "input/trigger/value");
+                if(!p.simple) {
+                    bind(i ? a.navigate : a.walk,p.pad ? "input/trackpad" : "input/thumbstick");
+                    bind(a.grasp,p.squeeze_value ? "input/squeeze/value" : "input/squeeze/click");
+                }
+                if(spatial) {
+                    bind(a.aim,"input/aim/pose");
+                    bind(a.grip,"input/grip/pose");
+                }
+                bind(a.pulse,"output/haptic");
+            }
             profile.suggestedBindings=bindings;
-            if(XR_SUCCEEDED(suggest(instance,&profile))) accepted=true;
+            if(valid && XR_SUCCEEDED(suggest(instance,&profile))) accepted=true;
         }
         if(!accepted) return false;
         XrSessionActionSetsAttachInfo ai{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         ai.countActionSets=1; ai.actionSets=&group;
-        attached=XR_SUCCEEDED(attach(session,&ai));
-        return attached;
+        if(XR_FAILED(attach(session,&ai))) return false;
+        attached=true;
+        if(spatial) {
+            for(auto& hand:hands) {
+                auto make=[&](XrAction action,XrSpace& out) {
+                    XrActionSpaceCreateInfo ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+                    ci.poseInActionSpace.orientation.w=1;
+                    ci.action=action;
+                    ci.subactionPath=hand.path;
+                    XrSpace space{};
+                    if(XR_FAILED(createSpace(session,&ci,&space))) return false;
+                    out=space;
+                    return true;
+                };
+                if(!make(a.aim,hand.aim) || !make(a.grip,hand.grip)) {spatial=false;break;}
+            }
+        }
+        playing=play && spatial && output.start();
+        clear();
+        return true;
     }
 
-    void sample(XrSession session,bool focused) noexcept {
+    void sample(XrSession session,bool focused,XrTime time=0,XrSpace local={},XrSpace view={},
+                uint64_t epoch=0,bool world=false) noexcept {
         if(!attached) return;
+        if(!focused) {unfocus(session);return;}
+        Settings config;
+        {
+            std::lock_guard lock(config_lock);
+            config=settings;
+        }
+        if(time && (!config.foreground || Clock::now()-config.seen>std::chrono::milliseconds(150))) {
+            unfocus(session);return;
+        }
         XrActiveActionSet enabled{group,XR_NULL_PATH};
         XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
         si.countActiveActionSets=1; si.activeActionSets=&enabled;
-        if(!focused || sync(session,&si)!=XR_SUCCESS) {clear();return;}
-        XrActionStateBoolean open{XR_TYPE_ACTION_STATE_BOOLEAN},home{XR_TYPE_ACTION_STATE_BOOLEAN};
-        XrActionStateFloat enter{XR_TYPE_ACTION_STATE_FLOAT},cancel{XR_TYPE_ACTION_STATE_FLOAT};
-        XrActionStateVector2f axis{XR_TYPE_ACTION_STATE_VECTOR2F};
+        if(sync(session,&si)!=XR_SUCCESS) {unfocus(session);return;}
+        const auto& opt=config.options;
+        if(last_epoch!=epoch || (last_time && (time<=last_time || time-last_time>150'000'000)) ||
+           menu_was_open!=config.menu || opt.pointer!=last_pointer) {
+            clear();
+            last_epoch=epoch;
+            menu_was_open=config.menu;
+            last_pointer=opt.pointer;
+        }
+        last_time=time;
+        if(!opt.haptics) silence(session);
+
+        motion::Frame frame{};
+        frame.time=time;
+        frame.epoch=epoch;
         uint32_t available{};
-        auto get=[&](auto fn,XrAction action,auto& value,uint32_t mask) {
+        const auto state=[&](auto fn,XrAction action,auto& value,uint32_t mask,XrPath sub=XR_NULL_PATH) {
             XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
-            gi.action=action;
+            gi.action=action; gi.subactionPath=sub;
             if(fn(session,&gi,&value)!=XR_SUCCESS) return false;
             if(value.isActive) available|=mask;
             else value.currentState={};
             return true;
         };
-        if(!get(boolean,menu,open,1) || !get(boolean,center,home,2) ||
-           !get(scalar,select,enter,4) || !get(scalar,back,cancel,8) ||
-           !get(vector,navigate,axis,16)) {clear();return;}
-        if(active!=available) {clear();active=available;}
-        const uint32_t next=input.sample(open.currentState!=0,home.currentState!=0,
-            axis.currentState.x,axis.currentState.y,enter.currentState,cancel.currentState);
-        if(vibrate && ((next&~previous)&LiveControls::Menu)) {
-            XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO};
-            hi.action=pulse;
-            XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
-            vibration.duration=15000000; vibration.amplitude=.2f;
-            vibration.frequency=XR_FREQUENCY_UNSPECIFIED;
-            vibrate(session,&hi,reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+        const auto location=[&](XrSpace space,XrPosef& dst) {
+            XrSpaceLocation value{XR_TYPE_SPACE_LOCATION};
+            if(!space || !local || time<=0 || locate(space,local,time,&value)!=XR_SUCCESS ||
+               !motion::tracked(value)) return false;
+            dst=value.pose;
+            return true;
+        };
+        if(spatial && (playing || (config.menu && surface.view_locked)))
+            frame.head_valid=location(view,frame.head);
+        for(unsigned i=0;i<2;++i) {
+            auto& h=frame.hands[i];
+            XrActionStateBoolean click{XR_TYPE_ACTION_STATE_BOOLEAN},squeeze{XR_TYPE_ACTION_STATE_BOOLEAN};
+            XrActionStateFloat trigger{XR_TYPE_ACTION_STATE_FLOAT};
+            XrActionStateVector2f stick{XR_TYPE_ACTION_STATE_VECTOR2F};
+            if(!state(boolean,i ? a.menu : a.center,click,1u<<i) ||
+               !state(scalar,i ? a.select : a.back,trigger,4u<<i) ||
+               ((i || playing) && !state(vector,i ? a.navigate : a.walk,stick,16u<<i)) ||
+               (playing && !state(boolean,a.grasp,squeeze,64u<<i,hands[i].path))) {
+                clear();return;
+            }
+            h.click=click.currentState!=0;
+            h.trigger=trigger.currentState;
+            h.squeeze=squeeze.currentState!=0;
+            h.stick=stick.currentState;
+            if(spatial) {
+                auto read_pose=[&](XrAction action,XrSpace space,XrPosef& dst) {
+                    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+                    gi.action=action;gi.subactionPath=hands[i].path;
+                    XrActionStatePose value{XR_TYPE_ACTION_STATE_POSE};
+                    return pose(session,&gi,&value)==XR_SUCCESS && value.isActive && location(space,dst);
+                };
+                h.aimed=read_pose(a.aim,hands[i].aim,h.aim);
+                h.held=read_pose(a.grip,hands[i].grip,h.grip);
+            }
         }
-        previous=next;
-        keys.store(next,std::memory_order_release);
+        if(active!=available) {clear();active=available;}
+        const auto& left=frame.hands[0];
+        const auto& right=frame.hands[1];
+        const unsigned aim=opt.pointer==2 ? 0u : 1u;
+        const auto raw=input.sample(right.click,left.click,right.stick.x,right.stick.y,
+            frame.hands[aim].trigger,frame.hands[1-aim].trigger);
+        const auto edges=raw&~previous;
+        previous=raw;
+        auto next=raw&(C::Menu|C::MotionCenter);
+        C::Pointer hit{};
+        if(edges&C::Menu) buzz(session,time,opt.haptics,2,.50f);
+        if(edges&C::MotionCenter) buzz(session,time,opt.haptics,1,.45f);
+        if(config.menu) {
+            next=raw&~C::Select;
+            const bool pointer=opt.pointer && spatial;
+            if(pointer && surface_serial==config.serial && time>=surface_time &&
+               time-surface_time<=150'000'000) hit=surface.intersect(frame,aim);
+            constexpr auto nav=C::Left|C::Right|C::Up|C::Down;
+            if(raw&nav) stick_navigation=true;
+            // Freeze the target AND the kind of click until release. A ray
+            // leaving the quad must not turn a held click into Enter.
+            if(!(raw&C::Select)) press=0;
+            if(edges&C::Select) {
+                press=(!pointer || stick_navigation) ? C::Select : hit.row>=0 ? C::PointClick : 0u;
+                pressed_target=hit;
+                stick_navigation=false;
+                if(press) buzz(session,time,opt.haptics,1u<<aim,.38f);
+            }
+            if(stick_navigation || press==C::Select) hit={};
+            if(press==C::PointClick) hit=pressed_target;
+            next|=press;
+            if(edges&C::Back) buzz(session,time,opt.haptics,1u<<(1-aim),.30f);
+            if(edges&(C::Left|C::Right|C::Up|C::Down)) buzz(session,time,opt.haptics,2,.18f);
+        }
+        if(playing) {
+            // Only new, accepted world images extend this lease. A held
+            // projection or the last menu frame cannot drive the game.
+            const bool recent=world && world_time && time>world_time && time-world_time<=125'000'000;
+            const HWND window=recent && !config.menu ? Output::foreground() : nullptr;
+            const auto command=driver.sample(frame,opt,window && !(next&(C::Menu|C::MotionCenter)));
+            if(!output.post(command,window)) driver.cancel();
+            else if(command.feedback) buzz(session,time,opt.haptics,command.feedback,.50f);
+        }
+        const unsigned tracked=(left.aimed && left.held ? 1u : 0u)|(right.aimed && right.held ? 2u : 0u);
+        mail.store({next,hit,uint8_t(mode()|(tracked<<2))},std::memory_order_release);
     }
 };
+
+using StockXrActions=SessionActions<motion::Output>;
 
 } // namespace detroitvr

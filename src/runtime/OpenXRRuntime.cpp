@@ -265,12 +265,17 @@ bool OpenXRRuntime::create_instance() {
     m_vulkan_enable2=binding==xr_vk::Binding::Enable2;
 
     const bool counter_time=contains_extension(extensions,XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
-    const char* requested_extensions[3] = {
+    const char* requested_extensions[4] = {
         m_vulkan_enable2 ? XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME : XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
     uint32_t enabled_count=1;
     if(counter_time) requested_extensions[enabled_count++]=XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
     m_refresh_extension=contains_extension(extensions,XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
     if(m_refresh_extension) requested_extensions[enabled_count++]=XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
+    wchar_t mode[2]{};
+    m_hp_controller=GetEnvironmentVariableW(L"DETROITVR_MOTION_MENU",mode,2)==1 &&
+        (mode[0]==L'1' || mode[0]==L'2') &&
+        contains_extension(extensions,XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
+    if(m_hp_controller) requested_extensions[enabled_count++]=XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME;
     XrInstanceCreateInfo create_info{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strncpy(create_info.applicationInfo.applicationName, "DetroitVR", XR_MAX_APPLICATION_NAME_SIZE - 1);
     create_info.applicationInfo.applicationVersion = 1;
@@ -709,9 +714,11 @@ bool OpenXRRuntime::create_session() {
         return false;
     }
     wchar_t motion[2]{};
-    if(GetEnvironmentVariableW(L"DETROITVR_MOTION_MENU",motion,2)==1 && motion[0]==L'1') {
-        if(m_motion.setup(m_get_instance_proc_addr,m_instance,m_session))
-            log::write(log::Level::Info,"OpenXR motion controls attached for DetroitVR settings only");
+    if(GetEnvironmentVariableW(L"DETROITVR_MOTION_MENU",motion,2)==1 && (motion[0]==L'1' || motion[0]==L'2')) {
+        if(m_motion.setup(m_get_instance_proc_addr,m_instance,m_session,motion[0]==L'2',m_hp_controller))
+            log::write(log::Level::Info,m_motion.mode()==2 ?
+                "OpenXR motion controls: settings and opt-in foreground gameplay" :
+                "OpenXR motion controls attached for DetroitVR settings only");
         else log::write(log::Level::Warning,"Motion controls unavailable; keyboard and gamepad unchanged");
     }
     PFN_xrGetDisplayRefreshRateFB read_rate{};
@@ -896,11 +903,11 @@ bool OpenXRRuntime::poll_events() {
     for (;;) {
         const auto result = m_poll_event(m_instance, &event);
         if (result == XR_EVENT_UNAVAILABLE) {
-            m_motion.sample(m_session,m_session_running && m_session_state==XR_SESSION_STATE_FOCUSED);
             return true;
         }
         if (XR_FAILED(result)) {
             log_xr_result("xrPollEvent", result);
+            m_motion.unfocus(m_session);
             revoke_private_eye_leases();
             return false;
         }
@@ -917,7 +924,7 @@ bool OpenXRRuntime::poll_events() {
             m_session_state = changed->state;
             if(m_session_state!=XR_SESSION_STATE_FOCUSED) {
                 m_prediction.reset();
-                m_motion.sample(m_session,false);
+                m_motion.unfocus(m_session);
             }
             if(m_session_state==XR_SESSION_STATE_STOPPING || m_session_state==XR_SESSION_STATE_LOSS_PENDING ||
                 m_session_state==XR_SESSION_STATE_EXITING || m_session_state==XR_SESSION_STATE_READY)
@@ -2720,7 +2727,34 @@ bool OpenXRRuntime::replace_missed_stock_frame_locked() {
     return prepared;
 }
 
+void OpenXRRuntime::sample_controllers(const XrFrameState& frame) noexcept {
+    if(!m_motion.mode()) return;
+    const bool focused=m_session_running && m_session_state==XR_SESSION_STATE_FOCUSED &&
+        frame.shouldRender && frame.predictedDisplayTime>0 && !m_recenter_requested.load();
+    m_motion.sample(m_session,focused,frame.predictedDisplayTime,m_local_space,m_view_space,
+        m_private_space_epoch,m_stock_world_visible && !m_stock_panel_pending &&
+        m_stock_display_kind==StockFrameKind::World && !m_last_settings_visible.load());
+}
+
+void OpenXRRuntime::controller_surface(bool world,XrTime time,const XrCompositionLayerQuad* quad) noexcept {
+    if(!m_motion.mode()) return;
+    motion::Surface surface;
+    if(quad && m_uploaded_menu && m_last_settings_visible.load() &&
+       (quad->space==m_local_space || quad->space==m_view_space)) {
+        const auto rect=StockSettingsMenu::bounds({{},{m_ui_width,m_ui_height}});
+        surface.page=StockSettingsMenu::page(m_uploaded_menu);
+        surface.panel=quad->subImage.imageRect;
+        surface.menu={{rect.offset.x,rect.offset.y},{int32_t(rect.extent.width),int32_t(rect.extent.height)}};
+        surface.pose=quad->pose;
+        surface.size=quad->size;
+        surface.view_locked=quad->space==m_view_space;
+        surface.epoch=m_private_space_epoch;
+    }
+    m_motion.presented(world,time,surface,m_settings_open_serial.load(std::memory_order_relaxed));
+}
+
 void OpenXRRuntime::observe_display_clock(const XrFrameState& frame) noexcept {
+    sample_controllers(frame);
     const auto ns=frame.predictedDisplayPeriod;
     m_predicted_hz.store(ns>=1'000'000 && ns<=1'000'000'000 ? uint32_t((10'000'000'000LL+ns/2)/ns) : 0,
         std::memory_order_relaxed);
@@ -2870,6 +2904,7 @@ void OpenXRRuntime::prefetch_stock_frame_locked() {
         return;
     }
     ++m_stock_outcomes.prefetched;
+    sample_controllers(next.state);
     next.stock_sampled=steady_clock::now();
     next.stock_expiry=next.stock_sampled+milliseconds(75);
     next.stock_cancelled=!next.state.shouldRender || next.state.predictedDisplayPeriod<=0 ||
@@ -6060,6 +6095,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         const bool new_cut=m_last_private_projection_log!=key;
         if(current_output && pair[0].stock_scene()) {
             if(scheduled && scheduled->shared_stock()) {
+                controller_surface(true,end_info.displayTime,ui_ready && settings ? &ui_quad : nullptr);
                 m_stock_display_kind=StockFrameKind::World;
                 m_stock_outcomes.same_update+=display_batch!=0 || single_receipt;
                 if(display_batch && stock_display_launch.load(std::memory_order_relaxed)!=StockDisplayLaunch::Headset &&
@@ -6390,6 +6426,7 @@ bool OpenXRRuntime::end_quad_frame_locked(const XrFrameState& frame,const std::a
     }
     if (XR_FAILED(result)) { m_private_schedule_failed = true; return false; }
     if (result!=XR_SUCCESS || !have_ui) return false;
+    controller_surface(false,frame.predictedDisplayTime,&quad);
     if(m_stock_display_serial && m_stock_display_kind!=StockFrameKind::World) {
         // Sample only the copy already on the CPU, after successful submission.
         // This diagnoses source darkness, not the physical display.
@@ -6975,6 +7012,7 @@ void OpenXRRuntime::destroy_ui_upload() {
 }
 
 void OpenXRRuntime::destroy_session() {
+    m_motion.detach(m_session);
     m_stock_world_visible=false;
     cancel_stock_ahead(true);
     m_ui_anchor_valid = false;

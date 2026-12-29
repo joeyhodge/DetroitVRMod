@@ -17,9 +17,11 @@ public:
         Higher = 1U << 5, Lower = 1U << 6, ResetLayout = 1U << 7, Dialogue = 1U << 8,
         Menu = 1U << 9, Up = 1U << 10, Down = 1U << 11, Left = 1U << 12,
         Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
-        NextPage = 1U << 17, RenderingMenu = 1U << 18, Reader = 1U << 19, MotionCenter = 1U << 20
+        NextPage = 1U << 17, RenderingMenu = 1U << 18, Reader = 1U << 19, MotionCenter = 1U << 20,
+        PointClick = 1U << 21, CinemaToggle = 1U << 22
     };
-    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Detail, Rig, Count };
+    enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Detail, Rig,
+        Cinema, Hands, Bindings, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
         ReadingPage, Hints, Relief, MarkerZoom, MarkerInput, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
@@ -28,8 +30,14 @@ public:
         HeadsetPage, EyeScale, HeadsetStats, HeadsetClose,
         ComfortPage, Horizon, Damping, Vignette, Inset, SubtitleFit, ComfortReset, ComfortClose,
         DetailPage, Sharp, Stability, Contrast, InspectZoom, HudDepth, ReaderZoom, DetailReset, DetailClose,
-        RigPage, Yaw, Lateral, Dolly, Bump, ShotGuard, RigReset, RigClose };
+        RigPage, Yaw, Lateral, Dolly, Bump, ShotGuard, RigReset, RigClose,
+        CinemaPage, Level, Pitch, ShotHeight, ShotSide, ShotForward, ShotLimit, ShotReset, CinemaClose,
+        HandsPage, Pointer, SwapSticks, Deadzone, TurnSpeed, Invert, Haptics, HandsReset, HandsClose,
+        BindPage, TriggerL, TriggerR, GripL, GripR, Drag, Pointing, BindReset, BindClose };
     static constexpr Row first_row(Page p) noexcept {
+        if(p==Page::Hands) return Row::HandsPage;
+        if(p==Page::Bindings) return Row::BindPage;
+        if(p==Page::Cinema) return Row::CinemaPage;
         if(p==Page::Detail) return Row::DetailPage;
         if(p==Page::Rig) return Row::RigPage;
         if(p==Page::Comfort) return Row::ComfortPage;
@@ -38,6 +46,9 @@ public:
                p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
     }
     static constexpr Row last_row(Page p) noexcept {
+        if(p==Page::Hands) return Row::HandsClose;
+        if(p==Page::Bindings) return Row::BindClose;
+        if(p==Page::Cinema) return Row::CinemaClose;
         if(p==Page::Detail) return Row::DetailClose;
         if(p==Page::Rig) return Row::RigClose;
         if(p==Page::Comfort) return Row::ComfortClose;
@@ -45,7 +56,25 @@ public:
         return p==Page::Quick ? Row::Close : p==Page::Reading ? Row::ReadingClose :
                p==Page::Camera ? Row::CameraClose : p==Page::Rendering ? Row::RenderClose : Row::ProfilesClose;
     }
-    struct Input { bool foreground{}, control{}, alt{}; uint32_t keys{}; bool inspect{}; };
+    // Quantize the ray to the exact painted hit region. A moving hand must
+    // not re-rasterize and upload an entire settings image on every frame.
+    struct Pointer {
+        int8_t page{-1}, row{-1}, side{};
+        bool operator==(const Pointer&) const = default;
+    };
+    static constexpr int panel_width=768, panel_height=576, row_top=82, row_pitch=44;
+    static Pointer target(Page page,float u,float v) noexcept {
+        const float x=panel_width*u,y=panel_height*v;
+        if(page>=Page::Count || !(x>=24 && x<panel_width-24 && y>=row_top && y<477)) return {};
+        const int index=int(y-row_top)/row_pitch;
+        if(index>int(last_row(page))-int(first_row(page)) || y-row_top-index*row_pitch>=row_pitch-5) return {};
+        return {int8_t(page),int8_t(index),int8_t(x<200 ? -1 : x>=panel_width-200 ? 1 : 0)};
+    }
+    struct Input {
+        bool foreground{}, control{}, alt{}; uint32_t keys{}; bool inspect{};
+        Pointer pointer{};
+        uint8_t controllers{},tracking{};
+    };
     struct Update {
         bool recenter{}, layout_changed{};
         LiveUiLayout layout;
@@ -69,6 +98,10 @@ public:
         uint8_t route_info{};
         bool reader{};
         int8_t dialogue_zoom{3};
+        StockMotionOptions motion{};
+        Pointer pointer{};
+        uint8_t controllers{},tracking{};
+        bool foreground{};
         StockHudTuning effective_hud() const noexcept {
             // No reliable semantic dialogue flag: switch the whole prompt,
             // never a glyph in isolation from its ring or its occlusion test.
@@ -98,6 +131,9 @@ public:
         m_render_page=m_depth_option=m_headset_page=false;
         m_running={};
         m_route_info=0;
+        m_last_level=2;
+        m_pointer={};
+        m_pointing=false;
     }
 
     // Call after restore, once, before the first device/shader is created.
@@ -120,6 +156,10 @@ public:
     // dialogue shortcut only when the caller hasn't opted into the menu.
     Update poll(Input input, bool enable_menu = false, uint32_t pad_edges = 0, bool native = false) noexcept {
         Update out{false,false,m_layout};
+        out.foreground=input.foreground;
+        out.controllers=input.controllers;
+        out.tracking=input.tracking;
+        out.motion=m_preferences.motion;
         out.hud_controls=m_hud_controls;
         out.hud=m_hud;
         out.inspect=input.foreground && input.inspect;
@@ -150,7 +190,8 @@ public:
         }
         auto pressed = input.keys & ~m_previous;
         m_previous = input.keys;
-        const auto plain = !input.control && !input.alt ? pressed : 0u;
+        const auto plain = !input.control && !input.alt ? pressed :
+            input.controllers && !input.alt ? pressed&(Menu|MotionCenter) : 0u;
         if(enable_menu && (plain & Performance)) m_performance=!m_performance;
         out.performance=enable_menu && m_performance;
         out.toggle_dialogue = (plain & Dialogue) != 0;
@@ -158,6 +199,11 @@ public:
         if(enable_menu && (plain & MotionCenter)) pressed |= Recenter;
         const auto prior=m_preferences;
         if (enable_menu) {
+            if(m_hud_controls && (plain & CinemaToggle)) {
+                auto& level=m_preferences.current.camera.cinema;
+                if(level) { m_last_level=level;level=0; }
+                else level=m_last_level;
+            }
             const bool tap=pad_edges & Dialogue;
             const bool hold=pad_edges & Recenter;
             const auto action=tap==hold ? StickAction::Disabled :
@@ -189,13 +235,28 @@ public:
                 const auto last=last_row(m_page);
                 const int count=int(last)-int(first)+1;
                 const int move = int(bool(nav & Down)) - int(bool(nav & Up));
-                const int step = int(bool(nav & Right)) - int(bool(nav & Left));
-                const bool activate = (nav & Select) != 0;
+                int step = int(bool(nav & Right)) - int(bool(nav & Left));
+                bool activate = (nav & Select) != 0;
+                const auto pointer=input.pointer;
+                const bool hit=m_hud_controls && pointer.page==int(m_page) &&
+                    pointer.row>=0 && pointer.row<count && pointer.side>=-1 && pointer.side<=1;
+                if(!hit || move || step || activate || (nav&NextPage)) m_pointing=false;
+                else if(pointer!=m_pointer || (nav&PointClick)) m_pointing=true;
+                m_pointer=pointer;
+                if(m_pointing) {
+                    m_row=Row(int(first)+pointer.row);
+                    out.pointer=pointer;
+                    if(nav&PointClick) {
+                        step=pointer.side;
+                        activate=!step;
+                    }
+                }
                 if (m_hud_controls && ((nav & NextPage) || (m_row==first && (step || (activate && m_page!=Page::Quick))))) {
                     const int pages=m_headset_page ? int(Page::Count) :
                         m_render_page ? int(Page::Headset) : int(Page::Rendering);
                     m_page=Page((int(m_page)+pages+(step<0 ? -1 : 1))%pages);
                     m_row=first_row(m_page);
+                    out.pointer={};
                 } else if (move) {
                     m_row = Row(int(first)+(int(m_row)-int(first)+count+move)%count);
                     if(!m_hud_controls && (m_row==Row::SubtitleLift || m_row==Row::HudScale))
@@ -205,11 +266,43 @@ public:
                     auto& camera=m_preferences.current.camera;
                     auto& detail=m_preferences.current.detail;
                     auto& keys=m_preferences.shortcuts;
+                    auto& hands=m_preferences.motion;
                     const auto cycle=[&](int v,int n) {return (v+n+(step<0 ? -1 : 1))%n;};
                     const auto change=[&](int8_t& v,int min,int max) {
                         v=int8_t(activate ? 0 : std::clamp(v+step,min,max));
                     };
                     switch (m_row) {
+                    case Row::Level: change(camera.cinema,0,3); break;
+                    case Row::Pitch: change(camera.pitch,-6,6); break;
+                    case Row::ShotHeight: change(camera.height,-10,10); break;
+                    case Row::ShotSide: change(camera.lateral,-20,20); break;
+                    case Row::ShotForward: change(camera.forward,-10,10); break;
+                    case Row::ShotLimit: change(camera.guard,0,3); break;
+                    case Row::ShotReset:
+                        if(activate) camera.cinema=camera.pitch=camera.height=camera.lateral=camera.forward=camera.guard=0;
+                        break;
+                    case Row::Pointer: hands.pointer=int8_t(cycle(hands.pointer,3)); break;
+                    case Row::SwapSticks: hands.swap_sticks=!hands.swap_sticks; break;
+                    case Row::Deadzone: hands.deadzone=int8_t(activate ? 3 : std::clamp(hands.deadzone+step,1,6)); break;
+                    case Row::TurnSpeed: hands.turn=int8_t(activate ? 2 : std::clamp(hands.turn+step,0,5)); break;
+                    case Row::Invert: hands.invert=!hands.invert; break;
+                    case Row::Haptics: change(hands.haptics,0,4); break;
+                    case Row::TriggerL: case Row::TriggerR: case Row::GripL: case Row::GripR: {
+                        auto& binding=hands.bindings[int(m_row)-int(Row::TriggerL)];
+                        binding=int8_t(cycle(binding,StockMotionOptions::Count));
+                        break;
+                    }
+                    case Row::Drag: change(hands.drag,0,4); break;
+                    case Row::Pointing: change(hands.pointing,0,4); break;
+                    case Row::HandsReset:
+                        if(activate) {
+                            hands.pointer=1;hands.swap_sticks=hands.invert=0;
+                            hands.deadzone=3;hands.turn=hands.haptics=2;
+                        }
+                        break;
+                    case Row::BindReset:
+                        if(activate) {hands.bindings=StockMotionOptions{}.bindings;hands.drag=hands.pointing=2;}
+                        break;
                     case Row::Center:
                         if (activate) { pressed |= Recenter; m_menu = false; }
                         break;
@@ -320,6 +413,9 @@ public:
                     case Row::Hold: keys.hold=StickAction(cycle(int(keys.hold),int(StickAction::Count))); break;
                     case Row::Duration: keys.tenths=uint8_t(activate ? 8 : std::clamp(keys.tenths+step,5,15)); break;
                     case Row::KeysReset: if(activate) keys={}; break;
+                    case Row::CinemaClose:
+                    case Row::HandsClose:
+                    case Row::BindClose:
                     case Row::DetailClose:
                     case Row::RigClose:
                     case Row::ComfortClose:
@@ -334,6 +430,7 @@ public:
                 }
             }
             out.menu_open = m_menu;
+            if(!m_menu) {m_pointer={};m_pointing=false;}
             out.row = m_row;
             out.page=m_page;
             out.performance=m_performance;
@@ -374,9 +471,13 @@ public:
         out.save_requested=enable_menu && prior!=m_preferences;
         out.requested=m_preferences.rendering;
         out.route_info=m_route_info;
+        out.motion=m_preferences.motion;
         return out;
     }
 private:
+    int8_t m_last_level{2};
+    Pointer m_pointer{};
+    bool m_pointing{};
     LiveUiLayout m_default{}, m_layout{};
     StockHudTuning m_hud{};
     bool m_hud_controls{};

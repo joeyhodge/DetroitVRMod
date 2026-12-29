@@ -2173,7 +2173,8 @@ void LayerState::apply_openxr_live_controls() {
             if (down('R')) input.keys |= LiveControls::Recenter;
             if (settings.uses_stock_stereo() && down(VK_F8)) input.keys |= LiveControls::Dialogue;
             if (menu) {
-                input.keys |= runtime->stock_motion_keys();
+                runtime->stock_motion_input(input);
+                if (down(VK_F5)) input.keys |= LiveControls::CinemaToggle;
                 if (down(VK_INSERT)) input.keys |= LiveControls::Menu;
                 if (down(VK_F7)) input.keys |= LiveControls::RenderingMenu;
                 if (down(VK_F9)) input.keys |= LiveControls::Performance;

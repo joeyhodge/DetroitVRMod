@@ -120,6 +120,7 @@ struct OpenXRRuntimeTestHarness {
         if(input(LiveControls::NextPage)!=LiveControls::Page::Headset || !r.m_performance_requested) return false;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         unsigned accepted{};
+        unsigned both_hands{};
         while(accepted<60 && r.ready() && std::chrono::steady_clock::now()<deadline) {
             if(!r.poll_events()) return false;
             if(!r.m_session_running) {
@@ -132,6 +133,9 @@ struct OpenXRRuntimeTestHarness {
             if(XR_FAILED(r.m_wait_frame(r.m_session,&wait,&frame)) ||
                XR_FAILED(r.m_begin_frame(r.m_session,&begin))) return false;
             r.observe_display_clock(frame);
+            LiveControls::Input motion{};
+            r.stock_motion_input(motion);
+            if(motion.tracking==3) ++both_hands;
             input(0);
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
             end.displayTime=frame.predictedDisplayTime;
@@ -231,6 +235,8 @@ struct OpenXRRuntimeTestHarness {
             ++accepted;
         }
         const bool snapshot=bool(r.m_stock_menu.snapshot());
+        if(r.m_motion.mode())
+            std::cerr<<"Controller mode="<<int(r.m_motion.mode())<<" trackedHandPairs="<<both_hands<<"\n";
         const auto timers=r.m_stock_outcomes.gpu_upload_samples;
         input(LiveControls::Back);
         if(resolve) {

@@ -22,6 +22,25 @@ struct StockShortcuts {
     }
 };
 
+// User mappings are saved, permission to control Detroit is not. Inputs are
+// indexed by physical control so moving the aim hand never swaps bindings.
+struct StockMotionOptions {
+    enum Binding : int8_t { Disabled, Use, Inspect, Switch, Focus, Space, Count };
+    enum Button { LeftTrigger, RightTrigger, LeftGrip, RightGrip };
+    int8_t pointer{1}; // off, right, left (settings only)
+    int8_t swap_sticks{}, deadzone{3}, turn{2}, invert{};
+    int8_t drag{2}, pointing{2}, haptics{2};
+    std::array<int8_t,4> bindings{Switch,Use,Focus,Inspect};
+    bool operator==(const StockMotionOptions&) const = default;
+    constexpr bool valid() const noexcept {
+        if(pointer<0 || pointer>2 || swap_sticks<0 || swap_sticks>1 || invert<0 || invert>1 ||
+           deadzone<1 || deadzone>6 || turn<0 || turn>5 || drag<0 || drag>4 ||
+           pointing<0 || pointing>4 || haptics<0 || haptics>4) return false;
+        for(auto b:bindings) if(b<Disabled || b>=Count) return false;
+        return true;
+    }
+};
+
 struct StockDetail {
     // Zero uses the launcher's resolve preset. Overrides are live.
     int8_t sharp{}, stability{}, contrast{}, inspect_zoom{};
@@ -67,9 +86,10 @@ struct StockPreferences {
     uint8_t selected{}, occupied{};
     bool performance{};
     StockRendering rendering{};
+    StockMotionOptions motion{};
     bool operator==(const StockPreferences&) const = default;
     bool valid() const noexcept {
-        if(!current.valid() || !shortcuts.valid() || selected>=saved.size() || occupied>=8 ||
+        if(!current.valid() || !shortcuts.valid() || !motion.valid() || selected>=saved.size() || occupied>=8 ||
             !valid_eye_scale(rendering.eye_scale)) return false;
         for(const auto& p:saved) if(!p.valid()) return false;
         return true;

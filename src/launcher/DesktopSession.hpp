@@ -210,7 +210,7 @@ struct Session {
         session_id=pi.dwProcessId;
         task=request;
         process=pi.hProcess;
-        if(!probe) { choice.multiview=false; choice.motion_menu=false; }
+        if(!probe) { choice.multiview=false; choice.motion_menu=choice.motion_play=false; }
         note(request==Task::Identify ? "Identifying the selected edition..." :
              request==Task::FlatEpic ? "Checking Epic before starting without VR..." :
              request==Task::EpicInventory ? "Checking Epic files only. No game will start." :

@@ -22,6 +22,7 @@ param(
     [switch]$FindGames,
     [switch]$StartClient,
     [switch]$MotionMenu,
+    [switch]$MotionPlay,
     [switch]$InventoryOnly,
     [switch]$FlatOnly,
     [ValidateSet('Steam','Epic')][string]$Store='Steam'
@@ -482,7 +483,9 @@ function New-DetroitLaunch {
         $vars['SteamGameId']='1222140'
     }
     $vars['DETROITVR_CONFIG']=$profilePath
-    if ($MotionMenu) {$vars['DETROITVR_MOTION_MENU']='1'}
+    if (!$ProbeOnly -and ($MotionMenu -or $MotionPlay)) {
+        $vars['DETROITVR_MOTION_MENU']=if ($MotionPlay) {'2'} else {'1'}
+    }
     if (Test-DetroitMultiview $render) {
         if ($sim) {$vars['DETROITVR_MULTIVIEW']=if($Multiview -eq 'On'){'2'}else{'1'}}
         else {
