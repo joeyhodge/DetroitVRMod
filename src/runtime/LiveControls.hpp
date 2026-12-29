@@ -17,7 +17,7 @@ public:
         Higher = 1U << 5, Lower = 1U << 6, ResetLayout = 1U << 7, Dialogue = 1U << 8,
         Menu = 1U << 9, Up = 1U << 10, Down = 1U << 11, Left = 1U << 12,
         Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
-        NextPage = 1U << 17, RenderingMenu = 1U << 18
+        NextPage = 1U << 17, RenderingMenu = 1U << 18, Reader = 1U << 19, MotionCenter = 1U << 20
     };
     enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Detail, Rig, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
@@ -27,8 +27,8 @@ public:
         RenderPage, RouteInfo, Spectator, Focus, Temporal, PairStats, RenderReset, RenderClose,
         HeadsetPage, EyeScale, HeadsetStats, HeadsetClose,
         ComfortPage, Horizon, Damping, Vignette, Inset, SubtitleFit, ComfortReset, ComfortClose,
-        DetailPage, Sharp, Stability, Contrast, InspectZoom, HudDepth, DetailReset, DetailClose,
-        RigPage, Yaw, Lateral, Dolly, Bump, RigReset, RigClose };
+        DetailPage, Sharp, Stability, Contrast, InspectZoom, HudDepth, ReaderZoom, DetailReset, DetailClose,
+        RigPage, Yaw, Lateral, Dolly, Bump, ShotGuard, RigReset, RigClose };
     static constexpr Row first_row(Page p) noexcept {
         if(p==Page::Detail) return Row::DetailPage;
         if(p==Page::Rig) return Row::RigPage;
@@ -67,6 +67,15 @@ public:
         StockDetail detail{};
         bool depth_option{};
         uint8_t route_info{};
+        bool reader{};
+        int8_t dialogue_zoom{3};
+        StockHudTuning effective_hud() const noexcept {
+            // No reliable semantic dialogue flag: switch the whole prompt,
+            // never a glyph in isolation from its ring or its occlusion test.
+            auto tuned=hud.reading(inspect,read_boost,detail.inspect_zoom);
+            if(reader && !inspect) tuned.marker_zoom=dialogue_zoom;
+            return tuned;
+        }
     };
 
     void configure(LiveUiLayout layout, bool hud_controls=false) noexcept {
@@ -82,6 +91,7 @@ public:
         m_performance = false;
         m_page=Page::Quick;
         m_boost=0;
+        m_reader=false;
         m_preferences={};
         m_preferences.current.layout=m_default;
         m_restore=false;
@@ -113,6 +123,9 @@ public:
         out.hud_controls=m_hud_controls;
         out.hud=m_hud;
         out.inspect=input.foreground && input.inspect;
+        if(!enable_menu || !input.foreground) m_reader=false;
+        out.reader=m_reader;
+        out.dialogue_zoom=m_preferences.current.dialogue_zoom;
         out.read_boost=m_boost;
         out.camera=m_preferences.current.camera;
         out.detail=m_preferences.current.detail;
@@ -142,6 +155,7 @@ public:
         out.performance=enable_menu && m_performance;
         out.toggle_dialogue = (plain & Dialogue) != 0;
         if (!input.control || !input.alt) pressed = 0; // Ctrl alone is Detroit's camera switch.
+        if(enable_menu && (plain & MotionCenter)) pressed |= Recenter;
         const auto prior=m_preferences;
         if (enable_menu) {
             const bool tap=pad_edges & Dialogue;
@@ -151,6 +165,10 @@ public:
             out.pad_recenter=action==StickAction::Recenter;
             if(action==StickAction::Framing) out.toggle_dialogue=true;
             if(action==StickAction::Stats) m_performance=!m_performance;
+            if(m_hud_controls && ((plain & Reader) || action==StickAction::Reader)) {
+                m_reader=!m_reader;
+                out.hud_changed=true;
+            }
             const auto nav = plain | pad_edges;
             if (out.pad_recenter || (pressed & Recenter)) {
                 m_menu = false;
@@ -241,11 +259,12 @@ public:
                     case Row::RenderReset: if(activate) m_preferences.rendering={}; break;
                     case Row::ResetHud:
                         if(activate) {
-                            m_hud={};m_boost=0;
+                            m_hud={};m_boost=0;m_reader=false;
+                            m_preferences.current.dialogue_zoom=StockPreset{}.dialogue_zoom;
                             detail.inspect_zoom=detail.contrast=camera.hud_depth=0;
                         }
                         break;
-                    case Row::Horizon: change(camera.horizon,0,2); break;
+                    case Row::Horizon: change(camera.horizon,0,3); break;
                     case Row::Damping: change(camera.damping,0,3); break;
                     case Row::Vignette: change(camera.vignette,0,3); break;
                     case Row::Sharp: change(detail.sharp,0,4); break;
@@ -253,12 +272,20 @@ public:
                     case Row::Contrast: change(detail.contrast,0,3); break;
                     case Row::InspectZoom: change(detail.inspect_zoom,0,3); break;
                     case Row::HudDepth: change(camera.hud_depth,-1,5); break;
-                    case Row::DetailReset: if(activate) {detail={};camera.hud_depth=0;} break;
+                    case Row::ReaderZoom:
+                        if(activate) m_preferences.current.dialogue_zoom=StockPreset{}.dialogue_zoom;
+                        else change(m_preferences.current.dialogue_zoom,0,StockHudTuning::zoom_limit);
+                        break;
+                    case Row::DetailReset: if(activate) {
+                        detail={};camera.hud_depth=0;m_reader=false;
+                        m_preferences.current.dialogue_zoom=StockPreset{}.dialogue_zoom;
+                    } break;
                     case Row::Yaw: change(camera.yaw,-4,4); break;
                     case Row::Lateral: change(camera.lateral,-20,20); break;
                     case Row::Dolly: change(camera.dolly,-10,15); break;
                     case Row::Bump: change(camera.bump,0,3); break;
-                    case Row::RigReset: if(activate) camera.yaw=camera.lateral=camera.dolly=camera.bump=0; break;
+                    case Row::ShotGuard: change(camera.guard,0,3); break;
+                    case Row::RigReset: if(activate) camera.yaw=camera.lateral=camera.dolly=camera.bump=camera.guard=0; break;
                     case Row::Inset: change(m_hud.inset,0,3); break;
                     case Row::SubtitleFit: change(m_hud.subtitle_fit,0,3); break;
                     case Row::ComfortReset:
@@ -339,6 +366,8 @@ public:
         out.framing=preset.framing;
         out.camera=preset.camera;
         out.detail=preset.detail;
+        out.reader=m_reader;
+        out.dialogue_zoom=preset.dialogue_zoom;
         out.shortcuts=m_preferences.shortcuts;
         out.selected=m_preferences.selected;
         out.occupied=m_preferences.occupied;
@@ -354,7 +383,7 @@ private:
     uint32_t m_previous{};
     bool m_armed{};
     bool m_menu{};
-    bool m_performance{};
+    bool m_performance{},m_reader{};
     Row m_row{};
     Page m_page{};
     uint8_t m_boost{};

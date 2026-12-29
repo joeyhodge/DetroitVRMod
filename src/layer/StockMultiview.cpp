@@ -17,12 +17,17 @@ namespace detroitvr::mv {
 void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysicalDevice gpu,
                       uint32_t api,VkDeviceCreateInfo& create) noexcept try {
     const auto selected=trial(stock_display_launch.load(std::memory_order_acquire),[](const wchar_t* key) {
-        wchar_t value[2]{};
-        const auto n=GetEnvironmentVariableW(key,value,2);
+        wchar_t value[5]{};
+        const auto n=GetEnvironmentVariableW(key,value,5);
+        if(std::wstring_view(key)==L"DETROITVR_NATIVE_OUTPUT") {
+            if(n==4 && std::wstring_view(value)==L"1296") return L'Q';
+            if(n==4 && std::wstring_view(value)==L"1440") return L'U';
+            return n ? L'?' : L'\0';
+        }
         return n==1 ? value[0] : n ? L'?' : L'\0';
     });
     if(selected==Trial::Off) return;
-    wmr=selected==Trial::WmrDesktop;
+    scope=selected;
     mode=1;
     if(!get || api<VK_API_VERSION_1_1) return;
     auto readFeatures=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(get(instance,"vkGetPhysicalDeviceFeatures2"));
@@ -242,7 +247,8 @@ struct State {
     VkDevice device{};
     Api api{};
     VkPhysicalDeviceMemoryProperties props{};
-    bool indirect{},wmr{};
+    bool indirect{};
+    Trial scope{};
     GuardPipeline pipeline{};
     std::array<GuardLease,GuardPipeline::maxOwners> guards{};
     RecordingOwners owners;
@@ -320,7 +326,7 @@ GuardBuffer* guard_for(VkCommandBuffer cb) noexcept {
 }
 bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffer& f,const Pass& p,Pending& pending) {
     if(!p.eligible() || b.pNext || b.renderArea.offset.x || b.renderArea.offset.y ||
-       !within_extent(state.wmr,f.width,f.height) || f.width!=b.renderArea.extent.width || f.height!=b.renderArea.extent.height ||
+       !within_extent(state.scope,f.width,f.height) || f.width!=b.renderArea.extent.width || f.height!=b.renderArea.extent.height ||
        f.count!=p.count || p.colors>2 || p.depth.layout!=VK_IMAGE_LAYOUT_GENERAL) return false;
     pending.framebuffer=b.framebuffer;pending.pass=p;pending.original=b.renderPass;
     auto& t=pending.targets;
@@ -375,8 +381,11 @@ void open(const DeviceState& dev,const Request& request) noexcept {
     std::scoped_lock lock(gate);
     if(state.device) return;
     state.device=dev.device;state.props=dev.memory_properties;state.maxInstance=request.maxInstance;
-    state.wmr=request.wmr;
-    if(state.wmr) log::write(log::Level::Info,"Native MV: WMR Desktop trial; packed targets up to 1920x1080");
+    state.scope=request.scope;
+    if(state.scope>=Trial::WmrDesktop)
+        log::write(log::Level::Info,state.scope==Trial::WmrDesktop ? "Native MV: WMR Desktop trial; packed targets up to 1920x1080" :
+            state.scope==Trial::WmrQuality ? "Native MV: WMR trial; packed targets 2304x1296 only" :
+                                             "Native MV: WMR trial; packed targets 2560x1440 only");
     mode=(request.mode==2 && state.api.load(dev))?2u:1u;
     state.indirect=enabled() && request.indirect && state.api.loadGuard(dev) &&
                    state.pipeline.create(state.api,dev.device);

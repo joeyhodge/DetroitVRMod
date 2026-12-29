@@ -8,6 +8,28 @@ using namespace detroitvr::desktop;
 #define CHECK(expr) do { if(!(expr)) { std::cerr<<"line "<<__LINE__<<": " #expr "\n";return 1; } } while(false)
 
 int main() {
+    Options rec{2,0};
+    rec.start_client=true;
+    rec.preset(2);
+    CHECK(rec.output==2 && rec.runtime==2 && rec.stereo==1 && rec.texture==0 && !rec.multiview);
+    CHECK(rec.args(Task::Find)==L" -FindGames");
+    CHECK(rec.args(Task::Launch).find(L" -StartClient")!=std::wstring::npos);
+    CHECK(rec.args(Task::Check).find(L"-StartClient")==std::wstring::npos);
+    Report exportTest;
+    exportTest.observe_panel("Accepted panel source: lit=100/144 peak=229 widthM=1.4 frame=20");
+    CHECK(exportTest.panelPeak==229);
+    auto frame=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=92 expired=1 darkSample=3 longestGapUs=102300 localUseMiB=1200");
+    CHECK(frame && frame->vram_mib==1200);
+    exportTest.samples.push_back(*frame);
+    CHECK(exportTest.timeline().find("2000,92,102300,1,3,")!=std::string::npos);
+    CHECK(!frame->targets && !frame->fences);
+    const auto timing=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=90 returnP95Ms=53 "
+        "poseTargets=90 poseAdvance=78 poseLeadUs=360000 poseBaseP50Ms=37 poseLagP50Ms=32 poseEarly=0 "
+        "poseStale=2 poseRetry=1 poseFallback=0 tailPaced=15 tailWoke=14 tailWaitUs=19500 "
+        "singleFenceN=90 singleFenceUs=987654");
+    CHECK(timing && timing->targets==90 && timing->lag_ms==32);
+    exportTest.samples.push_back(*timing);
+    CHECK(exportTest.timeline().find(",53,90,78,360000,37,32,0,2,1,0,15,14,19500,90,987654\n")!=std::string::npos);
     const auto id=profile_id("OpenXR: A | B\nDVR_PROFILE=0123456789ABCDEF\r\nDone");
     CHECK(id==L"0123456789ABCDEF");
     CHECK(profile_id("DVR_PROFILE=0123456789ABCDEF\nDVR_PROFILE=0123456789ABCDEF").empty());
@@ -85,6 +107,11 @@ int main() {
     separate.load(dir,Options{0,1},id,false);
     CHECK(!separate.existed && separate.value.rendering.eye_scale!=110);
     CHECK(fs::remove(dir/headset_filename(id,true)));
+    Options motion{0,1};
+    motion.motion_menu=true;
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")!=std::wstring::npos);
+    CHECK(motion.args(Task::Detect).find(L"-MotionMenu")==std::wstring::npos);
+    CHECK(motion.save(config) && !Options::read(config).motion_menu);
     Options paired{3,1};
     paired.multiview=true;
     CHECK(paired.save(config) && !Options::read(config).multiview);
@@ -118,7 +145,7 @@ int main() {
         auto test=o;
         test.multiview=true;
         const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2)) ||
-            (runtime==2 && !transfer && !resolve && !scene && !output));
+            (runtime==2 && !transfer && !resolve && ((!output && !scene) || output==1 || output==2)));
         CHECK((test.args(Task::Launch,id).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Check).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Launch,id,browsed).find(L"-Multiview On")!=args.npos)==eligible);

@@ -13,11 +13,15 @@ param(
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
+    [ValidateRange(0,7200)][int]$SimulatorSeconds=0,
     [switch]$SampleAtlas,
     [ValidateSet('Off','Audit','On')][string]$Multiview='Off',
     [switch]$CheckOnly,
     [switch]$ProbeOnly,
     [switch]$IdentifyOnly,
+    [switch]$FindGames,
+    [switch]$StartClient,
+    [switch]$MotionMenu,
     [switch]$InventoryOnly,
     [switch]$FlatOnly,
     [ValidateSet('Steam','Epic')][string]$Store='Steam'
@@ -25,19 +29,22 @@ param(
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+if ($SimulatorSeconds -and (!$sim -or $FlatOnly -or $SimulatorSeconds -lt 60)) {
+    throw 'SimulatorSeconds requires a simulator session and at least 60 seconds.'
+}
 function Test-DetroitMultiview {
     param([string]$render)
     if ($ProbeOnly -or $render -ne 'Native' -or $SceneScale -ne 'Game') {return $false}
     if ($sim) {
         return ($Mode -eq 'Simulator' -and $Multiview -in 'On','Audit' -and $NativeOutput -in 'Desktop','1296','1440')
     }
-    return ($Mode -eq 'WMR' -and $Multiview -eq 'On' -and $NativeOutput -eq 'Desktop' -and
+    return ($Mode -eq 'WMR' -and $Multiview -eq 'On' -and $NativeOutput -in 'Desktop','1296','1440' -and
         $Resolve -eq 'Balanced' -and $Transfer -eq 'Auto')
 }
 if ($MonoUI -ne 'Quad' -and $Stereo -ne 'Mono') {throw 'Per-eye UI projection needs -Stereo Mono.'}
 if ($SampleAtlas -and (!$sim -or $Stereo -ne 'Native')) {throw 'Use -SampleAtlas only with -Mode Simulator -Stereo Native.'}
 if ($Multiview -ne 'Off' -and !(Test-DetroitMultiview $Stereo)) {
-    throw 'Multiview needs Native and Game scene scale. Use Simulator up to Ultra, or WMR with On, Desktop, Auto transfer and Balanced resolve.'
+    throw 'Multiview needs Native through Ultra and Game scene scale. WMR also requires On, Auto transfer and Balanced resolve.'
 }
 if ($NativeOutput -ne 'Desktop' -and ($Stereo -ne 'Native' -or $SceneScale -ne 'Game')) {
     throw 'High resolution Native output needs Native stereo and Scene scale = Game setting.'
@@ -300,6 +307,34 @@ function New-DetroitChild {
 
 $expected='ECF52321921387E683904E089082D76B973326FC093AF14E524056715519C1CF'
 $expectedEpic='DD8ACE120DBFEC2481097C7CE553162B9D34A05BC0FE92F9509CCB144116BEC1'
+if ($FindGames) {
+    $found=0
+    try {if ((Get-Sha256 (Find-Detroit)) -ceq $expected) {$found+=1}} catch {}
+    try {
+        $idx=Join-Path $env:ProgramData 'Epic\UnrealEngineLauncher\LauncherInstalled.dat'
+        $journal=Join-Path $env:LOCALAPPDATA 'com.epicgames.eglv2\installations.jsonl'
+        if ((Get-DetroitEpicInventory $idx $null $journal -Details).Digest -ceq $expectedEpic) {$found+=2}
+    } catch {}
+    Write-Output "DVR_INSTALLS=$found"
+    return
+}
+function Confirm-DetroitClient {
+    $process=if($Store -eq 'Epic'){'EpicGamesLauncher'}else{'steam'}
+    if(Get-Process -Name $process -ErrorAction SilentlyContinue){return}
+    if($StartClient) {
+        $uri=if($Store -eq 'Epic'){'com.epicgames.launcher://'}else{'steam://open/main'}
+        Write-Host "Starting $Store. Complete sign-in in the client if needed."
+        $request=[Diagnostics.ProcessStartInfo]::new($uri)
+        $request.UseShellExecute=$true
+        try {$null=[Diagnostics.Process]::Start($request)} catch {throw "Could not open $Store. Start the client manually and retry."}
+        for($i=0;$i -lt 30;++$i) {
+            Start-Sleep -Seconds 1
+            if(Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue){throw 'Detroit already started. No second launch.'}
+            if($i -ge 4 -and (Get-Process $process -ErrorAction SilentlyContinue)){return}
+        }
+    }
+    throw "Start the $Store client, sign in, and retry."
+}
 if ($IdentifyOnly) {
     if ($GameDir -notmatch '^[A-Za-z]:[\\/]' -or
         [IO.DriveInfo]::new($GameDir.Substring(0,1)).DriveType -notin 'Fixed','Removable') {
@@ -360,7 +395,7 @@ if (!$ProbeOnly) {
 }
 if ($FlatOnly) {
     if (Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue) {throw 'Close the existing Detroit session first.'}
-    if (!(Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue)) {throw 'Start Epic Games Launcher normally first.'}
+    Confirm-DetroitClient
     if ((Get-Sha256 $exe) -cne $expectedEpic) {throw 'Epic executable changed. No game started.'}
     $flat=New-DetroitChild $exe
     $game=[Diagnostics.Process]::Start($flat)
@@ -447,9 +482,14 @@ function New-DetroitLaunch {
         $vars['SteamGameId']='1222140'
     }
     $vars['DETROITVR_CONFIG']=$profilePath
+    if ($MotionMenu) {$vars['DETROITVR_MOTION_MENU']='1'}
     if (Test-DetroitMultiview $render) {
         if ($sim) {$vars['DETROITVR_MULTIVIEW']=if($Multiview -eq 'On'){'2'}else{'1'}}
-        else {$vars['DETROITVR_WMR_MULTIVIEW']='1'}
+        else {
+            $vars['DETROITVR_WMR_MULTIVIEW']=switch ($NativeOutput) {
+                '1296' {'Q'} '1440' {'U'} default {'1'}
+            }
+        }
     }
     if ($render -eq 'Mono' -and $MonoUI -eq 'Projection') {$vars['DETROITVR_MONO_UI']='1'}
     if ($SceneScale -and $SceneScale -ne 'Game' -and !$ProbeOnly) {$vars['DETROITVR_SCENE_PERCENT']=$SceneScale}
@@ -553,7 +593,7 @@ if ($Mode -eq 'WMR' -and $Multiview -eq 'On') {
     if ((Read-DetroitSceneScale $graphics).Scale -ne 1) {
         throw 'WMR multiview needs 100% resolution scaling in Detroit. Uncheck multiview to keep your current settings.'
     }
-    Write-Host 'WMR multiview test: Desktop, up to 1920x1080 packed. Ineligible passes keep regular Native.'
+    Write-Host "WMR multiview test: $NativeOutput. Ineligible passes keep regular Native."
 }
 if ($CheckOnly) { Write-Host 'Files and launch setup checked. No headset session or game started.'; return }
 $vars=$start.EnvironmentVariables
@@ -580,6 +620,17 @@ if (!$sim) {Write-Host 'Check the runtime preview before wearing the headset. St
 # from a successful EndFrame or treat a user pause as a missing eye.
 # Check every line even after a one-shot frame warning. A dark transition
 # must not hide the subsequent loss of camera or recorder coverage.
+function Get-DetroitExitIssue {
+    param([int]$Code,[string]$Directory,[datetime]$Started,[bool]$TerminalLoss)
+    if ($Code -ne 0) {return ('Detroit exited with code 0x{0:X8}.' -f $Code)}
+    # Crash handlers can return success. Inspect names and times only, not dump contents.
+    $dump=Get-ChildItem -LiteralPath $Directory -File -Filter '*.dmp' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.dmp$' -and
+            $_.LastWriteTimeUtc -ge $Started } | Select-Object -First 1
+    if ($dump) {return 'A new game dump appeared during this run. Previous working settings retained.'}
+    if ($TerminalLoss) {return 'Tracked rendering stopped during this session.'}
+}
+
 function Get-DetroitStockTerminalIssue {
     param([string]$Line)
     if ($Line -match 'OpenXR (refused:|bridge initialization failed|startup worker failed|could not schedule its startup worker)') {
@@ -747,10 +798,10 @@ function Get-DetroitStockObservations {
 }
 
 if (Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue) {throw 'Close the existing Detroit session first.'}
+Confirm-DetroitClient
 if ($Store -eq 'Epic') {
-    if (!(Get-Process EpicGamesLauncher -ErrorAction SilentlyContinue)) {throw 'Start Epic Games Launcher normally first.'}
     if ((Get-Sha256 $exe) -cne $expectedEpic) {throw 'Epic executable changed. No game started.'}
-} elseif (!(Get-Process steam -ErrorAction SilentlyContinue)) {throw 'Start Steam normally first.'}
+} elseif ((Get-Sha256 $exe) -cne $expected) {throw 'Steam executable changed. No game started.'}
 if ($sim) { [IO.Directory]::CreateDirectory($data) | Out-Null }
 else { [IO.Directory]::CreateDirectory($run) | Out-Null }
 Write-Host "Log: $log"
@@ -765,12 +816,18 @@ try {
         } catch {Write-Warning 'Could not read Detroit scene scale. Using standard atlas bounds.'}
     }
     $change=Start-DetroitSceneScale $graphics $SceneScale $run
+    $startedUtc=[datetime]::UtcNow
     $game=[Diagnostics.Process]::Start($start)
     $seen=$false; $pair=$false; $taa=$false; $eyes=0; $paced=$false; $notice=$false; $checked=$false; $warnFrame=$false; $offset=0L; $partial=""; $stopping=$false; $stopped=$false; $warned=$false
     $deliveryState=@{}; $terminalStereoLoss=$false; $framing=""; $watch=[Diagnostics.Stopwatch]::StartNew()
     while (!$game.WaitForExit(750)) {
-        if ($sim -and !$stopping -and ![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'S') {
-            New-Item -ItemType File -Path "$data\stop-stock-xr.request" | Out-Null
+        # A finite simulator session can drain even without an interactive console.
+        # Never close a game, touch saves or affect a physical runtime on timeout.
+        if ($sim -and !$stopping -and (
+            ($SimulatorSeconds -and $watch.Elapsed.TotalSeconds -ge $SimulatorSeconds) -or
+            (Test-Path -LiteralPath "$data\stop-stock-xr.request") -or
+            (![Console]::IsInputRedirected -and [Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'S'))) {
+            [IO.File]::WriteAllText("$data\stop-stock-xr.request",'')
             $stopping=$true
             Write-Host 'Requested simulator stop. Waiting for DetroitVR...'
         }
@@ -908,7 +965,8 @@ try {
         if (!$taa -and !$notice -and ($lines -match 'Stock AFR TAA submitted window=(4|600) .* current=0 ')) {
             $notice=$true;Write-Warning 'No current-color dispatch confirmed yet. Do not assume the comparison is active.'
         }
-        if ($stopping -and ($lines -match 'Isolated simulator stopped')) {
+        if ($sim -and ($lines -match 'Isolated simulator stopped')) {
+            $stopping=$true
             $stopped=$true;Write-Host 'Simulator stopped. Quit Detroit normally.'
         }
     }
@@ -916,6 +974,8 @@ try {
         throw 'No OpenXR confirmation from the Epic game. The client may have launched a different process. Do not start a second copy.'
     }
     if (!$seen) { throw "Detroit exited before a runtime was confirmed. Check $log" }
+    $failure=Get-DetroitExitIssue $game.ExitCode ([IO.Path]::GetDirectoryName($exe)) $startedUtc $terminalStereoLoss
+    if ($failure) { throw "$failure Check $log" }
 } finally {
     if ($game) {$game.Dispose()}
     if ($change) {

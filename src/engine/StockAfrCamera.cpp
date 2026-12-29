@@ -441,7 +441,8 @@ NativeCameraPreparations::Snapshot StockAfrCamera::uploaded(
             for(unsigned i=0;i<2;++i) lenses[i]=stock_hud_lens(slot->pose,slot->pair,i,slot->hud);
         atlas::Recorder::publish(slot->pose.schedule,slot->pair,slot->cut,s.cpu_frame,
             {slot->target.width,slot->target.height},!index && current && slot->request.plan ?
-                slot->request.plan->family() : nullptr,lenses);
+                slot->request.plan->family() : nullptr,lenses,
+            slot->pose.calibration.guard==3 && slot->view ? slot->view->units_per_meter : 0.f);
     }
     if(!index && current && stock_display_launch.load(std::memory_order_relaxed)==StockDisplayLaunch::Geometry &&
        slot->request.plan && slot->request.plan->family()) {

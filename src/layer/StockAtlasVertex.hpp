@@ -10,7 +10,7 @@
 
 namespace detroitvr::atlas {
 
-enum class LightProgram { None, Billboard, Flare, Reflection, Marker, PortalMask };
+enum class LightProgram { None, Billboard, Sprite, Flare, Reflection, Marker, PortalMask };
 
 inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
     uint64_t hash=14695981039346656037ull;
@@ -21,10 +21,18 @@ inline uint64_t program_hash(std::span<const uint32_t> code) noexcept {
 // Only admit the paired programs from the capture, not a draw size or blend mode.
 inline LightProgram light_program(std::span<const uint32_t> code,bool fragment) noexcept {
     const auto n=code.size_bytes();
-    if(fragment ? (n!=2520 && n!=1500 && n!=15416 && n!=2964) :
-                  (n!=3272 && n!=3676 && n!=1412 && n!=3512)) return {};
+    if(fragment ? (n!=2520 && n!=1500 && n!=15416 && n!=2964 && n!=1280) :
+                  (n!=3272 && n!=3676 && n!=1412 && n!=3512 && n!=3492 && n!=3496 &&
+                   n!=3716 && n!=3036 && n!=3256 && n!=3276)) return {};
     const auto hash=program_hash(code);
-    if(hash==(fragment ? 0x86903e8235622c9cull : 0xe137c904d059ded0ull)) return LightProgram::Billboard;
+    // Walking index 361-364 export UV+color to 360. Only 366-369
+    // export location 9 for 365's packed depth lookup. Never cross them.
+    if(fragment ? hash==0x86903e8235622c9cull :
+       (hash==0xe137c904d059ded0ull || hash==0x09abf45c2b0fe201ull ||
+        hash==0x4719a001d6e04dedull || hash==0xacc8ee70bd4d5ac2ull)) return LightProgram::Billboard;
+    if(fragment ? hash==0x6b4275fe718ac6faull :
+       (hash==0xe6be8ac4bdfb6913ull || hash==0xd2ff087805508b4full ||
+        hash==0xfb223590acf798caull || hash==0xe7f6bae75a0631ceull)) return LightProgram::Sprite;
     if(hash==(fragment ? 0x91347004693fd282ull : 0x1b5237e6ea1b99e2ull)) return LightProgram::Flare;
     if(hash==(fragment ? 0x6c1d2468de52981cull : 0xb8b9c9e6f065dc82ull)) return LightProgram::Reflection;
     // The static and dynamic table variants have identical instructions
@@ -224,7 +232,8 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool 
     out.light=light_program(src,false);
     const bool marker=markerOutput && markerLoad && store && src[store+1]==markerOutput;
     if(marker) out.light=LightProgram::Marker;
-    const bool particle=out.light==LightProgram::Billboard, flare=out.light==LightProgram::Flare;
+    const bool soft=out.light==LightProgram::Billboard;
+    const bool particle=soft || out.light==LightProgram::Sprite, flare=out.light==LightProgram::Flare;
     if(multiview && (out.light!=LightProgram::None || capEnd<=5 || capEnd>=entry)) return {};
     // The portal's object MVP already includes the camera; there is no S_PASS.
     const bool geometry=mainTable && (out.light==LightProgram::PortalMask ?
@@ -292,8 +301,20 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool 
     emit(SpvOpVariable,{vecPtr,yrow,SpvStorageClassInput});
     copy(store);
     const U position=src[store+2];
-    emit(SpvOpCompositeExtract,{scalar,x,position,0});
-    emit(SpvOpCompositeExtract,{scalar,y,position,1});
+    // These billboard programs have a separate projection buffer. Read the
+    // expanded vertex immediately BEFORE that projection so an authored
+    // zoom cannot move a mote relative to the HMD lens. Keep its original
+    // Z/W, animation, view transform and proximity fade.
+    U xy=position;
+    if(particle) {
+        if(store<15) return {};
+        const auto* mul=src.data()+store-10;
+        if(mul[0]!=((5u<<16)|SpvOpMatrixTimesVector) || mul[1]!=vec || mul[2]!=position ||
+           !valid(mul[4]) || mul[5]!=((5u<<16)|SpvOpAccessChain) || mul[7]!=positionPtr) return {};
+        xy=mul[4];
+    }
+    emit(SpvOpCompositeExtract,{scalar,x,xy,0});
+    emit(SpvOpCompositeExtract,{scalar,y,xy,1});
     emit(SpvOpCompositeExtract,{scalar,z,position,2});
     emit(SpvOpCompositeExtract,{scalar,w,position,3});
     // The last term is an eye translation in view space, NOT a constant
@@ -323,7 +344,14 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool 
         const U px=raster(a,rightX),py=raster(b,rightY);
         emit(SpvOpCompositeConstruct,{vec,result,px,py,z,w});
     } else {
-        emit(SpvOpDot,{scalar,rightY,b,coord});
+        // Billboard X uses a spare lane to encode the packed-depth tile.
+        // Reusing its zeroed Y for the vertical dot collapses each quad.
+        U vertical=coord;
+        if(particle) {
+            vertical=next++;
+            emit(SpvOpCompositeConstruct,{vec,vertical,x,y,w,one});
+        }
+        emit(SpvOpDot,{scalar,rightY,b,vertical});
         U px=rightX,py=rightY;
         if(multiview) {
             // Keep the game's left clip position bit-for-bit. Select viewport
@@ -351,11 +379,12 @@ inline std::optional<Variant> vertex_variant(std::span<const uint32_t> src,bool 
         emit(SpvOpStore,{markerOutput,packed});
     }
     cursor+=3;
-    if(particle || flare) {
-        // uid 366: location 9 addresses the *packed* depth texture for the
+    if(soft || flare) {
+        // uid 366-369: location 9 addresses the *packed* depth texture for the
         // soft-particle fade. uid 1484: only the base draw may advance the
         // visibility history SSBO (binding 45). The duplicate only reads it.
-        const U ptr=particle ? 120 : 123, value=particle ? 122 : 117;
+        const U ptr=soft ? (positionPtr==131 ? 132 : 120) : 123;
+        const U value=soft ? (positionPtr==131 ? 134 : 122) : 117;
         U target{};
         for(U i=cursor;i<src.size();i+=src[i]>>16)
             if(src[i]==((3u<<16)|SpvOpStore) && src[i+1]==ptr && src[i+2]==value) target=i;

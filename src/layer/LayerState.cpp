@@ -2173,9 +2173,11 @@ void LayerState::apply_openxr_live_controls() {
             if (down('R')) input.keys |= LiveControls::Recenter;
             if (settings.uses_stock_stereo() && down(VK_F8)) input.keys |= LiveControls::Dialogue;
             if (menu) {
+                input.keys |= runtime->stock_motion_keys();
                 if (down(VK_INSERT)) input.keys |= LiveControls::Menu;
                 if (down(VK_F7)) input.keys |= LiveControls::RenderingMenu;
                 if (down(VK_F9)) input.keys |= LiveControls::Performance;
+                if (down(VK_F6)) input.keys |= LiveControls::Reader;
                 if (down(VK_F10)) input.keys |= LiveControls::NextPage;
                 if (down(VK_UP)) input.keys |= LiveControls::Up;
                 if (down(VK_DOWN)) input.keys |= LiveControls::Down;
@@ -2220,7 +2222,7 @@ void LayerState::apply_openxr_live_controls() {
         runtime->request_recenter();
         log::write(log::Level::Info, update.menu_action ?
             "OpenXR recenter requested by settings menu (deferred while a stereo frame is reserved)" : update.recenter ?
-            "OpenXR recenter requested by Ctrl+Alt+R (deferred while a stereo frame is reserved)" :
+            "OpenXR recenter requested by shortcut (deferred while a stereo frame is reserved)" :
             "OpenXR recenter requested by gamepad hold (deferred while a stereo frame is reserved)");
     }
     const auto& layout = update.layout;

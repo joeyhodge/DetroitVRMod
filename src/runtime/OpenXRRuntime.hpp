@@ -5,6 +5,7 @@
 #include "runtime/StockEyeResolve.hpp"
 #include "runtime/StockFraming.hpp"
 #include "runtime/StockMono.hpp"
+#include "runtime/StockPosePrediction.hpp"
 #include "runtime/StockSettingsMenu.hpp"
 
 #ifndef XR_USE_PLATFORM_WIN32
@@ -21,6 +22,7 @@
 
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+#include "runtime/StockXrActions.hpp"
 
 #include <array>
 #include <atomic>
@@ -114,6 +116,7 @@ public:
         mark.subtitle.store(pair,std::memory_order_release);
     }
     // The held input never selects a camera or a layer.
+    uint32_t stock_motion_keys() const noexcept override { return m_motion.controls(); }
     void stock_inspection_input(bool held) noexcept override {
         m_stock_rmb.store(held,std::memory_order_relaxed);
     }
@@ -131,7 +134,7 @@ public:
             requested.set(input.camera);
         } while(requested!=old && !m_stock_camera.compare_exchange_weak(old,requested));
         if(input.hud_controls)
-            m_stock_hud_tuning.store(input.hud.reading(input.inspect,input.read_boost,input.detail.inspect_zoom),std::memory_order_relaxed);
+            m_stock_hud_tuning.store(input.effective_hud(),std::memory_order_relaxed);
         if(input.detail.valid()) m_detail.store(input.detail,std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
         const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
@@ -262,6 +265,7 @@ private:
     bool prepare_stock_readback_locked(const GameVulkanCopyContext&,const StockDisplayImage&,StockReadback&);
     bool prepare_stock_spectator_locked(const GameVulkanCopyContext&);
     bool spectator_can_follow(const StockDisplayImage&,uint64_t cut,uint64_t pair,bool world_gap=false) const;
+    bool spectator_can_recover(const StockDisplayImage&,uint64_t cut) const;
     StockCopySubmission queue_stock_copy_locked(const GameVulkanCopyContext&,const StockDisplayImage&,
         uint32_t,const VkSemaphore*,StockFrameKind,const CameraRenderReceipt*,uint64_t spectator_cut=0,
         uint64_t spectator_right_pair=0,bool world_gap=false);
@@ -287,7 +291,8 @@ private:
         bool discard=false,bool* detached_consumed=nullptr);
     bool replace_missed_stock_frame_locked();
     bool service_stock_pose_request_locked();
-    bool locate_camera_pose_locked(XrTime display_time,CameraRenderPose& pose);
+    bool locate_camera_pose_locked(XrTime display_time,CameraRenderPose& pose,
+        StockPosePrediction::Target* target=nullptr);
 
     bool load_openxr_loader();
     bool load_vulkan_loader();
@@ -378,6 +383,7 @@ private:
     PFN_vkDestroyInstance m_vk_destroy_instance{};
     PFN_vkGetPhysicalDeviceQueueFamilyProperties m_vk_get_queue_family_properties{};
     PFN_vkGetPhysicalDeviceMemoryProperties m_vk_get_memory_properties{};
+    PFN_vkGetPhysicalDeviceMemoryProperties2 m_budget_query{};
     PFN_vkCreateDevice m_vk_create_device{};
     PFN_vkGetDeviceProcAddr m_vk_get_device_proc_addr{};
     PFN_vkDestroyDevice m_vk_destroy_device{};
@@ -416,6 +422,7 @@ private:
     XrSession m_session{XR_NULL_HANDLE};
     XrSpace m_local_space{XR_NULL_HANDLE};
     XrSpace m_view_space{XR_NULL_HANDLE};
+    StockXrActions m_motion{};
     XrSessionState m_session_state{XR_SESSION_STATE_UNKNOWN};
     XrEnvironmentBlendMode m_environment_blend_mode{
         XR_ENVIRONMENT_BLEND_MODE_OPAQUE};
@@ -557,6 +564,8 @@ private:
         std::chrono::steady_clock::time_point stock_expiry{};
         std::array<int64_t,2> claim_us{},queued_us{};
         StockPairTiming timing;
+        StockPosePrediction::Target prediction{};
+        XrPosef raw_left{};
         uint64_t stock_left_acquisition{};
         std::optional<ScheduledEyeTarget> stock_predecessor;
         uint32_t stock_queued_eyes{};
@@ -584,6 +593,8 @@ private:
         }
     };
     void reset_private_schedule() noexcept;
+    bool locate_stock_claim(ScheduledCameraFrame&,CameraRenderPose&,StockPosePrediction::Clock::time_point&);
+    void audit_stock_prediction(const ScheduledCameraFrame&,StockPosePrediction::Clock::time_point);
     bool stock_retry_matches(const ScheduledCameraFrame&) const noexcept;
     std::optional<AlternateEye> restart_stock_left(ScheduledCameraFrame&,const CameraFrameKey&,
         const CameraRenderPose&,ScheduledEyeTarget,CameraRenderPose&);
@@ -634,6 +645,11 @@ private:
     std::atomic_uint32_t m_predicted_hz{},m_refresh_hz{};
     bool m_refresh_extension{};
     StockDeliveryMonitor m_delivery_monitor;
+    bool m_legacy_pacing{};
+    std::chrono::steady_clock::time_point m_tail_retry{};
+    StockPosePrediction m_prediction;
+    StockPosePrediction::Clock::time_point m_next_pose_audit{};
+    bool m_fixed_prediction{};
     StockBurst m_stock_burst;
     StockFirstProjection m_stock_first_projection;
     std::atomic_uint32_t m_stock_menu_opens{};
@@ -664,6 +680,8 @@ private:
         }
     } m_stock_backlog;
     std::chrono::microseconds stock_lead_budget(const CameraFrameKey& key,
+        std::chrono::steady_clock::time_point now) const noexcept;
+    std::chrono::microseconds stock_tail_budget(const CameraFrameKey& key,
         std::chrono::steady_clock::time_point now) const noexcept;
     StockSettingsMenu m_stock_menu;
     StockSettingsMenu::Snapshot m_uploaded_menu;
@@ -871,6 +889,9 @@ private:
         }
     } m_stock_subtitles;
     struct StockOutcomes {
+        StockPoseReport prediction;
+        unsigned tail_paced{},tail_woke{},tail_busy{},single_fences{},single_presents{};
+        int64_t tail_wait_us{},single_fence_us{},single_present_us{};
         StockEyeContinuity::Stats tiles;
         uint64_t panels{},recoveries{},pairs{},dark{},same_pixels{},expired{},last_pair{},late_pairs{},repeats{};
         uint64_t fitted_pairs{},wide_pairs{},raw_pairs{};
@@ -972,6 +993,7 @@ private:
     bool m_ui_upload_dirty{};
     bool m_ui_image_ready{};
     bool m_ui_anchor_valid{};
+    uint32_t m_panel_samples{};
     bool m_ui_fit_dirty{true};
     XrPosef m_ui_anchor{};
     std::array<XrView, 2> m_ui_anchor_views{};

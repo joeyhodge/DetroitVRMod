@@ -9,15 +9,30 @@
 
 namespace detroitvr {
 
+// Keep the submit and upload tail clear before sampling a successor.
+inline std::chrono::microseconds native_lead_window(std::chrono::steady_clock::time_point now,
+    std::chrono::steady_clock::time_point sampled,std::chrono::steady_clock::time_point expiry,
+    std::chrono::steady_clock::time_point successor,std::chrono::steady_clock::duration guard) noexcept {
+    using namespace std::chrono;
+    if(guard<0us) return {};
+    const auto slack=duration_cast<microseconds>(std::min(expiry-guard-16ms,successor-8ms)-now);
+    const auto lead=duration_cast<microseconds>(now-sampled-38ms);
+    const auto budget=std::min({lead,slack,5'000us});
+    return budget>=2ms ? budget : 0us;
+}
+
 // One immutable overlay update per reporting interval, never per draw.
 struct StockPerformance {
     uint32_t pairs_x10{}, queue_p95_ms{}, gap_ms{}, missed{}, upload_us{};
     bool active{};
-    std::array<uint16_t,36> history{};
+    std::array<uint16_t,36> history{},gap_history{};
+    uint32_t local_mib{},budget_mib{},tick_us{};
     void append(const StockPerformance& previous) noexcept {
         if(!active) return;
         std::copy(previous.history.begin()+1,previous.history.end(),history.begin());
         history.back()=uint16_t(std::min(pairs_x10,65535u));
+        std::copy(previous.gap_history.begin()+1,previous.gap_history.end(),gap_history.begin());
+        gap_history.back()=uint16_t(std::min(gap_ms,65535u));
     }
     bool operator==(const StockPerformance&) const = default;
 };
@@ -171,17 +186,30 @@ public:
     bool pressure(Clock::time_point now) const noexcept {
         return misses>=2 && now>=last_miss && now-last_miss<std::chrono::milliseconds(500);
     }
-    // Estimate when this particular GPU tends to finish a right copy.
+    // Estimate when this GPU tends to finish the copy that closes a pair.
     // This only shifts the worker's first short fence wait, never the age limit.
     void observe_fence(int64_t us) noexcept {
         if(us<250 || us>24000) return;
         tail_us=samples ? (7*tail_us+us)/8 : us;
         samples=std::min(samples+1,16u);
     }
+    bool fence_calibrated() const noexcept { return samples>=8; }
     std::chrono::microseconds assist_start(Clock::time_point now) const noexcept {
-        if(samples<8) return std::chrono::microseconds(5000);
+        if(!fence_calibrated()) return std::chrono::microseconds(5000);
         const auto early=pressure(now) ? 2100 : 1400;
         return std::chrono::microseconds(std::clamp<int64_t>(tail_us-early,1500,8000));
+    }
+    // If the oldest of two outstanding Native frames is nearly done,
+    // let the worker release it before we predict the third view. Don't
+    // spend a frame interval waiting, and don't pace fast/unknown lanes.
+    std::chrono::microseconds tail_window(Clock::time_point now, Clock::time_point sampled,
+        int64_t queue_us,Clock::time_point expiry) const noexcept {
+        using namespace std::chrono;
+        if(!fence_calibrated() || queue_us<32'000 || queue_us>75'000 || tail_us<2500 ||
+           now<sampled || expiry-now<20ms) return {};
+        const auto elapsed=duration_cast<microseconds>(now-sampled).count()-queue_us;
+        if(elapsed<0 || elapsed<tail_us-2300 || elapsed>tail_us+1200) return {};
+        return microseconds(std::clamp<int64_t>(tail_us-elapsed+500,600,2000));
     }
     void report(std::ostringstream& out,Clock::time_point now,int64_t gap,uint64_t failed) {
         out<<" assistStartUs="<<assist_start(now).count()<<" pressure="<<pressure(now);

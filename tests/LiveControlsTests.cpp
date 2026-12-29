@@ -1,4 +1,5 @@
 #include "runtime/LiveControls.hpp"
+#include "runtime/StockMotionKeys.hpp"
 #include "runtime/StockDeliveryMonitor.hpp"
 #include "runtime/StockFraming.hpp"
 #include "runtime/StockPreferencesFile.hpp"
@@ -12,6 +13,62 @@ void require(bool value,const char* why) {
     if (!value) {std::cerr << "FAILED: " << why << '\n';std::exit(1);}
 }
 
+void motion_controls() {
+    using namespace detroitvr;
+    using C=LiveControls;
+    StockMotionKeys keys;
+    LiveControls controls;
+    controls.configure({},true);
+    auto poll=[&](bool menu=false,bool center=false,float x=0,float y=0,float select=0,float back=0) {
+        auto mask=keys.sample(menu,center,x,y,select,back);
+        return controls.poll({true,false,false,mask},true);
+    };
+    require(!poll(true).menu_open && !poll().menu_open,"ignore held buttons on first sync");
+    require(poll(true).menu_open && poll(true).menu_open,"controller opens menu once");
+    poll();
+    require(poll(false,false,0,-1).row!=C::Row::Center,"thumbstick advances");
+    const auto down=keys.sample(false,false,.9f,-.5f,0,0);
+    require(down==C::Down,"one axis per excursion");
+    poll();
+    require(!poll(false,false,0,0,0,1).menu_open,"trigger back");
+    poll();
+    require(poll(false,true).recenter && !poll(false,true).recenter,"one motion recenter");
+    keys.reset();
+    require(!poll(false,true).recenter,"focus return");
+    poll();
+    require(!keys.sample(true,false,2,0,0,0) && !keys.sample(true,false,0,0,0,0),"invalid axis disarms");
+}
+
+void reader_shortcut() {
+    using namespace detroitvr;
+    using C=LiveControls;
+    StockPreferences prefs;
+    prefs.shortcuts.tap=StickAction::Reader;
+    prefs.current.hud.marker_zoom=1;
+    prefs.current.dialogue_zoom=4;
+    prefs.current.detail.inspect_zoom=1;
+    auto file=preferences::encode(prefs);
+    require(file.starts_with("DetroitVR-8 ") && preferences::decode(file)==prefs,"independent dialogue preset");
+    const auto bad=file.rfind(" 3\n");
+    require(bad!=file.npos,"saved reader setting");
+    file.replace(bad,2," 258");
+    require(!preferences::decode(file),"validate reader setting before narrowing");
+    C c;
+    c.configure({},true);
+    c.restore(prefs);
+    auto poll=[&](uint32_t key=0,bool held=false,uint32_t pad=0) {
+        return c.poll({true,false,false,key,held},true,pad,true);
+    };
+    require(poll().effective_hud().marker_percent()==120,"normal prompt");
+    auto read=poll(C::Reader);
+    require(read.reader && !read.save_requested && read.effective_hud().marker_percent()==180,
+        "reader changes both eyes without rewriting the preset");
+    require(poll(C::Reader).reader && poll(0,true).effective_hud().marker_percent()==140,
+        "held F6 never repeats and investigation wins");
+    require(poll().effective_hud().marker_percent()==180 && !poll(0,false,C::Dialogue).reader,
+        "stick reader toggles independently of framing");
+    require(poll(C::Reader).reader && !c.poll({},true).reader,"clear transient reader on focus loss");
+}
 void profiles() {
     using namespace detroitvr;
     using C=LiveControls;
@@ -149,7 +206,7 @@ void rendering_controls() {
     advanced.current={};
     encoded=preferences::encode(advanced);
     require(encoded.starts_with("DetroitVR-4 ") && preferences::decode(encoded)==advanced,"v4 saved slot");
-    encoded.replace(encoded.find(" 1 1 1 1 1\n"),10," 3 1 1 1 1");
+    encoded.replace(encoded.find(" 1 1 1 1 1\n"),10," 4 1 1 1 1");
     require(!preferences::decode(encoded),"invalid up axis");
     auto& h=advanced.saved[0].hud;
     h.marker_relief=-2;
@@ -186,6 +243,9 @@ void rendering_controls() {
     require(press(C::NextPage).page==C::Page::Rig,"rig page");
     press(C::Down);
     require(press(C::Left).camera.yaw==-1,"yaw override");
+    for(int i=0;i<4;++i) press(C::Down);
+    require(press(C::Right).camera.guard==1 && press(C::Right).camera.guard==2 &&
+        press(C::Right).camera.guard==3 && press(C::Select).camera.guard==0,"shot guards can be cleared in the headset");
     require(press(C::NextPage).page==C::Page::Quick,"rig page wraps to quick");
     press(C::NextPage);press(C::NextPage);
     for(int i=0;i<5;++i) press(C::Down);
@@ -210,6 +270,20 @@ void rendering_controls() {
     StockCameraRequest req;
     req.set(rig);
     require(req.camera()==rig,"publish all fields atomically");
+    for(int guard=1;guard<=3;++guard) {
+        auto guarded=advanced;
+        auto& camera=guarded.current.camera;
+        camera.guard=int8_t(guard);
+        camera.travel=2;
+        camera.hud_depth=5;
+        req.set(camera);
+        require(req.camera()==camera,"guard reuses spare bits, not travel or HUD depth");
+        auto data=preferences::encode(guarded);
+        require(data.starts_with("DetroitVR-9 ") && preferences::decode(data)==guarded,"persist shot guard");
+        data.replace(data.size()-2,1,"258");
+        require(!preferences::decode(data),"guard validated before narrowing");
+    }
+    req.set(rig);
     rig.yaw=5;
     req.set(rig);
     require(req.camera().yaw==-4,"invalid request does not replace tuning");
@@ -399,6 +473,8 @@ int main() {
         m.boundary();m.drain(out,r.sample);
         require(!out,"bound severe stall diagnostics too");
     }
+    motion_controls();
+    reader_shortcut();
     gamepad_shortcuts();
     profiles();
     rendering_controls();

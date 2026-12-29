@@ -10,23 +10,58 @@ namespace detroitvr::atlas {
 // Never expand the scissor on a draw that could shade cleared stencil.
 struct PortalStencil {
     using Faces=std::array<std::optional<uint32_t>,2>;
-    Faces mask{},ref{};
+    Faces mask{},ref{},write{};
     void set(VkDynamicState which,VkStencilFaceFlags faces,uint32_t value) noexcept {
-        if(which!=VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK && which!=VK_DYNAMIC_STATE_STENCIL_REFERENCE) return;
-        auto& field=which==VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK ? mask : ref;
+        if(which!=VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK && which!=VK_DYNAMIC_STATE_STENCIL_REFERENCE &&
+           which!=VK_DYNAMIC_STATE_STENCIL_WRITE_MASK) return;
+        auto& field=which==VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK ? mask :
+            which==VK_DYNAMIC_STATE_STENCIL_WRITE_MASK ? write : ref;
         if(faces&VK_STENCIL_FACE_FRONT_BIT) field[0]=value;
         if(faces&VK_STENCIL_FACE_BACK_BIT) field[1]=value;
+    }
+};
+
+// Only transfer scissor coverage when both faces actually write and read
+// the same nonzero stencil bits. A shared depth attachment isn't enough.
+struct PortalWrite {
+    bool dynamicMask{},dynamicRef{};
+    uint32_t mask{},ref{};
+    static PortalWrite inspect(const VkGraphicsPipelineCreateInfo& p) noexcept {
+        PortalWrite out;
+        const auto& z=*p.pDepthStencilState;
+        const auto& d=*p.pDynamicState;
+        for(uint32_t i=0;i<d.dynamicStateCount;++i) {
+            out.dynamicMask|=d.pDynamicStates[i]==VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
+            out.dynamicRef|=d.pDynamicStates[i]==VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+        }
+        out.ref=z.front.reference;
+        out.mask=z.front.writeMask&z.back.writeMask;
+        if(!out.dynamicRef && z.front.reference!=z.back.reference) return {};
+        return out;
+    }
+    uint32_t bits(const PortalStencil& v) const noexcept {
+        uint32_t bits=255;
+        for(unsigned i=0;i<2;++i) {
+            bits&=dynamicMask ? v.write[i].value_or(0) : mask;
+            bits&=dynamicRef ? v.ref[i].value_or(0) : ref;
+        }
+        return bits;
     }
 };
 struct PortalRead {
     VkCompareOp compare{VK_COMPARE_OP_NEVER};
     bool dynamicMask{},dynamicRef{};
     uint32_t mask{},ref{};
-    static PortalRead inspect(const VkGraphicsPipelineCreateInfo& p) noexcept {
+    enum class Reader { Lighting, Geometry };
+    static PortalRead inspect(const VkGraphicsPipelineCreateInfo& p,Reader reader=Reader::Lighting) noexcept {
         const auto* z=p.pDepthStencilState;
         const auto* d=p.pDynamicState;
-        if(!z || z->pNext || !z->stencilTestEnable || z->depthTestEnable || z->depthWriteEnable ||
-           !d || (d->dynamicStateCount && !d->pDynamicStates)) return {};
+        if(!z || z->pNext || !z->stencilTestEnable ||
+           !d || d->pNext || (d->dynamicStateCount && !d->pDynamicStates)) return {};
+        if(reader==Reader::Lighting) {
+            if(z->depthTestEnable || z->depthWriteEnable) return {};
+        } else if(!z->depthTestEnable || z->depthBoundsTestEnable ||
+                  z->front.compareOp!=VK_COMPARE_OP_EQUAL) return {};
         const auto reads=[](const VkStencilOpState& f) {
             return (f.compareOp==VK_COMPARE_OP_EQUAL || f.compareOp==VK_COMPARE_OP_NOT_EQUAL) &&
                    f.passOp==VK_STENCIL_OP_KEEP && f.failOp==VK_STENCIL_OP_KEEP &&
@@ -63,6 +98,13 @@ struct PortalRead {
             if(!m || (compare==VK_COMPARE_OP_EQUAL)!=(r!=0)) return false;
         }
         return true;
+    }
+    uint32_t required_bits(const PortalStencil& v) const noexcept {
+        if(!aperture(v) || compare!=VK_COMPARE_OP_EQUAL) return 0;
+        const auto m=(dynamicMask ? *v.mask[0] : mask)&255u;
+        if(dynamicMask && (*v.mask[1]&255u)!=m) return 0;
+        for(unsigned i=0;i<2;++i) if(((dynamicRef ? *v.ref[i] : ref)&m)!=m) return 0;
+        return m;
     }
 };
 

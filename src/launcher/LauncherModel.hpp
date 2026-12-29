@@ -18,7 +18,7 @@ static_assert(std::size(nativeOutputs)==std::size(perEye));
 inline constexpr const char* textures[]{"Game","AF8","AF16","Fine","FinePlus"};
 inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
 
-enum class Task { Check, Detect, Launch, EpicInventory, Identify, FlatEpic };
+enum class Task { Check, Detect, Launch, EpicInventory, Identify, FlatEpic, Find };
 
 // Never treat a successful folder lookup or file inventory as launch approval.
 struct Preflight {
@@ -83,9 +83,18 @@ struct Options {
     int runtime{}, stereo{}, transfer{}, resolve{}, scene{}, output{}, mono_ui{}, texture{}, rate{};
     // A trial applies to one launch on one runtime, never to Desktop.ini.
     bool multiview{};
+    bool start_client{};
+    bool motion_menu{};
+    void preset(unsigned index) {
+        if(index>2) return;
+        const auto keep_client=start_client;
+        *this=Options{runtime,1};
+        start_client=keep_client;
+        output=int(index);
+    }
     bool can_multiview() const {
         if(stereo!=1) return false;
-        if(runtime==2) return !output && !scene && !resolve && !transfer;
+        if(runtime==2) return output<=2 && (large_native() || !scene) && !resolve && !transfer;
         return runtime==3 && output<=2 && (large_native() || !scene);
     }
     bool operator==(const Options&) const = default;
@@ -99,15 +108,18 @@ struct Options {
             scene>=0 && scene<int(std::size(sceneScales)) &&
             output>=0 && output<int(std::size(nativeOutputs));
     }
-    static Options read(const fs::path& file) {
+    static Options read(const fs::path& file,bool* accepted=nullptr) {
+        if(accepted) *accepted=false;
         std::ifstream in(file);
         std::string tag;
         Options state;
         if(!(in>>tag>>state.runtime>>state.stereo>>state.transfer>>state.resolve)) return {};
-        const bool v5=tag=="DetroitVR-Desktop-5";
+        const bool v6=tag=="DetroitVR-Desktop-6";
+        const bool v5=v6 || tag=="DetroitVR-Desktop-5";
         if(!v5 && (state.resolve>5 || (tag!="DetroitVR-Desktop-4" && state.stereo>=3))) return {};
         if(v5) {
             if(!(in>>state.scene>>state.output>>state.mono_ui>>state.texture>>state.rate)) return {};
+            if(v6 && !(in>>state.start_client)) return {};
         } else if(tag=="DetroitVR-Desktop-4") {
             if(!(in>>state.scene>>state.output>>state.mono_ui)) return {};
         } else if(tag=="DetroitVR-Desktop-3") {
@@ -117,15 +129,17 @@ struct Options {
         } else if(tag!="DetroitVR-Desktop-1") return {};
         if(!state.valid() || (!v5 && state.output>2)) return {};
         in>>std::ws;
-        return in.eof() ? state : Options{};
+        if(!in.eof()) return {};
+        if(accepted) *accepted=true;
+        return state;
     }
     bool save(const fs::path& file) const {
         if(!valid()) return false;
         auto tmp=file;
         tmp+=L".new";
         std::ofstream out(tmp);
-        out<<"DetroitVR-Desktop-5 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui
-           <<' '<<texture<<' '<<rate<<'\n';
+        out<<"DetroitVR-Desktop-6 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui
+           <<' '<<texture<<' '<<rate<<' '<<start_client<<'\n';
         out.close();
         std::error_code ec;
         if(!out) return false;
@@ -133,10 +147,12 @@ struct Options {
         return !ec;
     }
     std::wstring args(Task task,std::wstring_view profile={},const Installation& install={}) const {
+        if(task==Task::Find) return L" -FindGames";
         if(task==Task::EpicInventory) return L" -Store Epic -CheckOnly";
         if(!install.valid()) return {};
         if(task==Task::Identify) return install.dir.empty() ? L"" : L" -IdentifyOnly"+install.folder_arg();
-        if(task==Task::FlatEpic) return install.epic ? L" -Store Epic -FlatOnly"+install.folder_arg() : L"";
+        if(task==Task::FlatEpic) return install.epic ? L" -Store Epic -FlatOnly"+install.folder_arg()+
+            (start_client ? L" -StartClient" : L"") : L"";
         if(!valid() || (task==Task::Detect && !portable()) ||
            (task==Task::Launch && portable() && !valid_headset_id(profile))) return {};
         std::string s=std::string(" -Mode ")+runtimes[runtime]+" -Stereo "+modes[stereo]+
@@ -153,6 +169,8 @@ struct Options {
         if(task==Task::Check) s+=" -CheckOnly";
         std::wstring out(s.begin(),s.end());
         if(install.epic) out+=L" -Store Epic";
+        if(task==Task::Launch && start_client) out+=L" -StartClient";
+        if(task==Task::Launch && motion_menu) out+=L" -MotionMenu";
         if(task!=Task::Detect) out+=install.folder_arg();
         if(task==Task::Launch && portable()) out+=L" -ExpectedProfile "+std::wstring(profile);
         return out;
@@ -295,6 +313,9 @@ struct Interval {
     int handoff_us{},temporal{},motion{},contrast{};
     int triples{},reboundL{},reboundR{},reboundBoth{},flickerL{},flickerR{},flickerBoth{},split{};
     int checks{},exposure{},unresolved{};
+    int expired{},dark{},late{},miss{},skip{},cut{},spectator{},cost_us{},vram_mib{};
+    int returned_ms{},targets{},advanced{},advance_us{},base_ms{},lag_ms{},ahead{};
+    int stale{},retry{},fallback{},paced{},woke{},paced_us{},fences{},fence_us{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
@@ -308,6 +329,17 @@ struct Interval {
             field(" tileTriples="),field(" reboundL="),field(" reboundR="),field(" reboundBoth="),
             field(" flickerL="),field(" flickerR="),field(" flickerBoth="),field(" exposureSplit="),
             field(" matchedChecks="),field(" matchedExposure="),field(" unmatchedSplits=")};
+        i.expired=field(" expired="); i.dark=field(" darkSample="); i.late=field(" latePairs=");
+        i.miss=field(" gapMiss="); i.skip=field(" renderSkips="); i.cut=field(" cutRestart=");
+        i.spectator=field(" spectatorMiss="); i.cost_us=field(" maxTickUs=");
+        i.vram_mib=field(" localUseMiB=");
+        i.returned_ms=field(" returnP95Ms=");
+        i.targets=field(" poseTargets=");i.advanced=field(" poseAdvance=");
+        i.advance_us=field(" poseLeadUs=");i.base_ms=field(" poseBaseP50Ms=");
+        i.lag_ms=field(" poseLagP50Ms=");i.ahead=field(" poseEarly=");
+        i.stale=field(" poseStale=");i.retry=field(" poseRetry=");i.fallback=field(" poseFallback=");
+        i.paced=field(" tailPaced=");i.woke=field(" tailWoke=");i.paced_us=field(" tailWaitUs=");
+        i.fences=field(" singleFenceN=");i.fence_us=field(" singleFenceUs=");
         if(!metric(line," unmatchedSplits=")) i.unresolved=i.split;
         if(!i.ms || !i.pairs) return {};
         return i;
@@ -369,6 +401,27 @@ struct Report {
     Quality quality;
     MultiviewReport multiview;
     bool areaColor{};
+    int panelPeak{-1},panelCount{};
+    void observe_panel(std::string_view line) {
+        if(line.find("Accepted panel source:")==line.npos) return;
+        if(auto peak=metric(line," peak=");peak && *peak>=0 && *peak<=255) {
+            ++panelCount; panelPeak=std::max(panelPeak,*peak);
+        }
+    }
+    std::string timeline() const {
+        // Export only aggregate numbers. No absolute paths or device IDs.
+        std::ostringstream csv;
+        csv<<"interval_ms,fresh_pairs,max_gap_us,expired,dark_samples,late,gap_misses,render_skips,cut_restarts,spectator_misses,max_tick_us,queue_p95_ms,upload_us,max_xr_handoff_us,local_use_mib"
+              ",return_p95_ms,pose_targets,adjusted_targets,lead_sum_us,base_lag_p50_ms,lag_p50_ms,early_targets"
+              ",stale_locates,retries,fallbacks,tail_paced,tail_woke,tail_wait_sum_us,single_fences,single_fence_sum_us\n";
+        for(const auto& s:samples)
+            csv<<s.ms<<','<<s.pairs<<','<<s.gap_us<<','<<s.expired<<','<<s.dark<<','<<s.late<<','<<s.miss<<','
+               <<s.skip<<','<<s.cut<<','<<s.spectator<<','<<s.cost_us<<','<<s.queue_ms<<','<<s.upload_us<<','
+               <<s.handoff_us<<','<<s.vram_mib<<','<<s.returned_ms<<','<<s.targets<<','<<s.advanced<<','
+               <<s.advance_us<<','<<s.base_ms<<','<<s.lag_ms<<','<<s.ahead<<','<<s.stale<<','<<s.retry<<','
+               <<s.fallback<<','<<s.paced<<','<<s.woke<<','<<s.paced_us<<','<<s.fences<<','<<s.fence_us<<'\n';
+        return csv.str();
+    }
     void refresh(const fs::path& dir,bool epic=false) {
         *this={};
         std::error_code ec;
@@ -390,6 +443,7 @@ struct Report {
             in.seekg(0);
             const auto end=std::min<std::streamoff>(start,256*1024);
             while(in && in.tellg()<end && std::getline(in,line) && !in.eof()) {
+                observe_panel(line);
                 quality.observe(line);
                 multiview.observe(line);
             }
@@ -398,6 +452,7 @@ struct Report {
         in.seekg(start);
         if(start) std::getline(in,line);
         while(std::getline(in,line)) if(!in.eof()) {
+            observe_panel(line);
             quality.observe(line);
             multiview.observe(line);
             if(auto i=Interval::parse(line)) samples.push_back(*i);

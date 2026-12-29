@@ -451,6 +451,7 @@ void observe_fixed_draw(VkCommandBuffer cb,const char* name,VkDynamicState state
         if(fn.forward_only()) return fn(cb,args...);
         if constexpr(std::is_same_v<Fn,PFN_vkCmdSetStencilCompareMask>) {
             if(fn && atlas::enabled() && (state==VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK ||
+                                          state==VK_DYNAMIC_STATE_STENCIL_WRITE_MASK ||
                                           state==VK_DYNAMIC_STATE_STENCIL_REFERENCE))
                 atlas::stencil(cb,state,args...);
         }
@@ -729,33 +730,48 @@ void sample_graded_hud(const detroitvr::PrivateCameraResources::HudSample& h,
     const bool clipped=h.scissor.offset.x>h.viewport.x || h.scissor.offset.y>h.viewport.y ||
         h.scissor.offset.x+float(h.scissor.extent.width)<h.viewport.x+h.viewport.width ||
         h.scissor.offset.y+float(h.scissor.extent.height)<h.viewport.y+h.viewport.height;
+    // A small icon and a longer text batch may share the same program.
+    // A hash collision is not evidence that we have already seen this draw.
     static std::atomic_uint64_t seen[1024]{};
-    const uint64_t key=(h.vs^(h.fs>>3)^(h.fs<<61))|(uint64_t{1}<<63);
-    auto& bucket=seen[((key^(key>>32))&127)*8+4*unsigned(subrange)+2*unsigned(clipped)+unsigned(placed)];
-    uint64_t empty{};
-    if(bucket.load(std::memory_order_relaxed) ||
-       !bucket.compare_exchange_strong(empty,key,std::memory_order_relaxed)) return;
+    const uint64_t flags=unsigned(placed) | (unsigned(clipped)<<1) | (unsigned(subrange)<<2) |
+        (unsigned(indexed)<<3) | (unsigned(count==6)<<4) | (uint64_t(h.raster_flags)<<5);
+    const uint64_t key=(h.vs^(h.fs>>3)^(h.fs<<61)^(flags*0x9e3779b97f4a7c15ULL))|1ULL;
+    const size_t start=(key^(key>>32))&1023;
+    bool first{};
+    for(size_t i=0;i<8;++i) {
+        auto& bucket=seen[(start+i)&1023];
+        auto old=bucket.load(std::memory_order_relaxed);
+        if(!old && bucket.compare_exchange_strong(old,key,std::memory_order_relaxed)) {
+            first=true;
+            break;
+        }
+        if(old==key) return;
+    }
+    if(!first) return;
     std::ostringstream line;
     line<<"Native graded HUD: pair="<<h.pair<<" vs="<<std::hex<<h.vs<<" fs="<<h.fs<<std::dec
         <<" kind="<<unsigned(h.kind)<<" indexed="<<indexed<<" count="<<count<<" paired="<<placed
         <<" viewport="<<h.viewport.x<<','<<h.viewport.y<<','<<h.viewport.width<<','<<h.viewport.height
         <<" clip="<<h.scissor.offset.x<<','<<h.scissor.offset.y<<','
-        <<h.scissor.extent.width<<','<<h.scissor.extent.height<<" subrange="<<subrange;
+        <<h.scissor.extent.width<<','<<h.scissor.extent.height<<" subrange="<<subrange
+        <<" rasterFlags="<<std::hex<<h.raster_flags;
     detroitvr::log::write(detroitvr::log::Level::Info,line.str());
 } catch(...) {}
 
 template<class Draw>
 void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources,VkCommandBuffer cb,
-    PFN_vkCmdSetViewport self,PFN_vkCmdSetScissor self_clip,bool indexed,uint32_t count,Draw draw,bool subrange=false) {
+    PFN_vkCmdSetViewport self,PFN_vkCmdSetScissor self_clip,bool indexed,uint32_t count,Draw draw,
+    bool subrange=false,bool marker_only=false) {
     detroitvr::PrivateCameraResources::HudSample sample{};
     const auto inspect=atlas::single();
-    const auto hud=resources.stock_hud_raster(cb,indexed,count,inspect ? &sample : nullptr);
+    const auto hud=resources.stock_hud_raster(cb,indexed,count,inspect ? &sample : nullptr,marker_only);
     if(!hud) {
         if(sample.pair) sample_graded_hud(sample,indexed,count,false,subrange);
         return void(draw());
     }
     if(hud->kind==detroitvr::StockHudKind::Marker && atlas::enabled() && !hud->eye) {
         const bool paired=draw(&*hud);
+        if(paired && hud->prompt_mask) resources.stock_prompt_mask_recorded(cb,hud->pair);
         if(sample.pair) sample_graded_hud(sample,indexed,count,paired,subrange);
         return;
     }
@@ -3066,6 +3082,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAllocateCommandBuffers(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     const auto result = fn(device, allocate_info, command_buffers);
+    if(result==VK_SUCCESS && atlas::enabled())
+        atlas::allocated(device,allocate_info->commandPool,{command_buffers,allocate_info->commandBufferCount});
     if(result==VK_SUCCESS && mv::enabled())
         mv::allocated(device,allocate_info->commandPool,allocate_info->level,
                       {command_buffers,allocate_info->commandBufferCount});
@@ -3105,6 +3123,7 @@ VKAPI_ATTR void VKAPI_CALL vkFreeCommandBuffers(
     const auto fn=recording_call<vkFreeCommandBuffers>(device,"vkFreeCommandBuffers",private_resources);
     if(fn.forward_only()) return fn(device, command_pool, command_buffer_count, command_buffers);
     if(!fn.fn) return;
+    if(atlas::enabled() && command_buffers) atlas::released(device,command_pool,{command_buffers,command_buffer_count});
     if(mv::enabled() && command_buffers) mv::forget(device,command_pool,{command_buffers,command_buffer_count});
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
@@ -3146,6 +3165,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     const auto result = fn(command_buffer, flags);
+    if(result==VK_SUCCESS && atlas::enabled()) atlas::reset(command_buffer);
     if(result==VK_SUCCESS && mv::enabled()) mv::forget(device,{}, {&command_buffer,1});
     if (result == VK_SUCCESS &&
         private_camera_recording_tracking_enabled(
@@ -3181,6 +3201,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     const auto result = fn(device, command_pool, flags);
+    if(result==VK_SUCCESS && atlas::enabled()) atlas::reset_pool(device,command_pool,false);
     if(result==VK_SUCCESS && mv::enabled()) mv::reset_pool(device,command_pool,false);
     if (result == VK_SUCCESS &&
         LayerState::instance().is_primary_device(device) &&
@@ -3213,6 +3234,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyCommandPool(
     const auto fn=recording_call<vkDestroyCommandPool>(device,"vkDestroyCommandPool",private_resources);
     if(fn.forward_only()) return fn(device, command_pool, allocator);
     if(!fn.fn) return;
+    if(atlas::enabled()) atlas::reset_pool(device,command_pool,true);
     if(mv::enabled()) mv::reset_pool(device,command_pool,true);
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
@@ -3272,7 +3294,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(
         recording.pInheritanceInfo=&inherited;
     }
     const auto result = fn(command_buffer, &recording);
-    if(result==VK_SUCCESS && atlas::enabled()) atlas::begin(command_buffer);
+    if(result==VK_SUCCESS && atlas::enabled()) atlas::begin(command_buffer,recording.flags);
     if(result==VK_SUCCESS && mv::enabled()) mv::begin(command_buffer,adjusted,guarded);
     if (private_camera_recording_tracking_enabled(runtime_config)) {
         LayerState::instance().private_camera_recordings().began(command_buffer, adjusted.flags, result);
@@ -3578,6 +3600,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRenderPass(VkCommandBuffer command_buffer) {
         if(!fn) return;
         fn(command_buffer);
         if(mv::enabled() && !metadata_only) atlas::replaced(command_buffer,mv::end(command_buffer));
+        if(resources && atlas::enabled() && !metadata_only) atlas::sample_depth(command_buffer);
         if(scaleform_ui_tracking_enabled(LayerState::instance().config()))
             LayerState::instance().ui_overlay_probe().on_end_render_pass(command_buffer,!metadata_only);
         if(resources) resources->end_render_pass(command_buffer);
@@ -4093,9 +4116,13 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(
                 stamp=atlas::render(command_buffer,[&]{fn(command_buffer,vertex_count,instance_count,first_vertex,first_instance);},marker);
                 return stamp!=0;
             };
+            // A glyph run can share a vertex stream with its outline. Only
+            // verified depth-tested markers may bypass the single-quad gate.
+            const bool batch=vertex_count!=6 || instance_count!=1 || first_vertex || first_instance;
             if(!metadata_only && LayerState::instance().config().stock_hud_safe_area &&
-                vertex_count==6 && instance_count==1 && !first_vertex && !first_instance)
-                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,false,vertex_count,draw);
+                (!batch || (atlas::single() && vertex_count>=3 && instance_count)))
+                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,
+                    false,vertex_count,draw,batch,batch);
             else draw();
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::Draw,vertex_count && instance_count,
@@ -4172,9 +4199,11 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(
             // single mesh. Preserve the exact original indices for both
             // tiles; the graded pass and shader checks still apply.
             const bool subrange=first_index || vertex_offset;
+            const bool batch=instance_count!=1 || first_instance;
             if(!metadata_only && LayerState::instance().config().stock_hud_safe_area &&
-                index_count && instance_count==1 && !first_instance && (!subrange || atlas::single()))
-                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,true,index_count,draw,subrange);
+                index_count && instance_count && ((!batch && !subrange) || atlas::single()))
+                draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,
+                    true,index_count,draw,subrange || batch,batch);
             else draw();
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::DrawIndexed,index_count && instance_count,{},
@@ -5353,7 +5382,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                                 const bool atlas_gap=detroitvr::stock_single_source() && (!recovery || hold_world);
                                 const auto cut=right || dropped_left ? stock_frame->receipt.camera_cut :
                                     (!stock_frame || atlas_gap) ? camera.spectator_cut(*stock_target,&draining) : 0;
-                                if(draining && recovery && !hold_world) recovery_cut=cut;
+                                // On Native, recovery must read the clean game image before
+                                // restoring the desktop. Never consume its wait with a hold.
+                                const bool native=detroitvr::single_display(detroitvr::stock_display_launch.load());
+                                if((draining || native) && recovery && !hold_world) recovery_cut=cut;
                                 else if(cut) stock_copy=display_runtime.queue_stock_spectator(game_context,display,
                                     static_cast<uint32_t>(private_present_waits.size()),private_present_waits.data(),cut,right,
                                     atlas_gap || dropped_left || (!stock_frame && !draining && !recovery),dropped_left);

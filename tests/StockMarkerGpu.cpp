@@ -16,9 +16,11 @@ constexpr unsigned w=1808,h=1017;
 constexpr auto format=VK_FORMAT_R32G32_SFLOAT;
 constexpr VkRect2D area{{0,0},{w,h}};
 constexpr VkViewport viewport{0,0,w,h,0,1};
-struct Vertex {float x,y,z,w,attrs[6];};
+enum class Layout { Textured, Solid, Batch };
+constexpr int batchIndex=11;
+struct Vertex {float x,y,z,w,attrs[8];};
 struct Pixel {float x,y;};
-constexpr VkDeviceSize vertexOffset=128,rowsOffset=512,readOffset=4096;
+constexpr VkDeviceSize vertexOffset=1536,rowsOffset=2048,readOffset=4096;
 constexpr VkDeviceSize bytes=readOffset+w*h*sizeof(Pixel);
 
 std::vector<uint32_t> load(const char* file) {
@@ -49,6 +51,7 @@ struct MarkerPass {
     VkPipeline pipeline[2]{};
     VkFence done{};
     std::byte* map{};
+    Layout mode{Layout::Textured};
     ~MarkerPass() {
         vkDestroyFence(d,done,nullptr);
         for(auto p:pipeline) vkDestroyPipeline(d,p,nullptr);
@@ -100,7 +103,14 @@ struct MarkerPass {
         map=static_cast<std::byte*>(ptr);
         // The source program negates its second row before exporting cpos.
         const float ubo[24]={0,0,0,0,1,1,1,1,1,0,0,0,0,-1,0,0,0,0,1,0,0,0,0,1};
-        std::memcpy(map,ubo,sizeof ubo);
+        const auto uboSize=mode==Layout::Textured ? sizeof ubo : mode==Layout::Batch ? 96*16u : 64u;
+        static_assert(96*16<=vertexOffset);
+        if(mode==Layout::Textured) std::memcpy(map,ubo,sizeof ubo);
+        else {
+            std::memset(map,0,uboSize);
+            const unsigned offset=mode==Layout::Batch ? batchIndex*64u : 0;
+            std::memcpy(map+offset,ubo+8,64);
+        }
 
         VkAttachmentDescription attachment{};
         attachment.format=format;attachment.samples=VK_SAMPLE_COUNT_1_BIT;
@@ -123,7 +133,7 @@ struct MarkerPass {
         VK(vkCreateDescriptorPool(d,&ps,nullptr,&pool));
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,nullptr,pool,1,&layout};
         VK(vkAllocateDescriptorSets(d,&ai,&set));
-        VkDescriptorBufferInfo info{buffer,0,sizeof ubo};
+        VkDescriptorBufferInfo info{buffer,0,uboSize};
         VkWriteDescriptorSet update{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,nullptr,set,0,0,1,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,nullptr,&info};
         vkUpdateDescriptorSets(d,1,&update,0,nullptr);
         VkPipelineLayoutCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,nullptr,0,1,&layout};
@@ -142,8 +152,12 @@ struct MarkerPass {
         VkVertexInputBindingDescription bv[]={{0,sizeof(Vertex),VK_VERTEX_INPUT_RATE_VERTEX},{15,0,VK_VERTEX_INPUT_RATE_VERTEX}};
         VkVertexInputAttributeDescription attrs[]={{0,0,VK_FORMAT_R32G32B32A32_SFLOAT,0},{1,0,VK_FORMAT_R32G32B32A32_SFLOAT,16},
             {2,0,VK_FORMAT_R32G32_SFLOAT,32},{14,15,VK_FORMAT_R32G32B32A32_SFLOAT,0},{15,15,VK_FORMAT_R32G32B32A32_SFLOAT,16}};
+        const auto inputs=mode==Layout::Solid ? 1u : 3u;
+        if(mode==Layout::Solid) {attrs[1]=attrs[3];attrs[2]=attrs[4];}
+        if(mode==Layout::Batch) attrs[2].format=VK_FORMAT_R32G32B32A32_SFLOAT;
         VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        assembly.topology=mode==Layout::Textured ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP :
+                                                  VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         vp.viewportCount=vp.scissorCount=1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -161,7 +175,7 @@ struct MarkerPass {
                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_VERTEX_BIT,shader[packed],"main"},
                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_FRAGMENT_BIT,shader[2],"main"}};
             VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-                nullptr,0,1+packed,bv,3+2*packed,attrs};
+                nullptr,0,1+packed,bv,inputs+2*packed,attrs};
             VkGraphicsPipelineCreateInfo g{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
             g.stageCount=2;g.pStages=stages;g.pVertexInputState=&input;g.pInputAssemblyState=&assembly;
             g.pViewportState=&vp;g.pRasterizationState=&rs;g.pMultisampleState=&ms;g.pColorBlendState=&blend;
@@ -178,12 +192,18 @@ struct MarkerPass {
             const auto x=475.f+(i&1 ? 10.f:-10.f),y=474.f+(i&2 ? 4.f:-4.f);
             if(fullscreen) quad[i]={i&1 ? 1.f:-1.f,i&2 ? 1.f:-1.f,z,1};
             else quad[i]={4*x/w-1,2*y/h-1,z,1};
+            if(mode==Layout::Batch) quad[i].attrs[6]=batchIndex/255.f;
         }
         std::memcpy(map+vertexOffset,quad,sizeof quad);
         constexpr VkDeviceSize indexOffset=vertexOffset+sizeof(quad);
-        constexpr uint16_t indices[]{0,1,2,3,4};
+        // Match the solid prompt's six-index quad. Exercise non-zero
+        // firstIndex and vertexOffset in both the packed and plain passes.
+        batch=batch || mode!=Layout::Textured;
+        constexpr uint16_t strip[]{0,1,2,3,4};
+        constexpr uint16_t indices[]{0,1,2,3,3,2,4};
         static_assert(indexOffset+sizeof(indices)<=rowsOffset);
-        if(batch) std::memcpy(map+indexOffset,indices,sizeof(indices));
+        if(batch && mode==Layout::Textured) std::memcpy(map+indexOffset,strip,sizeof(strip));
+        else if(batch) std::memcpy(map+indexOffset,indices,sizeof(indices));
         const ClipRows rows[]={{{1,-1,0,0},{0,1,0,0}},right};
         std::memcpy(map+rowsOffset,rows,sizeof rows);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -201,7 +221,7 @@ struct MarkerPass {
             if(packed) vkCmdBindVertexBuffers(cb,15,1,&buffer,&at);
             vkCmdSetViewport(cb,0,1,&tiles[side].viewport);
             vkCmdSetScissor(cb,0,1,&tiles[side].scissor);
-            if(batch) vkCmdDrawIndexed(cb,4,1,1,-1,0);
+            if(batch) vkCmdDrawIndexed(cb,mode==Layout::Textured ? 4u : 6u,1,1,-1,0);
             else vkCmdDraw(cb,4,1,0,0);
         }
         vkCmdEndRenderPass(cb);
@@ -242,8 +262,11 @@ struct MarkerPass {
 } // namespace
 
 int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDeviceMemoryProperties& props,
-                     const char* vert,const char* frag) {
+                     const char* vert,const char* frag,const char* option) {
     MarkerPass test{d};
+    if(!std::strcmp(option,"--solid")) test.mode=Layout::Solid;
+    else if(!std::strcmp(option,"--batch")) test.mode=Layout::Batch;
+    else CHECK(!*option);
     CHECK(!test.init(props,vert,frag));
     // Zen Garden: raw 20x8 label in a 904x1017 tile. Use independent
     // frustum geometry to predict the location, not the patched shader rows.
@@ -271,7 +294,7 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
     }
     const auto transform=other_eye(rig,0);
     CHECK(transform);
-    for(int step:{0,3,5}) {
+    for(int step:{0,2,3,5}) {
         const float zoom=1+.2f*step;
         for(auto& lens:f.lenses) lens.tuning.marker_zoom=int8_t(step);
         for(bool plane:{false,true}) for(float distance:{.8f,2.f,8.f,100.f}) {
@@ -305,7 +328,7 @@ int check_marker_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,const VkPhysicalDev
                 h*(1-lens.center_y)+(474.f-.5f*h)*sy,40*sx,8*sy,950,474));
         }
     }
-    std::puts("Marker raster and depth coordinates: 24 world + 24 HUD plane + 6 Shared eye checks passed");
+    std::puts("Marker raster and depth coordinates: 32 world + 32 HUD plane + 8 Shared eye checks passed");
     // A central subpanel would straddle the atlas seam if drawn only once.
     // Use a nonzero first index and vertex offset for each masked draw.
     f.size=area.extent;

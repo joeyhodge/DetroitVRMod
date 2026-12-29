@@ -86,10 +86,11 @@ switch back to Balanced.
 
 `Adaptive` starts with Balanced. With GPU timing available, it pauses
 temporal filtering after eight consecutive measured uploads exceed 18% of
-one display period (2 ms at 90 Hz). It restores filtering after 180 samples
-in a row below 62% of that limit. If uploads remain over budget for another
+one display period (2 ms at 90 Hz). If uploads remain over budget for another
 24 samples, Native halves the extra reconstruction width, then removes
-the expansion after another 24. Recovery is one step per 180 light samples.
+the expansion after another 24. Recovery starts at one step per 180 consecutive
+samples below 62% of the limit. Repeated overload after recovery extends
+the interval to 360, then 720 samples to avoid rapid switching.
 Each switch drops the old history. It never reduces Detroit's source
 resolution or changes FOV. Without timestamps it stays at Balanced behavior.
 The budget covers the XR upload, not the whole game. `-BudgetHz Auto`
@@ -106,9 +107,11 @@ path. Disable history on the Detail page if you see trails.
 
 **Distance detail** defaults to `Game`. `-Textures AF8` and `AF16` raise
 anisotropy up to the supported limit for repeating, linearly filtered
-mip chains only. They do not lower an existing filter. `Fine` and
+mip chains that already use at least 2x anisotropy and have a bounded
+maximum LOD of 7 through 16. They do not lower an existing filter. `Fine` and
 `FinePlus` request up to 16x with -0.25 or -0.50 mip bias; these can make
-foliage shimmer. Start with AF16. Comparison, clamped and nonstandard
+foliage shimmer. Start with Game, especially for a first headset run.
+If you see a black panel, exit normally and return to Game. Comparison, clamped and nonstandard
 samplers are left alone. If Detroit did not enable anisotropy on its
 device, the game filter stays in use. This affects texture sampling, not
 mesh or streaming distance. Check the session log for `Texture filter:`.
@@ -256,6 +259,7 @@ the game, so adjust settings somewhere safe, such as the pause screen.
 | Action | Default |
 | --- | --- |
 | Open or close settings | Insert / tap both sticks together |
+| Toggle dialogue size for supported world prompts | F6 |
 | Open Rendering directly, or close it | F7 |
 | Open Headset from Rendering | F10 |
 | Recenter at next safe pair boundary | Ctrl+Alt+R / hold both sticks for 0.8 seconds |
@@ -270,6 +274,19 @@ Both stick **buttons** should start released. Press within 150 ms of one
 another without a trigger or another button. Release both before the next action.
 A long hold never also counts as a tap. Insert and Ctrl+Alt+R remain available
 even if you disable both stick shortcuts.
+
+**Dialogue size** is also a stick shortcut choice. F6 toggles a separate
+size (160% initially) on the Detail page. It affects all recognized prompt
+parts, not just text, until toggled off or Detroit loses focus. It does not
+recognize the start/end of a conversation. Inspection takes priority.
+
+**OpenXR controllers for settings (test)** is opt-in under Graphics, for one
+launch (`-MotionMenu`). Let both controllers return to neutral after startup
+or a focus change. Right stick click toggles settings, left click recenters.
+Use the right stick to navigate and right/left triggers for select/back. A
+supported right controller can pulse on menu input. These are settings
+controls, not game input or hand tracking. If the runtime does not supply
+actions, use the usual keyboard or gamepad shortcuts.
 
 ## Pages
 
@@ -347,7 +364,17 @@ even if you disable both stick shortcuts.
   scenery or the player model; they are not a first-person head attachment.
   Yaw assist adds or subtracts a small angle near center. The bump filter
   softens small authored translations, not physical head motion. Start at
-  zero. Press F10 again for Quick.
+  zero. **Shot guard** defaults to Off. Soft allows the first 2.5 cm of
+  translation and rolls off toward a 6 cm limit on the camera midpoint.
+  Anchor holds that midpoint at Detroit's authored position. Depth (Native)
+  starts with the Soft limit and tightens it near foreground geometry when
+  the renderer has a readable scene depth attachment. It uses recent
+  completed samples, not collision meshes. Other modes or missing depth
+  use the Soft limit. None can correct a camera already inside geometry
+  or guarantee clearance for each eye. All modes keep head rotation and
+  eye separation. Set Off to restore unrestricted lean. The limits also
+  apply to manual position offsets.
+  Press F10 again for Quick.
 
 ## Desktop profiles
 
@@ -364,9 +391,11 @@ The launcher refuses to replace changed or unreadable headset preferences.
 `Desktop.ini` (Steam) and `Desktop-Epic.ini` store launch choices only.
 `Installation.ini` stores the edition and optional manual path. The shortcuts
 ignore those files. Keep the previous build and preferences together.
-r147 and r148 read versions 1-6 and write
-version 7 only if Native HUD plane prompts are enabled in the current or
-a saved slot. Don't copy version 7 preferences back to r146.
+r163 reads prior headset preferences. It writes version 9 for Shot guard,
+8 for a custom dialogue size or dialogue shortcut, and 7 for Native HUD
+plane prompts, including saved slots. Keep newer preferences in this
+build's folder: r148 does not understand version 8 or 9. r158 does not
+recognize the Depth option. Do not share modified files with either fallback.
 
 ## Checking interactions
 

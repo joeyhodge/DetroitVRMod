@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/StockFraming.hpp"
+#include "engine/StockNativePrompts.hpp"
 
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
@@ -14,7 +15,7 @@ namespace detroitvr {
 // Markers never take the screen-space resize or subtitle path.
 enum class StockHudKind : uint8_t { None, Screen, Strip, Marker, CachedStrip };
 
-inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
+inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs, bool native=false) noexcept {
     if(vs==0x684ded5403a9d805ULL && fs==0x50f4277d81062b5aULL) return StockHudKind::Strip;
     // GFXReconstruct 45385, sh23222 + sh23503. This single-sampler
     // composite needs an independent glyph and same-pair check at draw time.
@@ -25,6 +26,9 @@ inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
     if((vs==0x2ec882adc667363fULL && fs==0xe7b640a029214777ULL) ||
        (vs==0x88f62a3735e712bcULL && fs==0xa811efadd5240e65ULL))
         return StockHudKind::Marker;
+    // Match mesh, glyph, fill and instanced siblings by complete interface,
+    // not input device or draw count. Ordinary 2D quads must stay flat.
+    if(native && native_prompt_program(vs,fs)) return StockHudKind::Marker;
     if((fs==0x41cc8a48b6524096ULL && (vs==0x04475d06f03601fbULL || vs==0x85a956f2588475abULL)) ||
        (fs==0x073260b4288a68c7ULL && vs==0x758a0c02bd1b4b5dULL) ||
        (fs==0xc9ae00974ca4d372ULL && vs==0x268980017befdd97ULL))
@@ -38,7 +42,70 @@ inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
     return StockHudKind::None;
 }
 
-inline bool stock_hud_pipeline(const VkGraphicsPipelineCreateInfo& info) noexcept {
+// A few UI variants leave stencil enabled with no test and no writes. Do
+// not mistake them for stencil writers or for draws gated on a mask.
+inline bool stock_inert_stencil(const VkPipelineDepthStencilStateCreateInfo& state) noexcept {
+    if(!state.stencilTestEnable) return true;
+    const auto inert=[](const VkStencilOpState& f) {
+        return f.compareOp==VK_COMPARE_OP_ALWAYS && f.passOp==VK_STENCIL_OP_KEEP &&
+               f.failOp==VK_STENCIL_OP_KEEP && f.depthFailOp==VK_STENCIL_OP_KEEP;
+    };
+    return inert(state.front) && inert(state.back);
+}
+// A cpos mask and its ink in the graded HUD pass use a one-level stencil clip.
+// Do not turn a generic stencil-enabled Scaleform pipeline into a marker.
+enum class StockPromptClip : uint8_t { None, Mask, Ink };
+inline StockPromptClip stock_prompt_clip(const VkGraphicsPipelineCreateInfo& p) noexcept {
+    const auto* z=p.pDepthStencilState;
+    const auto* c=p.pColorBlendState;
+    if(!z || !z->stencilTestEnable || z->depthBoundsTestEnable || z->depthTestEnable ||
+        z->depthWriteEnable || !c || c->attachmentCount!=1 || !c->pAttachments) return {};
+    const auto both=[&](VkCompareOp compare,VkStencilOp pass) {
+        const auto face=[&](const VkStencilOpState& s) {
+            return s.compareOp==compare && s.passOp==pass && s.failOp==VK_STENCIL_OP_KEEP &&
+                s.depthFailOp==VK_STENCIL_OP_KEEP;
+        };
+        return face(z->front) && face(z->back);
+    };
+    const auto channels=c->pAttachments[0].colorWriteMask;
+    if(!channels && both(VK_COMPARE_OP_EQUAL,VK_STENCIL_OP_INCREMENT_AND_CLAMP))
+        return StockPromptClip::Mask;
+    if(channels==15 && both(VK_COMPARE_OP_LESS_OR_EQUAL,VK_STENCIL_OP_KEEP))
+        return StockPromptClip::Ink;
+    return {};
+}
+inline bool stock_prompt_clip_matches(StockPromptClip clip,uint64_t vs,uint64_t fs) noexcept {
+    if(clip==StockPromptClip::Mask)
+        return vs==0x61907940ec5a83b2ULL && fs==0x65b097fbf02c5a5dULL;
+    // Jericho uses a textured fill. The motel also clips solid and glyph batches.
+    return clip==StockPromptClip::Ink &&
+        ((vs==0x758a0c02bd1b4b5dULL && fs==0x073260b4288a68c7ULL) ||
+         (vs==0x04475d06f03601fbULL && fs==0x41cc8a48b6524096ULL) ||
+         (vs==0x268980017befdd97ULL && fs==0xc9ae00974ca4d372ULL));
+}
+struct StockPromptScope {
+    bool disposable{},local{},paired{};
+    void begin(const VkAttachmentDescription& z,const VkRenderPassBeginInfo& pass) noexcept {
+        paired=false;
+        disposable=z.stencilStoreOp==VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        local=disposable && z.stencilLoadOp==VK_ATTACHMENT_LOAD_OP_CLEAR &&
+              pass.clearValueCount>=2 && pass.pClearValues && pass.pClearValues[1].depthStencil.stencil==0;
+    }
+    void clear(VkExtent2D size,const VkClearAttachment& a,const VkClearRect& r) noexcept {
+        if(!(a.aspectMask&VK_IMAGE_ASPECT_STENCIL_BIT)) return;
+        // An explicit clear retires every earlier mask in this pass. Only a
+        // complete zero clear can establish a fresh, private stencil scope.
+        paired=false;
+        local=disposable && !a.clearValue.depthStencil.stencil && !r.baseArrayLayer && r.layerCount==1 &&
+            !r.rect.offset.x && !r.rect.offset.y && r.rect.extent.width==size.width && r.rect.extent.height==size.height;
+    }
+    bool admit(StockPromptClip phase,bool whole,uint32_t count) noexcept {
+        if(phase==StockPromptClip::Mask) paired=false;
+        return local && whole && (phase==StockPromptClip::Mask ? count==6 :
+                phase==StockPromptClip::Ink && paired && count>0 && count%3==0);
+    }
+};
+inline bool stock_hud_pipeline(const VkGraphicsPipelineCreateInfo& info,bool prompt_clip=false) noexcept {
     const auto* dyn=info.pDynamicState;
     const auto* vp=info.pViewportState;
     const auto* ds=info.pDepthStencilState;
@@ -47,14 +114,22 @@ inline bool stock_hud_pipeline(const VkGraphicsPipelineCreateInfo& info) noexcep
         info.pStages[0].pSpecializationInfo || info.pStages[1].pSpecializationInfo ||
         !dyn || dyn->pNext || !dyn->pDynamicStates || !vp || vp->pNext ||
         vp->viewportCount!=1 || vp->scissorCount!=1 || !ds || ds->pNext ||
-        ds->depthWriteEnable || ds->depthTestEnable || ds->stencilTestEnable ||
+        ds->depthWriteEnable || ds->depthTestEnable ||
+        (!stock_inert_stencil(*ds) && (!prompt_clip || stock_prompt_clip(info)==StockPromptClip::None)) ||
         !color || color->pNext || color->logicOpEnable || color->attachmentCount!=1 ||
-        !color->pAttachments || !color->pAttachments[0].blendEnable) return false;
+        !color->pAttachments) return false;
+    // The zero-colour writer has no blend result. All colour draws still
+    // require the game's blending, including every clipped ink draw.
+    if(!color->pAttachments[0].blendEnable &&
+       !(prompt_clip && stock_prompt_clip(info)==StockPromptClip::Mask)) return false;
     bool viewport{},scissor{};
     for(uint32_t i{};i<dyn->dynamicStateCount;++i) {
         switch(dyn->pDynamicStates[i]) {
         case VK_DYNAMIC_STATE_VIEWPORT: viewport=true; break;
         case VK_DYNAMIC_STATE_SCISSOR: scissor=true; break;
+        case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK:
+        case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK:
+        case VK_DYNAMIC_STATE_BLEND_CONSTANTS:
         case VK_DYNAMIC_STATE_STENCIL_REFERENCE: break;
         default: return false;
         }
@@ -97,6 +172,7 @@ struct StockHudDraw {
     struct Clip { VkRect2D original{},adjusted{}; };
     std::optional<Clip> clip;
     StockMarkerLimits limits{};
+    bool prompt_mask{};
     // Invert the recognized pre-flip band into normalized final-image Y.
     // A fullscreen draw alone says nothing about the location of the text.
     uint32_t subtitle_band() const noexcept {

@@ -39,6 +39,79 @@ void write(Level, std::string_view line) {
 namespace {
 void require(bool b, const char* why) { if (!b) { std::cerr << "FAILED: " << why << '\n'; std::exit(1); } }
 template<class T> T h(uintptr_t n) { return reinterpret_cast<T>(n); }
+void motion_session_tests() {
+    using namespace detroitvr;
+    static unsigned actions,attached,released,syncs;
+    static bool held,fail_attach;
+    static XrAction menu;
+    static XrResult status=XR_SUCCESS;
+    const auto instance=h<XrInstance>(1);
+    const auto session=h<XrSession>(2);
+    const auto proc=[](XrInstance,const char* name,PFN_xrVoidFunction* out)->XrResult {
+        const std::string_view id{name};
+        // Use the real function types so this fake catches signature drift.
+        const auto bind=[&](auto fn) { *out=reinterpret_cast<PFN_xrVoidFunction>(fn);return XR_SUCCESS; };
+        if(id=="xrCreateActionSet") return bind(PFN_xrCreateActionSet{
+            [](XrInstance,const XrActionSetCreateInfo*,XrActionSet* set) {
+                *set=h<XrActionSet>(3);return XR_SUCCESS;
+            }});
+        if(id=="xrCreateAction") return bind(PFN_xrCreateAction{
+            [](XrActionSet,const XrActionCreateInfo* info,XrAction* action) {
+                *action=h<XrAction>(4+actions++);
+                if(std::string_view(info->actionName)=="menu") menu=*action;
+                return XR_SUCCESS;
+            }});
+        if(id=="xrDestroyActionSet") return bind(PFN_xrDestroyActionSet{
+            [](XrActionSet) {++released;return XR_SUCCESS;}});
+        if(id=="xrStringToPath") return bind(PFN_xrStringToPath{
+            [](XrInstance,const char*,XrPath* outPath) {static XrPath p{};*outPath=++p;return XR_SUCCESS;}});
+        if(id=="xrSuggestInteractionProfileBindings") return bind(PFN_xrSuggestInteractionProfileBindings{
+            [](XrInstance,const XrInteractionProfileSuggestedBinding* b) {
+                require(b->countSuggestedBindings==5,"no haptic bindings without the haptics entrypoint");
+                return XR_SUCCESS;
+            }});
+        if(id=="xrAttachSessionActionSets") return bind(PFN_xrAttachSessionActionSets{
+            [](XrSession,const XrSessionActionSetsAttachInfo* info) {
+                require(info->countActionSets==1,"settings use one action set");
+                ++attached;
+                return fail_attach ? XR_ERROR_RUNTIME_FAILURE : XR_SUCCESS;
+            }});
+        if(id=="xrSyncActions") return bind(PFN_xrSyncActions{
+            [](XrSession,const XrActionsSyncInfo*) {++syncs;return status;}});
+        if(id=="xrGetActionStateBoolean") return bind(PFN_xrGetActionStateBoolean{
+            [](XrSession,const XrActionStateGetInfo* gi,XrActionStateBoolean* b) {
+                b->isActive=true;b->currentState=gi->action==menu && held;return XR_SUCCESS;
+            }});
+        if(id=="xrGetActionStateFloat") return bind(PFN_xrGetActionStateFloat{
+            [](XrSession,const XrActionStateGetInfo*,XrActionStateFloat*) {return XR_SUCCESS;}});
+        if(id=="xrGetActionStateVector2f") return bind(PFN_xrGetActionStateVector2f{
+            [](XrSession,const XrActionStateGetInfo*,XrActionStateVector2f*) {return XR_SUCCESS;}});
+        return XR_ERROR_FUNCTION_UNSUPPORTED;
+    };
+    StockXrActions xr;
+    require(xr.setup(proc,instance,session) && actions==5 && attached==1,"no haptic support required");
+    require(!xr.setup(proc,instance,session) && attached==1,"never attach twice");
+    xr.sample(session,false);
+    require(!syncs,"unfocused session does not sync");
+    xr.sample(session,true);
+    held=true;
+    xr.sample(session,true);
+    require(xr.controls()==LiveControls::Menu,"settings click reaches the controls mailbox");
+    status=XR_SESSION_NOT_FOCUSED;
+    xr.sample(session,true);
+    require(!xr.controls(),"lost focus clears held input");
+    status=XR_SUCCESS;
+    xr.sample(session,true);
+    require(!xr.controls(),"do not open the menu from an already-held button");
+    xr.release();
+    fail_attach=true;
+    require(!xr.setup(proc,instance,session),"failed attach leaves controllers disabled");
+    xr.sample(session,true);
+    xr.release();
+    xr.release();
+    require(released==2 && syncs==4 && !xr.controls(),"failed attach cannot poll or leak actions");
+}
+
 void timestamp_slot_tests() {
     using detroitvr::profile::StockGpuTiming;
     static unsigned resets,writes,reads,destroys;
@@ -112,6 +185,7 @@ struct Fake {
     XrResult wait_result{XR_SUCCESS}, begin_result{XR_SUCCESS}, locate_result{XR_SUCCESS}, end_result{XR_SUCCESS};
     XrTime ended_time{}, located_time{};
     float locate_offset{99.0f};
+    bool reject_prediction_once{};
     float ipd{1.f};
     bool canted{};
     XrQuaternionf locate_orientation{0,0,0,1};
@@ -252,6 +326,7 @@ bool matches_runtime_fov(const XrFovf& lens,unsigned eye) {
 }
 XRAPI_ATTR XrResult XRAPI_CALL locate(XrSession,const XrViewLocateInfo* info,XrViewState* state,uint32_t capacity,uint32_t* n,XrView* views) {
     ++f.locates;f.located_time=info->displayTime;if(XR_FAILED(f.locate_result)) return f.locate_result;
+    if(f.reject_prediction_once) {f.reject_prediction_once=false;return XR_ERROR_TIME_INVALID;}
     require(capacity==2,"paired locate"); *n=2;
     state->viewStateFlags=XR_VIEW_STATE_ORIENTATION_VALID_BIT|(f.invalid_views ? 0 : XR_VIEW_STATE_POSITION_VALID_BIT);
     for(unsigned i=0;i<2;++i) { views[i]={XR_TYPE_VIEW}; views[i].pose={f.locate_orientation,{f.locate_offset+i*f.ipd,3,0}}; views[i].fov={-.9f,.9f,.9f,-.9f}; }
@@ -584,6 +659,15 @@ struct OpenXRRuntimeTestHarness {
             r.m_game_scene_capture.device==h<VkDevice>(8) && r.m_stock_readbacks[0].ready==h<VkSemaphore>(140),
             "retirement keeps Detroit's pending presentation and WSI resources alive");
     }
+    static void native_monitor_recovery(OpenXRRuntime& r,OpenXRRuntime::StockDisplayImage target) {
+        require(!r.spectator_can_recover(target,1),"AFR still requires a matching right");
+        const auto prior=stock_display_launch.exchange(StockDisplayLaunch::NativeHeadset);
+        require(r.spectator_can_recover(target,1) && !r.spectator_can_recover(target,2) &&
+            !r.spectator_can_recover(target,0),"Native can follow the whole atlas only on the same shot");
+        ++target.acquisition;
+        require(!r.spectator_can_recover(target,1),"never restore across missing presents");
+        stock_display_launch.store(prior);
+    }
     static void spectator(OpenXRRuntime& r) {
         r.m_stock_spectator.attempted=r.m_stock_spectator.bound=true;
         r.m_stock_spectator.buffer=h<VkBuffer>(180);
@@ -618,6 +702,75 @@ struct OpenXRRuntimeTestHarness {
             "rounding up cannot wrap the runtime clock");
         r.m_display_clock=last;
         f.ipd=.064f;
+    }
+    static void prediction() {
+        using namespace std::chrono;
+        f={};
+        OpenXRRuntime r;setup(r);wmr_clock(r);
+        r.m_session_state=XR_SESSION_STATE_FOCUSED;
+        r.m_stock_world_visible=true;
+        r.m_stock_display_kind=OpenXRRuntime::StockFrameKind::World;
+        auto now=steady_clock::now();
+        auto& prediction=r.m_prediction;
+        constexpr int64_t tick=11'000'000;
+        const auto train=[&](uint64_t cut,int count) {
+            for(int i=0;i<count;++i) prediction.observe(35'000'000,tick,1,cut,now);
+        };
+        train(42,11);
+        require(!prediction.lead,"a handful of hitches cannot advance the view");
+        train(42,25);
+        require(prediction.lead==tick/2 && !prediction.target(INT64_MAX,tick,1,now).advance &&
+            !prediction.target(1,tick,2,now).advance && !prediction.target(1,tick,1,now+101ms).advance,
+            "bounded advance cannot cross overflow, recenter or a gap");
+        prediction.observe(2'230'000,tick,1,42,now);
+        require(prediction.lead==230'000,"fall immediately on faster deliveries");
+        train(43,1);require(!prediction.lead,"new shot discards old distribution");
+        train(43,24);
+        OpenXRRuntime::ScheduledCameraFrame s;
+        require(r.reserve_stock_render_locked(s),"test reservation");
+        CameraRenderPose p;
+        auto at=steady_clock::now();
+        const auto base=r.stock_tracking_time(at);
+        require(r.locate_stock_claim(s,p,at) && s.prediction.base==base &&
+            p.display_time==base+tick/2 && s.state.predictedDisplayTime==p.display_time &&
+            f.located_time==p.display_time && f.locates==1,"advanced pose is a real atomic stereo Locate");
+        const auto sequence=r.m_eye_view_sequence;
+        p.schedule=s.pose.schedule;
+        s.pose=p;
+        r.m_performance_requested=true;
+        f.locate_offset+=.01f;
+        r.audit_stock_prediction(s,at);
+        r.audit_stock_prediction(s,at+10ms);
+        require(f.locates==2 && f.located_time==p.display_time && r.m_eye_view_sequence==sequence &&
+            r.m_stock_outcomes.prediction.samples==1 && r.m_stock_outcomes.prediction.max_offset_um>=9900,
+            "bounded same-time audit never updates the camera or consumes a sequence");
+        f.reject_prediction_once=true;
+        require(r.locate_stock_claim(s,p,at) && f.locates==4 && p.display_time==base &&
+            !s.prediction.advance && !prediction.lead && r.m_stock_outcomes.prediction.invalid==1,
+            "unsupported future time retries on the unadjusted tick");
+        r.m_display_observed=at-60ms;
+        at-=35ms;
+        const auto stale=r.stock_tracking_time(at);
+        require(r.locate_stock_claim(s,p,at) && f.locates==6 && p.display_time>stale &&
+            r.m_stock_outcomes.prediction.retries==1 && !f.waits && !f.begins,
+            "stalled locate re-samples before either eye is owned, without frame calls");
+        auto& stats=r.m_stock_outcomes.prediction;
+        stats.delivered({100'000'000,5'000'000},135'000'000);
+        require(stats.base.percentile(95)==35 && stats.remaining.percentile(50)==30,
+            "separate target delta from time spent rendering");
+        StockDeliveryMonitor m;
+        m.observe_fence(28000);
+        for(int i=0;i<7;++i) m.observe_fence(9000);
+        require(!m.fence_calibrated() && m.tail_window(now,now-48ms,40000,now+52ms)==0us,
+            "cold fence samples do not arm the native pacing waits");
+        m.observe_fence(9000);
+        require(m.fence_calibrated() && m.assist_start(now)==7600us,"eight usable observations arm the copy tail");
+        require(m.tail_window(now,now-48ms,40000,now+52ms)==1500us &&
+            m.tail_window(now,now-41ms,40000,now+59ms)==0us &&
+            m.tail_window(now,now-48ms,40000,now+10ms)==0us &&
+            m.tail_window(now,now-28ms,20000,now+72ms)==0us,"only pace near a measured fence with slack");
+        m={};
+        require(!m.fence_calibrated(),"panel discards the old fence calibration");
     }
     static void native_overlap() {
         using Check=OpenXRRuntime::StockSubtitleContinuity;
@@ -789,6 +942,11 @@ struct OpenXRRuntimeTestHarness {
         require(r.stock_lead_budget(key,now)==0us,"slow right tick must not inherit a delay");
         prior.claim_us[1]=23'000;
         const auto early=now-14ms;
+        require(native_lead_window(now,now-50ms,now+50ms,now+25ms,10ms)==5ms &&
+            native_lead_window(now,now-36ms,now+50ms,now+25ms,10ms)==0us &&
+            native_lead_window(now,now-55ms,now+50ms,now+9ms,10ms)==0us &&
+            native_lead_window(now,now-74ms,now+26ms,now+25ms,10ms)==0us,
+            "Native lead cannot spend either the current delivery guard or successor reservation");
         OpenXRRuntime::StockBacklog backlog;
         auto delayed=prior.key;
         delayed.engine_frame=10;
@@ -2397,6 +2555,7 @@ void adjacent_stock_copies() {
             require(!r.queue_stock_spectator(game,t,1,&wait1,2,0,true).present_status &&
                 !r.queue_stock_spectator(game,t,1,&wait1,1,a->pair+1,true).present_status,
                 "a world gap cannot cross cuts or hide a mismatched right");
+            OpenXRRuntimeTestHarness::native_monitor_recovery(r,t);
             auto next=scenario==25 ? r.queue_stock_spectator(game,t,1,&wait1,1,0,true) : hold(a->pair);
             require(next.result==PrivateSceneCaptureResult::Captured && f.spectator==std::vector<uint8_t>{17} &&
                 f.game_submits==2 && !f.game_cpu_waits,"a verified world gap or identified late right restores only the desktop");
@@ -3074,6 +3233,28 @@ void stock_rotated_window() {
             std::abs((a.position.x+b.position.x)*.5f-.1f)<1.e-5f &&
             std::abs((a.position.z+b.position.z)*.5f+.3f)<1.e-5f && a.orientation.y>q.y &&
             tuning.reading_distance()==3.f,"yaw assist rotates the pair, not IPD or midpoint");
+        for(int guard=1;guard<=2;++guard) {
+            auto shot=before;
+            auto bounded=tuning;
+            bounded.guard=int8_t(guard);
+            bounded.height=6;
+            for(auto& eye:shot.relative_poses) eye.orientation=xr(q);
+            require(calibrate_stock_pair(shot,bounded),"tight shot with custom rig");
+            const auto l=shot.relative_poses[0],r=shot.relative_poses[1];
+            const float distance=glm::length(glm::vec3{l.position.x+r.position.x,
+                l.position.y+r.position.y,l.position.z+r.position.z})*.5f;
+            require((guard==2 ? distance<1.e-6f : distance<.060001f && distance>.05f) &&
+                std::abs(std::hypot(l.position.x-r.position.x,l.position.z-r.position.z)-.064f)<1.e-5f &&
+                l.orientation.y==a.orientation.y && r.orientation.y==b.orientation.y,
+                "bound the midpoint including offsets, preserve both orientations and stereo separation");
+        }
+        auto lean=before;
+        lean.relative_poses[0].position.x=-.012f;
+        lean.relative_poses[1].position.x=.052f;
+        StockCameraTuning guard;
+        guard.guard=1;
+        require(calibrate_stock_pair(lean,guard) && lean.relative_poses[0].position.x==-.012f &&
+            lean.relative_poses[1].position.x==.052f,"small natural leans remain unaltered");
     }
     constexpr VkRect2D viewport{{},{1920,1080}};
     constexpr VkViewport original{0,0,1920,1080,0,1};
@@ -3524,6 +3705,7 @@ static void display_repeat_contract() {
 }
 
 int main() {
+    motion_session_tests();
     display_repeat_contract();
     {
         using Monitor=detroitvr::StockEyeContinuity;
@@ -3782,6 +3964,7 @@ int main() {
     }
     adjacent_stock_copies();
     detroitvr::OpenXRRuntimeTestHarness::native_overlap();
+    detroitvr::OpenXRRuntimeTestHarness::prediction();
     stock_viewport_pacing();
     for(bool paced:{false,true}) {
         stock_camera_shot_change(false,paced);

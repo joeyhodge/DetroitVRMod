@@ -3069,7 +3069,8 @@ static void stock_taa_window(const char* path) {
 
 // Optional capture-backed regression. The game's shader binaries stay outside
 // the repository. Reproduce grade -> stencil HUD -> glyph target -> shadow.
-static void stock_hud_recording(const char* grade_path,const char* hud_dir,const char* gfx=nullptr) {
+static void stock_hud_recording(const char* grade_path,const char* hud_dir,const char* gfx=nullptr,
+                                const char* prompts=nullptr) {
     using R=PrivateCameraResources;
     R r;
     r.enable_stock_sample_filter();
@@ -3096,6 +3097,7 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         return view;
     };
     const VkExtent2D full{1920,1080},strip{1440,64};
+    VkClearValue hud_clear[2]{};
     const auto pass=[&](uint32_t id,uint32_t target,VkExtent2D extent,VkFormat format) {
         const auto color=image(target,extent,format,VK_IMAGE_ASPECT_COLOR_BIT);
         const auto depth=image(target+1,extent,VK_FORMAT_D32_SFLOAT_S8_UINT,VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT);
@@ -3104,6 +3106,11 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         info.renderPass=h<VkRenderPass>(id);info.framebuffer=h<VkFramebuffer>(id);info.renderArea.extent=extent;
         VkAttachmentDescription a[2]{};
         a[0].format=format;a[1].format=VK_FORMAT_D32_SFLOAT_S8_UINT;
+        if(prompts) {
+            a[1].stencilLoadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+            a[1].stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            info.clearValueCount=2;info.pClearValues=hud_clear;
+        }
         for(auto& attachment:a) {
             attachment.samples=VK_SAMPLE_COUNT_1_BIT;
             attachment.initialLayout=attachment.finalLayout=VK_IMAGE_LAYOUT_GENERAL;
@@ -3174,14 +3181,17 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         r.shader_command(cb,R::ShaderCommand::Dispatch,true,true,{},std::array{241u,136u,1u});
         check(r.healthy() && r.stock_hud_pending(cb),"viewport grade recognized on storage binding 16");
     };
-    const auto graphics=[&](uint32_t vertex,uint32_t fragment) {
+    const auto graphics=[&](uint32_t vertex,uint32_t fragment,StockPromptClip clip=StockPromptClip::None) {
         const auto words=[&](uint32_t id) {
+            if(clip==StockPromptClip::Mask)
+                return shader_words((std::string(prompts)+(id==vertex ? "/61907940ec5a83b2.spv" : "/65b097fbf02c5a5d.spv")).c_str());
             if(fragment==23503) return shader_words((std::string(gfx)+"/sh"+std::to_string(id)).c_str());
             return shader_words((std::string(hud_dir)+"/shader-"+std::to_string(id)+".spv").c_str());
         };
-        const auto pipe=h<VkPipeline>(vertex);
-        VkPipelineShaderStageCreateInfo stages[]{stage(vertex,VK_SHADER_STAGE_VERTEX_BIT,words(vertex)),
-            stage(fragment,VK_SHADER_STAGE_FRAGMENT_BIT,words(fragment))};
+        const uint32_t offset=clip==StockPromptClip::None ? 0 : 1000000;
+        const auto pipe=h<VkPipeline>(vertex+offset);
+        VkPipelineShaderStageCreateInfo stages[]{stage(vertex+offset,VK_SHADER_STAGE_VERTEX_BIT,words(vertex)),
+            stage(fragment+offset,VK_SHADER_STAGE_FRAGMENT_BIT,words(fragment))};
         const auto graphics_pl=fragment==8990 ? text_pl : fragment==23503 ? cached_pl : pl;
         r.pipeline(pipe,graphics_pl,VK_PIPELINE_BIND_POINT_GRAPHICS,stages,true);
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -3189,6 +3199,14 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         vp.viewportCount=vp.scissorCount=1;
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         VkPipelineColorBlendAttachmentState blend{};blend.blendEnable=VK_TRUE;
+        if(clip!=StockPromptClip::None) {
+            const bool mask=clip==StockPromptClip::Mask;
+            ds.stencilTestEnable=true;
+            ds.front.compareOp=mask ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+            ds.front.passOp=mask ? VK_STENCIL_OP_INCREMENT_AND_CLAMP : VK_STENCIL_OP_KEEP;
+            ds.back=ds.front;
+            blend.blendEnable=!mask;blend.colorWriteMask=mask ? 0 : 15;
+        }
         VkPipelineColorBlendStateCreateInfo color{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         color.attachmentCount=1;color.pAttachments=&blend;
         const VkDynamicState states[]{VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR,VK_DYNAMIC_STATE_STENCIL_REFERENCE};
@@ -3267,6 +3285,33 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         stock_synced_sequential=false;
     }
     const auto original_route=stock_display_launch.load();
+    if(prompts) {
+        stock_display_launch=StockDisplayLaunch::NativeHeadset;
+        const auto mask=graphics(1,2,StockPromptClip::Mask);
+        const auto solid=graphics(225634,225636,StockPromptClip::Ink);
+        const auto glyph=graphics(249421,249422,StockPromptClip::Ink);
+        dispatch();
+        r.stock_hud_place(cb,{89,0,.62f,.5f,2.f,2.f});
+        enter(scene,mask);
+        const auto draw=r.stock_hud_raster(cb,true,6);
+        check(draw && draw->prompt_mask,"colourless unblended Native stencil writer");
+        r.stock_graphics_pipeline(cb,solid);
+        r.stock_prompt_mask_recorded(cb,88);
+        check(!r.stock_hud_raster(cb,true,30),"another pair cannot authorize clipped ink");
+        r.stock_prompt_mask_recorded(cb,89);
+        check(bool(r.stock_hud_raster(cb,true,30)),"motel outline follows recorded mask");
+        r.stock_graphics_pipeline(cb,glyph);
+        check(bool(r.stock_hud_raster(cb,true,6)),"motel glyph follows recorded mask");
+        VkClearAttachment clear{VK_IMAGE_ASPECT_STENCIL_BIT};
+        const VkClearRect rect{scene.renderArea,0,1};
+        r.clear_attachments(cb,{&clear,1},{&rect,1});
+        check(!r.stock_hud_raster(cb,true,6),"explicit stencil clear retires paired mask");
+        r.end_render_pass(cb);
+        enter(scene,glyph);
+        check(!r.stock_hud_raster(cb,true,6),"clipped ink never borrows a previous pass");
+        r.end_render_pass(cb);
+        r.end(cb,VK_SUCCESS);r.begin(cb,VK_SUCCESS,&begin);
+    }
     for(auto route:{StockDisplayLaunch::NativeFrame,StockDisplayLaunch::NativeHeadset}) for(bool plane:{false,true}) {
         stock_display_launch=route;
         dispatch();
@@ -3277,13 +3322,19 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
         enter(scene,screen);
         r.set_scissors(cb,0,{&mask,1});
         const auto subpanel=r.stock_hud_raster(cb,true,24);
+        check(!r.stock_hud_raster(cb,true,24,nullptr,true) && !r.stock_hud_raster(cb,false,12),
+            "non-marker HUD never inherits the Native glyph batch exception");
         check(subpanel && subpanel->kind==StockHudKind::Screen && subpanel->clip &&
             subpanel->clip->original.offset.x==745 && subpanel->clip->adjusted.offset.x!=745,
             "captured Scaleform pipeline admits a bounded panel mask on the graded image");
         r.end_render_pass(cb);
         for(auto p:objectives) {
-            enter(other,p);check(!r.stock_hud_raster(cb,true,30),"no marker on ungraded image");r.end_render_pass(cb);
+            enter(other,p);check(!r.stock_hud_raster(cb,true,30) && !r.stock_hud_raster(cb,false,12),
+                "no marker on ungraded image");r.end_render_pass(cb);
             enter(scene,p);
+            check(r.stock_hud_raster(cb,false,12) && r.stock_hud_raster(cb,false,6,nullptr,true) &&
+                r.stock_hud_raster(cb,true,30,nullptr,true) && !r.stock_hud_raster(cb,false,2),
+                "a Native glyph run, offset quad or indexed batch keeps the outline's projection");
             const auto native=r.stock_hud_raster(cb,true,30);
             check(native && native->kind==StockHudKind::Marker && native->pair==90 && native->clip &&
                 native->adjusted.x==0 && native->adjusted.width==1920,
@@ -3361,8 +3412,8 @@ static void stock_hud_recording(const char* grade_path,const char* hud_dir,const
 static void mapping_and_alias_tests();
 
 int main(int argc,char** argv) {
-    if((argc==4 || argc==5) && std::string_view(argv[1])=="--stock-hud") {
-        stock_hud_recording(argv[2],argv[3],argc==5 ? argv[4] : nullptr);return 0;
+    if(argc>=4 && argc<=6 && std::string_view(argv[1])=="--stock-hud") {
+        stock_hud_recording(argv[2],argv[3],argc>=5 ? argv[4] : nullptr,argc==6 ? argv[5] : nullptr);return 0;
     }
     if(argc==3 && std::string_view(argv[1])=="--stock-taa-window") {stock_taa_window(argv[2]);return 0;}
     stock_native_target_tests();

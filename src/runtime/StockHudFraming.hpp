@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CameraRenderIdentity.hpp"
+#include "common/StockDepthGuard.hpp"
 #include "engine/StockHud.hpp"
 
 #include <algorithm>
@@ -18,6 +19,22 @@ inline bool calibrate_stock_pair(CameraRenderPose& pose, StockCameraTuning tunin
     const auto position=[](const auto& p) {return glm::vec3{p.position.x,p.position.y,p.position.z};};
     const auto center=.5f*(position(pose.relative_poses[0])+position(pose.relative_poses[1]));
     const auto offset=glm::vec3{tuning.lateral*.01f,tuning.height*.01f,-tuning.forward*.01f-tuning.dolly*.1f};
+    // Bound the midpoint, never the two eyes independently. Depth is a
+    // conservative previous-frame clearance, not a collision ray.
+    const float scale=100.f/tuning.world_percent();
+    glm::vec3 correction{};
+    if(tuning.guard) {
+        const auto midpoint=center*(scale*(1.f+.1f*tuning.travel))+offset;
+        const float d=glm::length(midpoint);
+        const float cap=tuning.guard==3 ? atlas::depth_guard.limit(atlas::DepthGuard::Clock::now()) : .060f;
+        const float start=std::min(.025f,cap*.5f);
+        if(tuning.guard==2 || cap==0) correction=-midpoint;
+        else if(d>start) {
+            const float tail=cap-start;
+            const float radius=start+tail*(d-start)/(tail+(d-start));
+            correction=midpoint*(radius/d-1.f);
+        }
+    }
     auto eyes=pose.relative_poses;
     glm::quat extra{1,0,0,0};
     if(tuning.yaw) {
@@ -38,7 +55,7 @@ inline bool calibrate_stock_pair(CameraRenderPose& pose, StockCameraTuning tunin
             const auto orientation=extra*glm::quat{q.w,q.x,q.y,q.z};
             q={orientation.x,orientation.y,orientation.z,orientation.w};
         }
-        const auto translated=(p+center*(.1f*tuning.travel))*(100.f/tuning.world_percent())+offset;
+        const auto translated=(p+center*(.1f*tuning.travel))*scale+offset+correction;
         if(!(glm::length(p)<=3.f && glm::length(translated)<=3.f)) return false;
         eye.position={translated.x,translated.y,translated.z};
     }
