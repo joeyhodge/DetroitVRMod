@@ -729,18 +729,31 @@ void sample_graded_hud(const detroitvr::PrivateCameraResources::HudSample& h,
     const bool clipped=h.scissor.offset.x>h.viewport.x || h.scissor.offset.y>h.viewport.y ||
         h.scissor.offset.x+float(h.scissor.extent.width)<h.viewport.x+h.viewport.width ||
         h.scissor.offset.y+float(h.scissor.extent.height)<h.viewport.y+h.viewport.height;
+    // A small icon and a longer text batch may share the same program.
+    // A hash collision is not evidence that we have already seen this draw.
     static std::atomic_uint64_t seen[1024]{};
-    const uint64_t key=(h.vs^(h.fs>>3)^(h.fs<<61))|(uint64_t{1}<<63);
-    auto& bucket=seen[((key^(key>>32))&127)*8+4*unsigned(subrange)+2*unsigned(clipped)+unsigned(placed)];
-    uint64_t empty{};
-    if(bucket.load(std::memory_order_relaxed) ||
-       !bucket.compare_exchange_strong(empty,key,std::memory_order_relaxed)) return;
+    const uint64_t flags=unsigned(placed) | (unsigned(clipped)<<1) | (unsigned(subrange)<<2) |
+        (unsigned(indexed)<<3) | (unsigned(count==6)<<4) | (uint64_t(h.raster_flags)<<5);
+    const uint64_t key=(h.vs^(h.fs>>3)^(h.fs<<61)^(flags*0x9e3779b97f4a7c15ULL))|1ULL;
+    const size_t start=(key^(key>>32))&1023;
+    bool first{};
+    for(size_t i=0;i<8;++i) {
+        auto& bucket=seen[(start+i)&1023];
+        auto old=bucket.load(std::memory_order_relaxed);
+        if(!old && bucket.compare_exchange_strong(old,key,std::memory_order_relaxed)) {
+            first=true;
+            break;
+        }
+        if(old==key) return;
+    }
+    if(!first) return;
     std::ostringstream line;
     line<<"Native graded HUD: pair="<<h.pair<<" vs="<<std::hex<<h.vs<<" fs="<<h.fs<<std::dec
         <<" kind="<<unsigned(h.kind)<<" indexed="<<indexed<<" count="<<count<<" paired="<<placed
         <<" viewport="<<h.viewport.x<<','<<h.viewport.y<<','<<h.viewport.width<<','<<h.viewport.height
         <<" clip="<<h.scissor.offset.x<<','<<h.scissor.offset.y<<','
-        <<h.scissor.extent.width<<','<<h.scissor.extent.height<<" subrange="<<subrange;
+        <<h.scissor.extent.width<<','<<h.scissor.extent.height<<" subrange="<<subrange
+        <<" rasterFlags="<<std::hex<<h.raster_flags;
     detroitvr::log::write(detroitvr::log::Level::Info,line.str());
 } catch(...) {}
 
@@ -5353,7 +5366,10 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
                                 const bool atlas_gap=detroitvr::stock_single_source() && (!recovery || hold_world);
                                 const auto cut=right || dropped_left ? stock_frame->receipt.camera_cut :
                                     (!stock_frame || atlas_gap) ? camera.spectator_cut(*stock_target,&draining) : 0;
-                                if(draining && recovery && !hold_world) recovery_cut=cut;
+                                // On Native, recovery must read the clean game image before
+                                // restoring the desktop. Never consume its wait with a hold.
+                                const bool native=detroitvr::single_display(detroitvr::stock_display_launch.load());
+                                if((draining || native) && recovery && !hold_world) recovery_cut=cut;
                                 else if(cut) stock_copy=display_runtime.queue_stock_spectator(game_context,display,
                                     static_cast<uint32_t>(private_present_waits.size()),private_present_waits.data(),cut,right,
                                     atlas_gap || dropped_left || (!stock_frame && !draining && !recovery),dropped_left);

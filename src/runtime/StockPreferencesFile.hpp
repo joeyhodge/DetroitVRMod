@@ -38,7 +38,9 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
-    const bool v7=version=="DetroitVR-7";
+    const bool v9=version=="DetroitVR-9";
+    const bool v8=v9 || version=="DetroitVR-8";
+    const bool v7=v8 || version=="DetroitVR-7";
     const bool v6=v7 || version=="DetroitVR-6";
     const bool v5=v6 || version=="DetroitVR-5";
     const bool v4=v5 || version=="DetroitVR-4";
@@ -46,6 +48,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
         tap<0 || tap>=int(StickAction::Count) || hold<0 || hold>=int(StickAction::Count) ||
         tenths<5 || tenths>15 || selected<0 || selected>2 || occupied<0 || occupied>=8 ||
         (stats!=0 && stats!=1)) return {};
+    if(!v8 && (tap>=int(StickAction::Reader) || hold>=int(StickAction::Reader))) return {};
     p.shortcuts={StickAction(tap),StickAction(hold),uint8_t(tenths)};
     p.selected=uint8_t(selected);
     p.occupied=uint8_t(occupied);
@@ -101,6 +104,16 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             if(!(in>>plane) || plane<0 || plane>1) return false;
             s.hud.native_plane=int8_t(plane);
         }
+        if(v8) {
+            int zoom;
+            if(!(in>>zoom) || zoom<0 || zoom>StockHudTuning::zoom_limit) return false;
+            s.dialogue_zoom=int8_t(zoom);
+        }
+        if(v9) {
+            int guard;
+            if(!(in>>guard) || guard<0 || guard>2) return false;
+            s.camera.guard=int8_t(guard);
+        }
         return s.valid();
     };
     if(!read(p.current)) return {};
@@ -127,13 +140,20 @@ inline std::string encode(const StockPreferences& p) {
                s.camera.bump || s.detail!=StockDetail{};
     };
     const auto plane=[](const StockPreset& s) {return s.hud.native_plane!=0;};
-    const bool v7=plane(p.current) || std::any_of(p.saved.begin(),p.saved.end(),plane);
+    const auto reader=[](const StockPreset& s){return s.dialogue_zoom!=StockPreset{}.dialogue_zoom;};
+    const auto guarded=[](const StockPreset& s){return s.camera.guard!=0;};
+    const bool v9=guarded(p.current) || std::any_of(p.saved.begin(),p.saved.end(),guarded);
+    const bool v8=v9 || p.shortcuts.tap==StickAction::Reader || p.shortcuts.hold==StickAction::Reader ||
+        reader(p.current) || std::any_of(p.saved.begin(),p.saved.end(),reader);
+    const bool v7=v8 || plane(p.current) || std::any_of(p.saved.begin(),p.saved.end(),plane);
     const bool v6=v7 || extra(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extra);
     const bool v5=v6 || markers(p.current) || std::any_of(p.saved.begin(),p.saved.end(),markers);
     const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v7 ? "DetroitVR-7 " : v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " : v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
+       <<(v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
+            v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " :
+            v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
        <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
     if(mask || scaled) out<<"render "<<mask<<'\n';
@@ -152,6 +172,8 @@ inline std::string encode(const StockPreferences& p) {
                   <<' '<<int(s.camera.hud_depth)<<' '<<int(s.camera.bump)<<' '<<int(s.detail.sharp)
                   <<' '<<int(s.detail.stability)<<' '<<int(s.detail.contrast)<<' '<<int(s.detail.inspect_zoom);
         if(v7) out<<' '<<int(s.hud.native_plane);
+        if(v8) out<<' '<<int(s.dialogue_zoom);
+        if(v9) out<<' '<<int(s.camera.guard);
         out<<'\n';
     };
     write(p.current);

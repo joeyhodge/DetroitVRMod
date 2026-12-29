@@ -11,7 +11,7 @@ struct LiveUiLayout {
     bool operator==(const LiveUiLayout&) const = default;
 };
 
-enum class StickAction : uint8_t { Menu, Recenter, Framing, Stats, Disabled, Count };
+enum class StickAction : uint8_t { Menu, Recenter, Framing, Stats, Disabled, Reader, Count };
 
 struct StockShortcuts {
     StickAction tap{StickAction::Menu}, hold{StickAction::Recenter};
@@ -40,9 +40,11 @@ struct StockPreset {
     StockFraming framing{};
     uint8_t boost{};
     StockDetail detail{};
+    int8_t dialogue_zoom{3};
     bool operator==(const StockPreset&) const = default;
     bool valid() const noexcept {
-        return hud.valid() && camera.valid() && detail.valid() && framing<=StockFraming::Wide && boost<=StockHudTuning::scale_limit &&
+        return dialogue_zoom>=0 && dialogue_zoom<=StockHudTuning::zoom_limit &&
+            hud.valid() && camera.valid() && detail.valid() && framing<=StockFraming::Wide && boost<=StockHudTuning::scale_limit &&
             layout.safe_fraction>=.5f && layout.safe_fraction<=.95f &&
             layout.distance>=.25f && layout.distance<=10.f &&
             layout.width>=.25f && layout.width<=10.f &&

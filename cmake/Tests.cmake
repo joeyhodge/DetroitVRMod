@@ -32,7 +32,13 @@ if(DVR_TEST_VULKAN)
     add_test(NAME DetroitVRMultiviewGpu COMMAND DetroitVRStockGpuTransferTests --multiview
         "${mv_fixture}.two.spv" "${mv_fixture}.frag.spv")
     set_tests_properties(DetroitVRMultiviewGpu PROPERTIES FIXTURES_REQUIRED mv_program)
-    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu DetroitVRMultiviewGpu PROPERTIES
+    foreach(layout IN ITEMS solid batch)
+        add_test(NAME DetroitVRStockPromptGpu-${layout} COMMAND DetroitVRStockGpuTransferTests --${layout}
+            "${CMAKE_BINARY_DIR}/fixtures/StockPrompt.${layout}.vert.spv"
+            "${CMAKE_BINARY_DIR}/fixtures/StockPrompt.${layout}.frag.spv")
+    endforeach()
+    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu DetroitVRMultiviewGpu
+        DetroitVRStockPromptGpu-solid DetroitVRStockPromptGpu-batch PROPERTIES
         LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
 endif()
 add_executable(DetroitVRStockLogTests tests/StockLogTests.cpp src/common/Log.cpp)

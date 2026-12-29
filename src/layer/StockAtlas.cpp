@@ -495,12 +495,18 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         const auto target=LayerState::instance().private_camera_resources().stock_color_target(cb);
         const auto clip=reflection_clip(raster.v,raster.c,target.area,raster.tiles,
             aperture && target.generation ? &f->rows : nullptr,f->maxInvW);
-        if(clip!=ReflectionClip::Full && stock_display_launch.load()==StockDisplayLaunch::NativeFrame) {
-            static std::atomic_uint clipNotes{};
-            if(clipNotes.load()<8 && clipNotes.fetch_add(1)<8) {
+        if(clip!=ReflectionClip::Full && single_display(stock_display_launch.load(std::memory_order_relaxed))) {
+            // Include headset runs. Keep distinct outcomes and sample later
+            // shots too: an opening reflection can predate the mirror by minutes.
+            static std::atomic_uint clipNotes[6]{};
+            const auto outcome=clip==ReflectionClip::Projected ? 0 : clip==ReflectionClip::Paired ? 1 : 2;
+            auto& notes=clipNotes[outcome*2+unsigned(aperture)];
+            const auto n=notes.fetch_add(1,std::memory_order_relaxed);
+            if(n<4 || (n<36000 && n%1200==0)) {
                 std::ostringstream note;
                 note<<"Native reflection: pair="<<f->pair<<" target="<<target.generation
                     <<" projected="<<(clip==ReflectionClip::Projected)<<" aperture="<<aperture
+                    <<" verifiedClip="<<(clip!=ReflectionClip::Unverified)
                     <<" test="<<portal.compare<<':'<<values.mask[0].value_or(portal.mask)
                     <<':'<<values.ref[0].value_or(portal.ref)<<" invNear="<<f->maxInvW
                     <<" viewport="<<raster.v.x<<':'<<raster.v.y<<':'<<raster.v.width<<':'<<raster.v.height;

@@ -14,7 +14,7 @@ namespace detroitvr {
 // Markers never take the screen-space resize or subtitle path.
 enum class StockHudKind : uint8_t { None, Screen, Strip, Marker, CachedStrip };
 
-inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
+inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs, bool native=false) noexcept {
     if(vs==0x684ded5403a9d805ULL && fs==0x50f4277d81062b5aULL) return StockHudKind::Strip;
     // GFXReconstruct 45385, sh23222 + sh23503. This single-sampler
     // composite needs an independent glyph and same-pair check at draw time.
@@ -24,6 +24,11 @@ inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
     // Include the backplates when adjusting separate-eye text as well.
     if((vs==0x2ec882adc667363fULL && fs==0xe7b640a029214777ULL) ||
        (vs==0x88f62a3735e712bcULL && fs==0xa811efadd5240e65ULL))
+        return StockHudKind::Marker;
+    // Native motel: batched colour and a solid quad. Both pass clip position
+    // through cpos and sample scene depth. Ordinary 2D quads must stay flat.
+    if(native && ((vs==0x9abc4e22cc8090f5ULL && fs==0xa811efadd5240e65ULL) ||
+                  (vs==0x61907940ec5a83b2ULL && fs==0x65b097fbf02c5a5dULL)))
         return StockHudKind::Marker;
     if((fs==0x41cc8a48b6524096ULL && (vs==0x04475d06f03601fbULL || vs==0x85a956f2588475abULL)) ||
        (fs==0x073260b4288a68c7ULL && vs==0x758a0c02bd1b4b5dULL) ||
@@ -38,6 +43,16 @@ inline StockHudKind stock_hud_kind(uint64_t vs, uint64_t fs) noexcept {
     return StockHudKind::None;
 }
 
+// A few UI variants leave stencil enabled with no test and no writes. Do
+// not mistake them for stencil writers or for draws gated on a mask.
+inline bool stock_inert_stencil(const VkPipelineDepthStencilStateCreateInfo& state) noexcept {
+    if(!state.stencilTestEnable) return true;
+    const auto inert=[](const VkStencilOpState& f) {
+        return f.compareOp==VK_COMPARE_OP_ALWAYS && f.passOp==VK_STENCIL_OP_KEEP &&
+               f.failOp==VK_STENCIL_OP_KEEP && f.depthFailOp==VK_STENCIL_OP_KEEP;
+    };
+    return inert(state.front) && inert(state.back);
+}
 inline bool stock_hud_pipeline(const VkGraphicsPipelineCreateInfo& info) noexcept {
     const auto* dyn=info.pDynamicState;
     const auto* vp=info.pViewportState;
@@ -47,7 +62,7 @@ inline bool stock_hud_pipeline(const VkGraphicsPipelineCreateInfo& info) noexcep
         info.pStages[0].pSpecializationInfo || info.pStages[1].pSpecializationInfo ||
         !dyn || dyn->pNext || !dyn->pDynamicStates || !vp || vp->pNext ||
         vp->viewportCount!=1 || vp->scissorCount!=1 || !ds || ds->pNext ||
-        ds->depthWriteEnable || ds->depthTestEnable || ds->stencilTestEnable ||
+        ds->depthWriteEnable || ds->depthTestEnable || !stock_inert_stencil(*ds) ||
         !color || color->pNext || color->logicOpEnable || color->attachmentCount!=1 ||
         !color->pAttachments || !color->pAttachments[0].blendEnable) return false;
     bool viewport{},scissor{};
@@ -55,6 +70,9 @@ inline bool stock_hud_pipeline(const VkGraphicsPipelineCreateInfo& info) noexcep
         switch(dyn->pDynamicStates[i]) {
         case VK_DYNAMIC_STATE_VIEWPORT: viewport=true; break;
         case VK_DYNAMIC_STATE_SCISSOR: scissor=true; break;
+        case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK:
+        case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK:
+        case VK_DYNAMIC_STATE_BLEND_CONSTANTS:
         case VK_DYNAMIC_STATE_STENCIL_REFERENCE: break;
         default: return false;
         }

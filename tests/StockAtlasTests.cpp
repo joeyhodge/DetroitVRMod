@@ -49,10 +49,23 @@ int main(int argc,char** argv) {
             CHECK(mv::trial(Route::NativeFrame,sim)==(level==L'1' ? Trial::Audit : level==L'2' ? Trial::Simulator : Trial::Off));
             CHECK(mv::trial(Route::NativeHeadset,sim)==Trial::Off);
         }
-        CHECK(mv::within_extent(true,1850,1041) && mv::within_extent(true,1920,1080));
-        CHECK(!mv::within_extent(true,1922,1080) && !mv::within_extent(true,1920,1081));
-        CHECK(!mv::within_extent(true,1919,1080) && !mv::within_extent(true,0,1080));
-        CHECK(mv::within_extent(false,2560,1440) && !mv::within_extent(false,2880,1620));
+        CHECK(mv::within_extent(Trial::WmrDesktop,1850,1041) && mv::within_extent(Trial::WmrDesktop,1920,1080));
+        CHECK(!mv::within_extent(Trial::WmrDesktop,1922,1080) && !mv::within_extent(Trial::WmrDesktop,1920,1081));
+        CHECK(!mv::within_extent(Trial::WmrDesktop,1919,1080) && !mv::within_extent(Trial::WmrDesktop,0,1080));
+        CHECK(mv::within_extent(Trial::Simulator,2560,1440) && !mv::within_extent(Trial::Simulator,2880,1620));
+        for(auto tag:{L'Q',L'U'}) {
+            const auto high=[&](std::wstring_view k){
+                return k==L"DETROITVR_WMR_MULTIVIEW" || k==L"DETROITVR_NATIVE_OUTPUT" ? tag : wmr(k);
+            };
+            const auto scope=mv::trial(Route::NativeHeadset,high);
+            CHECK(scope==(tag==L'Q' ? Trial::WmrQuality : Trial::WmrUltra));
+            CHECK(mv::within_extent(scope,2560,1440)==(tag==L'U'));
+            CHECK(mv::within_extent(scope,2304,1296)==(tag==L'Q'));
+            CHECK(!mv::within_extent(scope,1920,1080) && !mv::within_extent(scope,2880,1620));
+            CHECK(mv::trial(Route::NativeHeadset,[&](std::wstring_view k){
+                return k==L"DETROITVR_NATIVE_OUTPUT" ? L'?' : high(k);
+            })==Trial::Off);
+        }
     }
     {
         struct Driver {
@@ -180,11 +193,25 @@ int main(int argc,char** argv) {
         VkSamplerCreateInfo src{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         src.minFilter=src.magFilter=VK_FILTER_LINEAR;
         src.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        src.maxLod=VK_LOD_CLAMP_NONE;
         StockTextureQuality filter{2,16.f,2.f};
+        for(unsigned preset=1;preset<=4;++preset) {
+            StockTextureQuality mode{preset,16.f,2.f};
+            for(float lod:{6.f,9.f,31.f,VK_LOD_CLAMP_NONE,std::numeric_limits<float>::max()}) {
+                src.maxLod=lod;
+                src.anisotropyEnable=VK_FALSE;
+                src.maxAnisotropy=4.f;
+                CHECK(!mode.apply(src));
+                src.anisotropyEnable=VK_TRUE;
+                src.maxAnisotropy=1.f;
+                CHECK(!mode.apply(src));
+                src.maxAnisotropy=2.f;
+                CHECK(bool(mode.apply(src))==(lod==9.f));
+            }
+        }
+        src.maxLod=9;
         const auto high=filter.apply(src);
         CHECK(high && high->anisotropyEnable && high->maxAnisotropy==16 && !high->mipLodBias);
-        CHECK(!src.anisotropyEnable && !filter.apply(*high));
+        CHECK(src.maxAnisotropy==2 && !filter.apply(*high));
         filter.preset=1;
         CHECK(!filter.apply(*high) && filter.apply(src)->maxAnisotropy==8);
         filter={4,4.f,.125f};
@@ -613,6 +640,21 @@ int main(int argc,char** argv) {
         CHECK(!pack_hud(frame,*m)); // Never duplicate a marker as an ordinary screen draw.
         CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xe7b640a029214777ULL)==StockHudKind::Marker);
         CHECK(stock_hud_kind(0x88f62a3735e712bcULL,0xa811efadd5240e65ULL)==StockHudKind::Marker);
+        CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xa811efadd5240e65ULL,true)==StockHudKind::Marker);
+        CHECK(stock_hud_kind(0x61907940ec5a83b2ULL,0x65b097fbf02c5a5dULL,true)==StockHudKind::Marker);
+        CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xa811efadd5240e65ULL,false)==StockHudKind::None);
+        CHECK(stock_hud_kind(0x61907940ec5a83b2ULL,0x65b097fbf02c5a5dULL,false)==StockHudKind::None);
+        CHECK(stock_hud_kind(0x61907940ec5a83b2ULL,0xa811efadd5240e65ULL,true)==StockHudKind::None);
+        CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xebbdf6b56011355eULL,true)==StockHudKind::None);
+        VkPipelineDepthStencilStateCreateInfo inert{};
+        inert.stencilTestEnable=true;
+        inert.front.compareOp=inert.back.compareOp=VK_COMPARE_OP_ALWAYS;
+        CHECK(stock_inert_stencil(inert));
+        inert.front.passOp=VK_STENCIL_OP_REPLACE;
+        CHECK(!stock_inert_stencil(inert));
+        inert.front.passOp=VK_STENCIL_OP_KEEP;
+        inert.back.compareOp=VK_COMPARE_OP_EQUAL;
+        CHECK(!stock_inert_stencil(inert));
         CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xa811efadd5240e65ULL)==StockHudKind::None);
         auto divided=split_viewport(v,area,frame.size);
         CHECK(divided);

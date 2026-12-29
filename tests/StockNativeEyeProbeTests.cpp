@@ -95,6 +95,12 @@ int main() {
         const auto tilt=glm::rotate(glm::mat4(1.f),.10f,glm::vec3{0,0,1});
         const auto level=StockNativeRenderView::steady_rig(tilt,comfort.calibration,1.f,{});
         CHECK(std::abs(level[1][0])<1e-5f);
+        const auto bank=glm::rotate(glm::mat4(1.f),.25f,glm::vec3{0,0,1});
+        CHECK(std::abs(StockNativeRenderView::steady_rig(bank,comfort.calibration,1.f,{})[1][0])>.15f);
+        comfort.calibration.horizon=3;
+        CHECK(std::abs(StockNativeRenderView::steady_rig(bank,comfort.calibration,1.f,{})[1][0])<1.e-5f);
+        const auto overhead=glm::rotate(glm::mat4(1.f),1.5f,glm::vec3{1,0,0});
+        CHECK(StockNativeRenderView::steady_rig(overhead,comfort.calibration,1.f,{})==overhead);
     }
     // A three-metre orbit can move over half a metre per game tick.
     // The renderer must still use exactly one centre for both eyes.

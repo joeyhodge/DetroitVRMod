@@ -6,7 +6,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[re
 if ($errors) {throw $errors[0]}
 foreach ($name in 'New-DetroitChild','New-DetroitHeadsetProbe','Get-DetroitEpicLocations','Get-DetroitEpicInventory','Get-Sha256','Find-Detroit',
          'New-DetroitLaunch','Test-DetroitMultiview','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
-         'Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
+         'Get-DetroitExitIssue','Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
     if (!$fn) {throw "Missing launcher function: $name"}
     Set-Item -Path "Function:$name" -Value ($fn.Body.GetScriptBlock())
@@ -127,6 +127,15 @@ try {
     if ($details.Path -ne $fake -or $details.Digest -ne (Get-Sha256 $fake)) {throw 'Wrong executable selected'}
     Add-Content -LiteralPath $journal -Encoding UTF8 -Value '{"incomplete":'
     Assert-EpicRejected '' 'Epic installation journal is unreadable*'
+    $start=[DateTime]::UtcNow.AddSeconds(-5)
+    if ((Get-DetroitExitIssue -1073741819 $fixture $start $false) -notlike '*0xC0000005*') {throw 'Missing exception status'}
+    if (!(Get-DetroitExitIssue 0 $fixture $start $true)) {throw 'Recorder failure marked successful'}
+    $report=Join-Path $fixture '01234567-890a-bcde-1234-0123456789ab.dmp'
+    try {
+        [IO.File]::WriteAllText($report,'test')
+        if ((Get-DetroitExitIssue 0 $fixture $start $false) -notlike '*dump*') {throw 'Missed new dump'}
+        if (Get-DetroitExitIssue 0 $fixture $start.AddMinutes(1) $false) {throw 'Old dump blocked launch'}
+    } finally {[IO.File]::Delete($report)}
 } finally {
     foreach ($file in $fake,$dat,$idx,$index,$journal,$pending) {[IO.File]::Delete($file)}
     if ([IO.Directory]::Exists($marker)) {[IO.Directory]::Delete($marker)}
@@ -321,7 +330,7 @@ foreach ($renderer in 'Ask','Synced','Mono','AFR') {
     if (Test-DetroitMultiview $renderer) {throw "Experimental WMR accepted $renderer"}
 }
 foreach ($bad in @(@{Mode='OpenXR'},@{Mode='SteamVR'},@{ProbeOnly=$true},@{Multiview='Audit'},
-                   @{Multiview='Off'},@{NativeOutput='1296'},@{SceneScale='110'},@{Resolve='Reproject'},@{Transfer='Host'})) {
+                   @{Multiview='Off'},@{NativeOutput='1620'},@{SceneScale='110'},@{Resolve='Reproject'},@{Transfer='Host'})) {
     & {
         foreach ($key in $bad.Keys) {Set-Variable -Name $key -Value $bad[$key]}
         if (Test-DetroitMultiview Native) {throw "Unexpected WMR scope: $key"}
@@ -329,6 +338,14 @@ foreach ($bad in @(@{Mode='OpenXR'},@{Mode='SteamVR'},@{ProbeOnly=$true},@{Multi
         if ($rejected['DETROITVR_WMR_MULTIVIEW'] -or $rejected['DETROITVR_MULTIVIEW']) {throw "Bad child environment: $key"}
     }
 }
+foreach ($NativeOutput in '1296','1440') {
+    $e=(New-DetroitLaunch Native).EnvironmentVariables
+    $expected=if($NativeOutput -eq '1296'){'Q'}else{'U'}
+    if ($e['DETROITVR_WMR_MULTIVIEW'] -ne $expected -or $e['DETROITVR_NATIVE_OUTPUT'] -ne $NativeOutput) {
+        throw 'Missing matched WMR output scope'
+    }
+}
+$NativeOutput='Desktop'
 $Mode='Simulator';$sim=$true;$Multiview='Off'
 $SampleAtlas=$true
 if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SAMPLE_ATLAS'] -ne '1' -or

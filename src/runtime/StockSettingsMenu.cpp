@@ -35,6 +35,8 @@ struct Model {
     uint8_t route_info{};
     HeadsetInfo headset{};
     StockDetail detail{};
+    bool reader{};
+    int8_t dialogue_zoom{};
     bool operator==(const Model&) const = default;
 };
 
@@ -110,6 +112,8 @@ void draw_panel(const Model& model) {
         row(Row::InspectZoom,"  Inspect: extra prompt size",text);
         std::snprintf(text,sizeof text,"< %.1f m >",model.camera.reading_distance());
         row(Row::HudDepth,"  HUD reading plane",text);
+        std::snprintf(text,sizeof text,"< %d%% >",100+20*model.dialogue_zoom);
+        row(Row::ReaderZoom,model.reader ? "  Dialogue (F6 on)" : "  Dialogue (F6 off)",text);
         row(Row::DetailReset,"  Reset detail","Enter / A");
         row(Row::DetailClose,"  Close settings","Back / B");
     } else if(model.page==Page::Rig) {
@@ -122,13 +126,15 @@ void draw_panel(const Model& model) {
         std::snprintf(text,sizeof text,"< %+.1f m >",model.camera.dolly*.1);
         row(Row::Dolly,"  Camera dolly",text);
         std::snprintf(text,sizeof text,"< %d / 3 >",int(model.camera.bump));
-        row(Row::Bump,"  Game camera bump filter",text);
+        row(Row::Bump,"  Game camera bump filter",model.camera.guard ? "Guarded" : text);
+        row(Row::ShotGuard,"  Shot guard",model.camera.guard==2 ? "< Anchor >" :
+            model.camera.guard ? "< Soft 6 cm >" : "< Off >");
         row(Row::RigReset,"  Reset rig","Enter / A");
         row(Row::RigClose,"  Close settings","Back / B");
     } else if(model.page==Page::Comfort) {
         const auto level=[](int i) {return i==3 ? "< High >" : i==2 ? "< Mid >" : i==1 ? "< Low >" : "< Off >";};
         row(Row::ComfortPage,"  Settings page","< Comfort >");
-        row(Row::Horizon,"  Horizon assist",model.camera.horizon==2 ? "< Z up >" :
+        row(Row::Horizon,"  Horizon assist",model.camera.horizon==3 ? "< Cinema Y >" : model.camera.horizon==2 ? "< Z up >" :
             model.camera.horizon==1 ? "< Y up >" : "< Off >");
         row(Row::Damping,"  Game camera damping",level(model.camera.damping));
         row(Row::Vignette,"  Lens vignette",level(model.camera.vignette));
@@ -179,6 +185,9 @@ void draw_panel(const Model& model) {
         if(!m.upload_us) std::snprintf(line,sizeof line,"Queue p95 %u ms   Upload pending",m.queue_p95_ms);
         info(404,m.active ? line : "Waiting for a full 3D interval");
         std::snprintf(line,sizeof line,"Profile: %s",h.profile[0] ? h.profile.data() : "Launcher default");
+        if(m.active && m.budget_mib)
+            std::snprintf(line,sizeof line,"Local %u / %u MiB    Max tick %u.%u ms",m.local_mib,m.budget_mib,
+                m.tick_us/1000,(m.tick_us/100)%10);
         info(440,line);
     } else if(model.page==Page::Rendering) {
         const auto& r=model.requested;
@@ -209,6 +218,15 @@ void draw_panel(const Model& model) {
         if(ImGui::CalcTextSize(stats).x>width-64)
             std::snprintf(stats,sizeof stats,"Gap %u ms   Missed %u",m.gap_ms,m.missed);
         list->AddText({32,439},secondary,m.active ? stats : "Waiting for a full 3D interval");
+        if(m.active) {
+            const auto peak=float(std::max<uint16_t>(50,*std::max_element(m.gap_history.begin(),m.gap_history.end())));
+            for(size_t i=0;i<m.gap_history.size();++i) {
+                const float x=32.f+19.5f*i;
+                const auto ms=m.gap_history[i];
+                if(ms) list->AddRectFilled({x,429.f-22.f*ms/peak},{x+16.f,429.f},
+                    ms>50 ? IM_COL32(255,193,114,255) : cyan);
+            }
+        }
     } else if(model.page==Page::Camera) {
         char value[32];
         row(Row::CameraPage,"  Settings page","< Camera >");
@@ -230,6 +248,7 @@ void draw_panel(const Model& model) {
             case StickAction::Recenter: return "< Recenter >";
             case StickAction::Framing: return "< Framing >";
             case StickAction::Stats: return "< Stats >";
+            case StickAction::Reader: return "< Dialogue size >";
             default: return "< Off >";
             }
         };
@@ -291,10 +310,12 @@ void draw_panel(const Model& model) {
     if(model.page==Page::Detail) help="Color controls need a GPU resolve preset.";
     if(model.row==Row::InspectZoom) help="LB / right mouse. Total zoom capped at 200%.";
     if(model.row==Row::HudDepth) help="Full lens only. Does not move 3D targets.";
+    if(model.row==Row::ReaderZoom) help="F6 toggles prompt size. Inspect takes priority.";
     if(model.row==Row::Contrast) help="Only active on a matched subtitle strip.";
     if(model.row==Row::Dolly) help="Offset only. May clip walls. Enter resets.";
     if(model.row==Row::Yaw) help="Near center. 100% keeps 1:1 tracking.";
     if(model.row==Row::Bump) help="Filters short rig movements, not your head.";
+    if(model.row==Row::ShotGuard) help="Limit lean or anchor position. Keeps head turns.";
     if(model.row==Row::Relief) help=mono ? "Saved for stereo. No depth offset in Mono." : "Left: nearer. Right: farther. Enter resets.";
     if(model.row==Row::MarkerInput) help=mono ? "One centered marker; no stereo depth offset." :
         native ? "Try HUD plane for doubled prompts. Enter resets." :
@@ -459,7 +480,7 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         !input.menu_open, input.menu_open && input.page!=Page::Rendering && input.page!=Page::Headset ? StockPerformance{} : metrics,
         input.page,input.read_boost,input.performance,input.menu_open && input.page==Page::Reading && input.inspect,
         input.camera,input.shortcuts,input.selected,input.occupied,
-        input.running,input.requested,input.depth_option,input.route_info,headset,input.detail};
+        input.running,input.requested,input.depth_option,input.route_info,headset,input.detail,input.reader,input.dialogue_zoom};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);

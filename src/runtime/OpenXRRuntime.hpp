@@ -21,6 +21,7 @@
 
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+#include "runtime/StockXrActions.hpp"
 
 #include <array>
 #include <atomic>
@@ -114,6 +115,7 @@ public:
         mark.subtitle.store(pair,std::memory_order_release);
     }
     // The held input never selects a camera or a layer.
+    uint32_t stock_motion_keys() const noexcept override { return m_motion.controls(); }
     void stock_inspection_input(bool held) noexcept override {
         m_stock_rmb.store(held,std::memory_order_relaxed);
     }
@@ -131,7 +133,7 @@ public:
             requested.set(input.camera);
         } while(requested!=old && !m_stock_camera.compare_exchange_weak(old,requested));
         if(input.hud_controls)
-            m_stock_hud_tuning.store(input.hud.reading(input.inspect,input.read_boost,input.detail.inspect_zoom),std::memory_order_relaxed);
+            m_stock_hud_tuning.store(input.effective_hud(),std::memory_order_relaxed);
         if(input.detail.valid()) m_detail.store(input.detail,std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
         const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
@@ -262,6 +264,7 @@ private:
     bool prepare_stock_readback_locked(const GameVulkanCopyContext&,const StockDisplayImage&,StockReadback&);
     bool prepare_stock_spectator_locked(const GameVulkanCopyContext&);
     bool spectator_can_follow(const StockDisplayImage&,uint64_t cut,uint64_t pair,bool world_gap=false) const;
+    bool spectator_can_recover(const StockDisplayImage&,uint64_t cut) const;
     StockCopySubmission queue_stock_copy_locked(const GameVulkanCopyContext&,const StockDisplayImage&,
         uint32_t,const VkSemaphore*,StockFrameKind,const CameraRenderReceipt*,uint64_t spectator_cut=0,
         uint64_t spectator_right_pair=0,bool world_gap=false);
@@ -378,6 +381,7 @@ private:
     PFN_vkDestroyInstance m_vk_destroy_instance{};
     PFN_vkGetPhysicalDeviceQueueFamilyProperties m_vk_get_queue_family_properties{};
     PFN_vkGetPhysicalDeviceMemoryProperties m_vk_get_memory_properties{};
+    PFN_vkGetPhysicalDeviceMemoryProperties2 m_budget_query{};
     PFN_vkCreateDevice m_vk_create_device{};
     PFN_vkGetDeviceProcAddr m_vk_get_device_proc_addr{};
     PFN_vkDestroyDevice m_vk_destroy_device{};
@@ -416,6 +420,7 @@ private:
     XrSession m_session{XR_NULL_HANDLE};
     XrSpace m_local_space{XR_NULL_HANDLE};
     XrSpace m_view_space{XR_NULL_HANDLE};
+    StockXrActions m_motion{};
     XrSessionState m_session_state{XR_SESSION_STATE_UNKNOWN};
     XrEnvironmentBlendMode m_environment_blend_mode{
         XR_ENVIRONMENT_BLEND_MODE_OPAQUE};
@@ -972,6 +977,7 @@ private:
     bool m_ui_upload_dirty{};
     bool m_ui_image_ready{};
     bool m_ui_anchor_valid{};
+    uint32_t m_panel_samples{};
     bool m_ui_fit_dirty{true};
     XrPosef m_ui_anchor{};
     std::array<XrView, 2> m_ui_anchor_views{};

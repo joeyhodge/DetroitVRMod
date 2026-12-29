@@ -55,7 +55,7 @@ struct Shape {
     bool operator==(const Shape&) const = default;
     void subtitles(uint32_t left,uint32_t right,uint32_t level) noexcept {
         contrast=strip[0]=strip[1]=0;
-        if(!pitch || !height || !left || !right || (!level && !native_light) || level>3) return;
+        if(!pitch || !height || !left || !right || level>3) return;
         const uint32_t full=stride/pitch, crop=left0/pitch;
         auto pixels=[&](uint32_t y){return (y*full+32767u)/65535u;};
         const auto band=[&](uint32_t normalized) -> uint32_t {
@@ -105,24 +105,32 @@ struct ResolveBudget {
     bool adaptive{},paused{};
     uint32_t expensive{},light{};
     uint32_t reference_hz{},step{};
+    uint32_t rebounds{},probation{};
     void limit(Shape& s) const noexcept {
         if(adaptive && step && s.dst_width>s.width)
             s.dst_width=s.width+(s.dst_width-s.width)*(2-std::min(2u,step))/2;
     }
     void sample(double ms,uint32_t hz_x10) noexcept {
-        if(!adaptive || !(ms>0 && ms<1000)) return;
+        if(!adaptive) return;
+        if(!(ms>0 && ms<1000)) {expensive=light=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
         const auto threshold=hz_x10>=450 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
         expensive=ms>threshold ? expensive+1 : 0;
         light=ms<.62*threshold ? light+1 : 0;
+        // When a restored level immediately overruns the GPU again, increase
+        // the evidence required for the next promotion instead of pulsing.
+        if(probation && !--probation) rebounds=0;
         if(expensive>=(paused ? 24u : 8u)) {
+            if(probation) {rebounds=std::min(rebounds+1,2u);probation=0;}
             if(paused) step=std::min(2u,step+1);
             paused=true; expensive=0;
-        } else if(light>=180) {
+        } else if(paused && light>=(180u<<rebounds)) {
             if(step) --step;
             else paused=false;
+            probation=60;
             light=0;
         }
+        light=std::min(light,720u);
     }
 };
 

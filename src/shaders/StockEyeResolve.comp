@@ -48,7 +48,9 @@ vec3 motionSample(uint dst,vec3 now,vec3 prev,vec3 low,vec3 high) {
     vec3 d=unpackUnorm4x8(oldColor[dst+s.dstWidth]).rgb;
     vec3 dx=(r-l)*0.5,dy=(d-u)*0.5;
     vec2 flow=vec2(dot(dx,now-prev),dot(dy,now-prev))/(dot(dx,dx)+dot(dy,dy)+0.001);
-    if(dot(flow,flow)>0.64) return now;
+    // The axial taps have no diagonal sample. Extrapolating beyond
+    // their convex hull darkens moving fine branches and bright signs.
+    if(dot(flow,flow)>0.64 || abs(flow.x)+abs(flow.y)>1.0) return now;
     vec3 guess=prev+(flow.x<0 ? l-prev:r-prev)*abs(flow.x)+(flow.y<0 ? u-prev:d-prev)*abs(flow.y);
     // Reject disocclusions before clamping; clipping a bad sample to the
     // nearest plausible color must not turn it into an accepted match.
@@ -99,15 +101,15 @@ void main() {
                        max(maxError(north-now.rgb),maxError(south-now.rgb)));
         flatness=1.0-smoothstep(0.015,0.055,edge);
     }
-    if(s.clarity!=0) now.rgb=detail(now.rgb,west,east,north,south);
+    uint band=s.strip[t.z];
+    bool text=band!=0 && t.y>=(band&65535u) && t.y<(band>>16);
+    if(s.clarity!=0 && !text) now.rgb=detail(now.rgb,west,east,north,south);
     // Grade once, prior to the history comparison. Re-blending a mask
     // after history would progressively darken the corners.
     if(s.vignette!=0) {
         vec2 uv=(vec2(t.xy)+0.5)/vec2(s.dstWidth,s.height)*2.0-1.0;
         now.rgb*=1.0-0.18*float(min(s.vignette,3u))*smoothstep(0.60,1.12,length(uv));
     }
-    uint band=s.strip[t.z];
-    bool text=band!=0 && t.y>=(band&65535u) && t.y<(band>>16);
     if(text && s.contrast!=0) {
         float edge=min(float(t.y-(band&65535u)),float((band>>16)-1u-t.y));
         float darken=0.12*float(s.contrast)*smoothstep(0.0,6.0,edge);
@@ -136,9 +138,10 @@ void main() {
             float light=flatness*neutral*(1.0-smoothstep(0.061,0.095,maxError(change)));
             vec3 scalar=vec3(clamp(luma,-0.046,0.046)*amount);
             correction=mix(correction,scalar,light);
-            if(old.a!=now.a) correction=vec3(0);
         }
-        now.rgb+=correction;
+        // A changed coverage sample is not an opaque correspondence,
+        // including on the separate-eye and Mono paths.
+        if(old.a==now.a) now.rgb+=correction;
     }
     color[dst]=packUnorm4x8(now);
 }

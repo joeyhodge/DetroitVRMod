@@ -128,6 +128,9 @@ struct Panel {
         ui::SameLine();
         if(ui::Button("Browse...",{155*u,0})) app.browse();
         ui::SetItemTooltip("Select DetroitBecomeHuman.exe. The file identifies Steam or Epic.");
+        if(ui::Button("Find installed games")) app.start(Task::Find);
+        ui::SameLine();ui::Checkbox("Start client on launch",&app.choice.start_client);
+        ui::SetItemTooltip("Open Steam or Epic if needed. You handle sign-in. No client starts during checks.");
         ui::EndDisabled();
         if(app.select_required) {hint("Select a store above or browse to the original executable.");return;}
         if(!app.install.dir.empty()) {
@@ -160,7 +163,7 @@ struct Panel {
                 if(line.find(" | ")!=std::string::npos) {hint(line.c_str()+8);break;}
                 pos=app.output.find("OpenXR: ",pos+1);
             }
-        } else hint(epic && c.runtime==2 ? "Start Epic Games Launcher and Mixed Reality Portal first. Try Native with Desktop output." :
+        } else hint(epic && c.runtime==2 ? "Start Mixed Reality Portal first. Try Native with Desktop output." :
             c.runtime==1 ? "Use SteamVR for this run only. The Windows default stays unchanged." :
             c.runtime==2 ? "Original WMR path. Start Mixed Reality Portal first." :
             "Uses the active PC runtime. Detection does not start Detroit.");
@@ -227,6 +230,26 @@ struct Panel {
     }
     void graphics() {
         auto& c=app.choice;
+        label("NATIVE PRESETS");
+        const auto preset=[&](const char* title,unsigned index) {
+            if(ui::Button(title)) {
+                c.preset(index);
+                if(index==2 && app.profile.writable) {
+                    app.profile.value.current.hud.marker_zoom=2;
+                    app.profile.value.rendering.eye_scale=100;
+                }
+                app.note(index==2 && !app.profile.writable ?
+                    "Applied Ultra graphics. Detect headset first to also set 140% prompts." :
+                    "Preset applied. Review changes and Save.");
+            }
+        };
+        preset("Desktop",0);ui::SameLine();preset("Quality",1);ui::SameLine();preset("Reverb G2 / Ultra",2);
+        ui::SetItemTooltip("Native 1440p, Auto, Balanced, game filters. Loaded headset: 100% XR and 140% prompts.");
+        if(!c.portable() || !app.id.empty()) {
+            ui::SameLine();if(ui::Button("Last successful")) app.restore_last();
+            ui::SetItemTooltip("Restore launch settings for this runtime after a completed run with world frames.");
+        }
+        space();
         label("SCENE DETAIL");
         if(c.stereo==3) {
             constexpr const char* compositions[]{"Runtime quads","Per-eye projection (test)"};
@@ -257,13 +280,15 @@ struct Panel {
         ui::EndDisabled();
         if(!c.large_native()) hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
+        ui::Checkbox("OpenXR controllers for settings (test)",&c.motion_menu);
+        if(c.motion_menu) hint("One launch. Stick clicks: left recenter, right menu. Right stick to navigate; triggers: right select, left back. No game input.");
         if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
             ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
             if(c.runtime==2) hint(c.can_multiview() ?
-                "WMR test for one launch. Set Detroit scaling to 100%. Only compatible passes up to 1920 x 1080 use multiview." :
-                "WMR needs Balanced / Desktop, Game setting, Auto transfer and Balanced color resolve.");
+                "One WMR launch. Use 100% game scaling. Quality and Ultra require an exact target match; other passes stay Native." :
+                "WMR needs Desktop through Ultra, Game setting, Auto transfer and Balanced color resolve.");
             else hint(!c.can_multiview() ? "Use Game setting and Balanced, Quality or Ultra." :
                 "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
         }
@@ -281,7 +306,7 @@ struct Panel {
         constexpr const char* quality[]{"Game filters","8x anisotropy","16x anisotropy","16x  /  -0.25 mip","16x  /  -0.50 mip"};
         static_assert(std::size(quality)==std::size(textures));
         ui::SetNextItemWidth(200*u);ui::Combo("Distance detail",&c.texture,quality,int(std::size(quality)));
-        if(c.texture) hint("Eligible repeating textures only. Negative mip bias can add shimmer; try 16x alone first.");
+        if(c.texture) hint("Only bounded repeat samplers already using AF. Leave at Game filters if the panel darkens.");
         hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
             "Prefers shared GPU buffers with automatic fallback to host memory.");
         hint(c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
@@ -347,9 +372,13 @@ struct Panel {
         space();label("MOTION COMFORT");
         slider("Yaw assist",cam.yaw,-4,4,0,5,"%+d%%%%");
         slider("Game camera bump filter",cam.bump,0,3);
+        int guard=cam.guard;
+        ui::SetNextItemWidth(260*u);
+        if(ui::Combo("Shot guard",&guard,"Off\0Soft 6 cm\0Anchor\0")) cam.guard=int8_t(guard);
+        hint("Limit lean and offsets in tight shots. Anchor keeps head turns and stereo but disables positional travel. Applies until turned off, not automatic collision detection.");
         int axis=cam.horizon;
         ui::SetNextItemWidth(260*u);
-        if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0")) cam.horizon=int8_t(axis);
+        if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0Cinema Y\0")) cam.horizon=int8_t(axis);
         slider("Game camera damping",cam.damping,0,3);
         slider("Vignette",cam.vignette,0,3);
         hint("Yaw assist adds a small turn near center. Damping and bump filtering affect the game rig, not head tracking. Vignette needs a temporal preset.");
@@ -409,6 +438,8 @@ struct Panel {
         int8_t boost=int8_t(p.boost);
         slider("LB / right-click boost",boost,0,2,0,10,"+%d%%%%");
         slider("Inspect: extra prompt size",p.detail.inspect_zoom,0,3,0,20,"+%d%%%%");
+        slider("Dialogue size (F7)",p.dialogue_zoom,0,5,100,20,"%d%%%%");
+        hint("F7 toggles dialogue size for the entire prompt. Investigation overrides it until released.");
         hint("Prompt zoom caps at 200%. Contrast needs a temporal preset and a matched subtitle strip in both eyes.");
         p.boost=uint8_t(boost);
         space();label("2D PANEL");
@@ -421,6 +452,7 @@ struct Panel {
         ui::PopItemWidth();
         if(ui::Button("Reset HUD and panel")) {
             h={};p.boost=0;l={};p.camera.hud_depth=0;p.detail.inspect_zoom=p.detail.contrast=0;
+            p.dialogue_zoom=StockPreset{}.dialogue_zoom;
         }
     }
     void profiles() {
@@ -454,7 +486,7 @@ struct Panel {
         space();label("CONTROLLER    /    L3 + R3");
         auto action=[&](const char* key,StickAction& a) {
             int n=int(a);ui::SetNextItemWidth(220*u);
-            if(ui::Combo(key,&n,"Menu\0Recenter\0Framing\0Stats\0Disabled\0")) a=StickAction(n);
+            if(ui::Combo(key,&n,"Menu\0Recenter\0Framing\0Stats\0Disabled\0Dialogue size\0")) a=StickAction(n);
         };
         action("Tap",p.shortcuts.tap);action("Hold",p.shortcuts.hold);
         int ms=p.shortcuts.tenths;
@@ -471,6 +503,13 @@ struct Panel {
             ui::SameLine();if(ui::Button("Session folder")) app.open(report.log.parent_path());
             const auto file=report.log.parent_path().filename().u8string();
             hint(reinterpret_cast<const char*>(file.c_str()));
+        }
+        if(report.panelCount) {
+            ui::Text("Menu: %d source checks   /   peak channel %d of 255",report.panelCount,report.panelPeak);
+            if(report.panelPeak<=12) hint("Only dark panel samples. A loading fade can do this; check again at the menu.");
+        }
+        if(!report.samples.empty() && ui::Button("Copy timing CSV")) {
+            ui::SetClipboardText(report.timeline().c_str());app.note("Recent gameplay timings copied, without IDs or paths.");
         }
         const auto& q=report.quality;
         if(q.requested) {
@@ -514,6 +553,12 @@ struct Panel {
                 hint("Sampled before overlays, not inside the headset. Camera movement can also trigger these counts.");
             }
             const auto& s=report.samples.back();
+            int64_t dark{},expired{},stalls{};
+            for(const auto& item:report.samples) {
+                dark+=item.dark;expired+=item.expired;stalls+=item.gap_us>100000;
+            }
+            ui::Text("Expired %lld   /   dark samples %lld   /   intervals over 100 ms gap %lld",expired,dark,stalls);
+            if(s.vram_mib) ui::Text("Device-local usage %d MiB",s.vram_mib);
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
             if(report.delivered) {

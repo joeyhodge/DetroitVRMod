@@ -9,15 +9,30 @@
 
 namespace detroitvr {
 
+// Keep the submit and upload tail clear before sampling a successor.
+inline std::chrono::microseconds native_lead_window(std::chrono::steady_clock::time_point now,
+    std::chrono::steady_clock::time_point sampled,std::chrono::steady_clock::time_point expiry,
+    std::chrono::steady_clock::time_point successor,std::chrono::steady_clock::duration guard) noexcept {
+    using namespace std::chrono;
+    if(guard<0us) return {};
+    const auto slack=duration_cast<microseconds>(std::min(expiry-guard-16ms,successor-8ms)-now);
+    const auto lead=duration_cast<microseconds>(now-sampled-38ms);
+    const auto budget=std::min({lead,slack,5'000us});
+    return budget>=2ms ? budget : 0us;
+}
+
 // One immutable overlay update per reporting interval, never per draw.
 struct StockPerformance {
     uint32_t pairs_x10{}, queue_p95_ms{}, gap_ms{}, missed{}, upload_us{};
     bool active{};
-    std::array<uint16_t,36> history{};
+    std::array<uint16_t,36> history{},gap_history{};
+    uint32_t local_mib{},budget_mib{},tick_us{};
     void append(const StockPerformance& previous) noexcept {
         if(!active) return;
         std::copy(previous.history.begin()+1,previous.history.end(),history.begin());
         history.back()=uint16_t(std::min(pairs_x10,65535u));
+        std::copy(previous.gap_history.begin()+1,previous.gap_history.end(),gap_history.begin());
+        gap_history.back()=uint16_t(std::min(gap_ms,65535u));
     }
     bool operator==(const StockPerformance&) const = default;
 };

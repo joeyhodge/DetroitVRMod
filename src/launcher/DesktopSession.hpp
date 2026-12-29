@@ -7,18 +7,19 @@
 #include <tlhelp32.h>
 
 namespace detroitvr::desktop {
-inline bool game_open() {
+inline bool process_running(const wchar_t* name,bool unknown) {
     auto snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
-    if(snap==INVALID_HANDLE_VALUE) return true;
+    if(snap==INVALID_HANDLE_VALUE) return unknown;
     PROCESSENTRY32W p{sizeof(p)};
     bool active=false;
-    if(!Process32FirstW(snap,&p)) active=true;
+    if(!Process32FirstW(snap,&p)) active=unknown;
     else do {
-        if(!_wcsicmp(p.szExeFile,L"DetroitBecomeHuman.exe")) {active=true;break;}
+        if(!_wcsicmp(p.szExeFile,name)) {active=true;break;}
     } while(Process32NextW(snap,&p));
     CloseHandle(snap);
     return active;
 }
+inline bool game_open() {return process_running(L"DetroitBecomeHuman.exe",true);}
 
 inline fs::path choose_file(HWND owner,bool save,bool sim=false,bool game=false) {
     wchar_t path[4096]{};
@@ -52,6 +53,18 @@ struct Session {
     Task task{};
     HANDLE process{},reader{};
     ULONGLONG refresh_at{};
+    DWORD session_id{};
+    fs::path last_good() const {
+        auto tag=std::wstring(install.epic ? L"Last-Epic-" : L"Last-Steam-");
+        return root/(tag+std::to_wstring(choice.runtime)+L"-"+id+L".ini");
+    }
+    void restore_last() {
+        bool valid=false;
+        const auto saved=Options::read(last_good(),&valid);
+        if(!valid || saved.runtime!=choice.runtime) {note("No verified launch saved for this headset yet.",true);return;}
+        choice=saved;checks.files=false;
+        note("Loaded last successful graphics. Review and Save to apply.");
+    }
     ~Session() {
         if(process) CloseHandle(process);
         if(reader) CloseHandle(reader);
@@ -144,12 +157,18 @@ struct Session {
     // registry edits or execution policy change. The script rechecks the EXE.
     void start(Task request,bool then_launch=false) {
         if(process || game_open()) {note("Close Detroit before running checks or launching.",true);return;}
-        if(select_required && request!=Task::Identify && request!=Task::EpicInventory) {
+        if(select_required && request!=Task::Identify && request!=Task::EpicInventory && request!=Task::Find) {
             note("Choose a game installation first.",true);return;
         }
         if(request==Task::Launch) {
             const auto step=checks.next(choice.portable());
             if(step!=Task::Launch) {start(step,true);return;}
+        }
+        if((request==Task::Launch || request==Task::FlatEpic) && !choice.start_client &&
+           !process_running(install.epic ? L"EpicGamesLauncher.exe" : L"steam.exe",false)) {
+            note(install.epic ? "Open Epic Games Launcher or select Start client on launch." :
+                                "Open Steam or select Start client on launch.",true);
+            return;
         }
         const auto args=choice.args(request,id,request==Task::Identify ? Installation{false,pending_directory} : install);
         if(args.empty()) {note("Select the game and headset again.",true);return;}
@@ -188,9 +207,10 @@ struct Session {
             note("Unable to start Windows PowerShell. Check the package.",true);return;
         }
         CloseHandle(pi.hThread);
+        session_id=pi.dwProcessId;
         task=request;
         process=pi.hProcess;
-        if(!probe) choice.multiview=false;
+        if(!probe) { choice.multiview=false; choice.motion_menu=false; }
         note(request==Task::Identify ? "Identifying the selected edition..." :
              request==Task::FlatEpic ? "Checking Epic before starting without VR..." :
              request==Task::EpicInventory ? "Checking Epic files only. No game will start." :
@@ -222,6 +242,9 @@ struct Session {
         if(reader) {CloseHandle(reader);reader=nullptr;}
         if(task==Task::Launch) {
             report.refresh(root/L"runs",install.epic);
+            if(!result && !report.samples.empty() &&
+                report.log.parent_path().filename().wstring().ends_with(L"-"+std::to_wstring(session_id)))
+                choice.save(last_good());
             playing=game_open();
             if(!playing) profile.load(root,choice,id,install.epic);
             ShowWindow(window,SW_RESTORE);
@@ -234,6 +257,18 @@ struct Session {
                 note("PowerShell blocked Launch.ps1 before the check ran. See Diagnostics.",true);return;
             }
             note("Check failed. See Diagnostics for the original message.",true);return;
+        }
+        if(task==Task::Find) {
+            const auto match=[&](std::string_view expected) {
+                return output.starts_with(expected) && output.find_first_not_of("\r\n",expected.size())==output.npos;
+            };
+            if(match("DVR_INSTALLS=1") || match("DVR_INSTALLS=2")) {
+                select_install({output[13]=='2',{}});
+                note(install.epic ? "Epic detected. Check files to verify readiness." :
+                                    "Steam detected. Check files to verify readiness.");
+            } else if(match("DVR_INSTALLS=3")) note("Both editions detected. Choose your edition above.");
+            else note("No verified automatic match. Browse to DetroitBecomeHuman.exe.",true);
+            return;
         }
         if(task==Task::FlatEpic) {
             playing=game_open();

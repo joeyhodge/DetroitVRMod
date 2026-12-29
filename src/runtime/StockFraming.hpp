@@ -13,6 +13,7 @@ struct StockCameraTuning {
     // Authored rig only. 1 = Y up, 2 = Z up. Never filter the headset.
     int8_t horizon{}, damping{}, vignette{};
     int8_t yaw{}, lateral{}, dolly{}, hud_depth{}, bump{};
+    int8_t guard{}; // 0 = unbounded, 1 = soft 6 cm, 2 = authored midpoint
     constexpr float reading_distance() const noexcept {return 2.f+.2f*hud_depth;}
     // HUD depth travels with the stereo pair, but belongs to HUD settings.
     constexpr void reset_camera() noexcept {
@@ -20,15 +21,15 @@ struct StockCameraTuning {
         *this={};
         hud_depth=depth;
     }
-    constexpr bool smooth_rig() const noexcept {return damping || bump;}
+    constexpr bool smooth_rig() const noexcept {return damping || (bump && !guard);}
     constexpr int world_percent() const noexcept {return 100+5*world;}
     constexpr int travel_percent() const noexcept {return 100+10*travel;}
     constexpr bool valid() const noexcept {
         return world>=-4 && world<=5 && travel>=-5 && travel<=2 &&
             height>=-10 && height<=10 && forward>=-10 && forward<=10 &&
-            horizon>=0 && horizon<=2 && damping>=0 && damping<=3 && vignette>=0 && vignette<=3 &&
+            horizon>=0 && horizon<=3 && damping>=0 && damping<=3 && vignette>=0 && vignette<=3 &&
             yaw>=-4 && yaw<=4 && lateral>=-20 && lateral<=20 && dolly>=-10 && dolly<=15 &&
-            hud_depth>=-1 && hud_depth<=5 && bump>=0 && bump<=3;
+            hud_depth>=-1 && hud_depth<=5 && bump>=0 && bump<=3 && guard>=0 && guard<=2;
     }
     bool operator==(const StockCameraTuning&) const = default;
 };
@@ -40,15 +41,18 @@ struct StockCameraRequest {
     StockFraming framing{StockFraming::Full};
     constexpr void set(const StockCameraTuning& c) noexcept {
         if(!c.valid()) return;
-        scale=uint8_t(c.world+4+16*(c.travel+5));
+        // Travel and HUD depth each occupy three bits. Keep the guard in
+        // the spare high bits so it cannot change between eye reservations.
+        scale=uint8_t(c.world+4+16*(c.travel+5)+128*(c.guard&1));
         comfort=uint8_t(c.horizon+4*c.damping+16*c.vignette+64*c.bump);
-        aim=uint8_t(c.yaw+4+16*(c.hud_depth+1));
+        aim=uint8_t(c.yaw+4+16*(c.hud_depth+1)+128*(c.guard>>1));
         height=c.height;forward=c.forward;lateral=c.lateral;dolly=c.dolly;
     }
     constexpr StockCameraTuning camera() const noexcept {
-        return {int8_t((scale&15)-4),int8_t((scale>>4)-5),height,forward,
+        return {int8_t((scale&15)-4),int8_t(((scale>>4)&7)-5),height,forward,
             int8_t(comfort&3),int8_t((comfort>>2)&3),int8_t((comfort>>4)&3),
-            int8_t((aim&15)-4),lateral,dolly,int8_t((aim>>4)-1),int8_t(comfort>>6)};
+            int8_t((aim&15)-4),lateral,dolly,int8_t(((aim>>4)&7)-1),int8_t(comfort>>6),
+            int8_t((scale>>7)|((aim>>6)&2))};
     }
     bool operator==(const StockCameraRequest&) const = default;
 };

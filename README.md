@@ -162,23 +162,27 @@ The panel appears in the headset, not on the desktop mirror. The current
 </p>
 
 - **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
+- **F6** toggles dialogue magnification for recognized prompts. Change the size
+  in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
 - **F8** cycles through Full lens, Fitted and Wide.
 - **F7** opens Rendering. Press **F10** there for the headset model, timing,
   per-eye targets and next-launch scale. Press **F10** again for comfort
   controls and separate HUD and subtitle insets.
 
-See [controls, profiles and performance](docs/DetroitVRStockProfiles.md).
+See [controls, profiles and performance](docs/DetroitVRStockProfiles.md)
+and [r158 changes and test checklist](docs/Native-r158.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
 [Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.
 Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. WMR requires
-**Balanced / Desktop**, **Game setting** (100% in Detroit), **Auto** transfer
-and **Balanced** color resolve. Only compatible geometry batches use multiview.
+check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. Use
+Desktop, Quality or Ultra output with **Game setting** scene scale. For WMR
+keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
+Quality and Ultra are experimental. Only compatible geometry batches use multiview.
 It does not increase per-eye resolution. Leave it unchecked for regular Native.
 
 Both paths use [r146 lighting stabilization](docs/Native-r146.md) to correct
-clipped reflections per eye and smooth small brightness changes on low-detail
+the scissor bounds of supported reflection passes and smooth small brightness changes on low-detail
 surfaces. The Diagnostics panel reports raw screen differences separately
 from brightness differences on matching scene details.
 

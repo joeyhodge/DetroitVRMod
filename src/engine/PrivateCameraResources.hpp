@@ -212,6 +212,7 @@ public:
         VkViewport viewport{};
         VkRect2D scissor{};
         StockHudKind kind{};
+        uint32_t raster_flags{};
     };
     std::optional<StockHudDraw> stock_hud_raster(VkCommandBuffer cb,bool indexed,uint32_t count,
         HudSample* sample=nullptr) noexcept;
@@ -1529,6 +1530,7 @@ private:
         bool display_program{};
         bool neutral_velocity_program{};
         StockHudKind stock_hud_kind{};
+        uint32_t stock_hud_flags{};
         PrivateDisplayRasterPipeline display_raster;
         PrivateCameraRasterState::Pipeline replay_raster;
         PrivateAttachmentColor attachment_color{};

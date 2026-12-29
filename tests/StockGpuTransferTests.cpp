@@ -70,7 +70,8 @@ struct Driver {
     VkCommandPool pool{};
     VkCommandBuffer cb{};
     VkPhysicalDeviceMemoryProperties props{};
-    int init(bool multiview=false) {
+    enum class Task { Transfer, Marker, Multiview };
+    int init(Task task=Task::Transfer) {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.apiVersion=VK_API_VERSION_1_1;
         VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -81,6 +82,19 @@ struct Driver {
         std::vector<VkPhysicalDevice> all(n);
         VK(vkEnumeratePhysicalDevices(i,&n,all.data()));
         for(auto gpu:all) {
+            // Prompt raster tests use one device. They do not need external
+            // memory or a headset, so a software ICD can run them as well.
+            if(task==Task::Marker) {
+                VkPhysicalDeviceProperties p{};
+                VkFormatProperties format{};
+                vkGetPhysicalDeviceProperties(gpu,&p);
+                vkGetPhysicalDeviceFormatProperties(gpu,VK_FORMAT_R32G32_SFLOAT,&format);
+                const auto needed=VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+                if(p.apiVersion<app.apiVersion || (format.optimalTilingFeatures&needed)!=needed) continue;
+                std::printf("Prompt raster device: %s\n",p.deviceName);
+                pd=gpu;
+                break;
+            }
             id=detroitvr::gpu::probe(i,app.apiVersion,vkGetInstanceProcAddr,gpu);
             if(id.enabled) {pd=gpu;break;}
         }
@@ -97,12 +111,14 @@ struct Driver {
         queue.queueFamilyIndex=family;queue.queueCount=1;queue.pQueuePriorities=&priority;
         VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         device.pQueueCreateInfos=&queue;device.queueCreateInfoCount=1;
-        device.ppEnabledExtensionNames=gpu::required;device.enabledExtensionCount=2;
+        if(task==Task::Transfer) {
+            device.ppEnabledExtensionNames=gpu::required;device.enabledExtensionCount=2;
+        }
         VkPhysicalDeviceMultiviewFeatures features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
         VkPhysicalDeviceFeatures core{};
         const char* extensions[]={VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME,VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME};
         VkPhysicalDeviceConditionalRenderingFeaturesEXT pred{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
-        if(multiview) {
+        if(task==Task::Multiview) {
             features.pNext=&pred;
             VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&features};
             vkGetPhysicalDeviceFeatures2(pd,&query);
@@ -206,6 +222,12 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     for(int n=0;n<539;++n) adaptive.sample(.5,900);
     CHECK(adaptive.paused && !adaptive.step);
     adaptive.sample(.5,900);
+    CHECK(!adaptive.paused);
+    for(int n=0;n<8;++n) adaptive.sample(4,900);
+    CHECK(adaptive.paused && adaptive.rebounds==1);
+    for(int n=0;n<359;++n) adaptive.sample(.1,900);
+    CHECK(adaptive.paused);
+    adaptive.sample(.1,900);
     CHECK(!adaptive.paused);
     gpu::Resolve resolve;
     CHECK(resolve.warm(xr.d,vkGetDeviceProcAddr));
@@ -321,7 +343,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         const auto norm=[](uint32_t y){return (y*65535u+23)/47;};
         const uint32_t strip=(norm(24)<<16)|norm(13);
         job.subtitles(strip,strip,0);
-        CHECK(!job.contrast && bool(job.strip[1])==stabilize);
+        CHECK(!job.contrast && job.strip[0] && job.strip[0]==job.strip[1]);
         unsigned low[2]{},high[2]{};
         for(unsigned pass=0;pass<7;++pass) {
             job.reuse=pass && pass!=4;
@@ -361,8 +383,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
                 if(pass==2) low[eye]=value&255u;
                 if(pass==3) high[eye]=value&255u;
                 if(pass==0 || pass==4 || pass==5) CHECK(value==pattern[base+1]);
+                CHECK(pixels[17*64+1]==pattern[base+17*w+1]);
                 if(stabilize) {
-                    CHECK(pixels[17*64+1]==pattern[base+17*w+1]);
                     if(pass<6) for(unsigned i:{10u,11u,12u,27u,44u}) CHECK(pixels[i]==pattern[base+i]);
                 }
             }
@@ -387,6 +409,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(!grade.contrast && !grade.strip[0] && !grade.strip[1]);
     grade.subtitles(strip,0xffff0000u,3);
     CHECK(!grade.contrast);
+    grade.subtitles(strip,strip,0);
+    CHECK(grade.strip[0] && grade.strip[1] && !grade.contrast);
     grade.subtitles(strip,strip,3);
     CHECK(grade.contrast==3 && grade.strip[0]==((23u<<16)|12u) && grade.strip[0]==grade.strip[1]);
     grade.motion=1;
@@ -438,19 +462,19 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     return 0;
 }
 
-int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
+int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*,const char*);
 int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
 
 int main(int argc,char** argv) {
     if(argc==4 && !strcmp(argv[1],"--multiview")) {
         Driver gpu;
-        if(int ret=gpu.init(true)) return ret;
+        if(int ret=gpu.init(Driver::Task::Multiview)) return ret;
         return check_mv_gpu(gpu.d,gpu.q,gpu.cb,gpu.pool,gpu.props,argv[2],argv[3]);
     }
-    if(argc==3) {
+    if(argc==3 || argc==4) {
         Driver gpu;
-        if(int ret=gpu.init()) return ret;
-        return check_marker_gpu(gpu.d,gpu.q,gpu.cb,gpu.props,argv[1],argv[2]);
+        if(int ret=gpu.init(Driver::Task::Marker)) return ret;
+        return check_marker_gpu(gpu.d,gpu.q,gpu.cb,gpu.props,argv[argc-2],argv[argc-1],argc==4 ? argv[1] : "");
     }
     CHECK(argc==1);
     {

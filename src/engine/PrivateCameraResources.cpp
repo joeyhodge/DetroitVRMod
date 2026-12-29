@@ -563,9 +563,22 @@ void PrivateCameraResources::graphics_raster(VkPipeline handle, const VkGraphics
         const auto pass=m_render_passes.find(info.renderPass);
         if(!info.pNext && !info.subpass && pass!=m_render_passes.end() && pass->second.valid) {
             p->second.graphics_pass=info.renderPass;p->second.graphics_pass_generation=pass->second.generation;
-            if(m_stock_sample_filter && p->second.valid && stock_hud_pipeline(info)) {
+            if(m_stock_sample_filter && p->second.valid) {
                 const auto& shader=p->second.shader_digest_prefixes;
-                p->second.stock_hud_kind=stock_hud_kind(shader[0],shader[4]);
+                const auto kind=stock_hud_kind(shader[0],shader[4],
+                    single_display(stock_display_launch.load(std::memory_order_relaxed)));
+                if(kind!=StockHudKind::None && stock_hud_pipeline(info)) {
+                    p->second.stock_hud_kind=kind;
+                } else if(kind!=StockHudKind::None && info.pDepthStencilState && info.pColorBlendState) {
+                    const auto& ds=*info.pDepthStencilState;
+                    const auto& c=*info.pColorBlendState;
+                    const auto* a=c.attachmentCount==1 ? c.pAttachments : nullptr;
+                    p->second.stock_hud_flags=unsigned(ds.depthTestEnable!=0) | (unsigned(ds.depthWriteEnable!=0)<<1) |
+                        (unsigned(ds.stencilTestEnable!=0)<<2) | (unsigned(a && a->blendEnable)<<3) |
+                        (unsigned(a ? a->colorWriteMask : 0)<<4);
+                    if(ds.stencilTestEnable)
+                        p->second.stock_hud_flags|=(unsigned(ds.front.compareOp)<<8)|(unsigned(ds.front.passOp)<<12);
+                }
             }
         }
         auto& reflection=p->second;
@@ -4156,7 +4169,8 @@ PrivateCameraResources::StockRasterHint PrivateCameraResources::raster_hint(
             stock_display_launch.load(std::memory_order_relaxed)==StockDisplayLaunch::Geometry;
         local={pipeline,m_descriptor_instance,epoch,publish->generation,
             publish->indexed_matrix_reader || cloth || geometry_candidate(*publish),
-            publish->scene_zone_writer_slots!=0,stock_hud_kind(shader[0],shader[4])};
+            publish->scene_zone_writer_slots!=0,stock_hud_kind(shader[0],shader[4],
+                single_display(stock_display_launch.load(std::memory_order_relaxed)))};
         if(!slot.busy.test_and_set(std::memory_order_acquire)) {
             if(!matches(slot.current)) slot.previous=slot.current;
             slot.current=local;
@@ -4267,7 +4281,7 @@ std::optional<StockHudDraw> PrivateCameraResources::stock_hud_raster(
     if(!pipeline) return {};
     const auto kind=pipeline->stock_hud_kind;
     if(sample) *sample={h.lens.pair,pipeline->shader_digest_prefixes[0],pipeline->shader_digest_prefixes[4],
-        *h.raster.viewport,*h.raster.scissor,kind};
+        *h.raster.viewport,*h.raster.scissor,kind,pipeline->stock_hud_flags};
     const bool cached=kind==StockHudKind::CachedStrip;
     if((kind==StockHudKind::Strip || cached) && (indexed || count!=6 || !h.strip)) return {};
     if((kind==StockHudKind::Screen || kind==StockHudKind::Marker) && !indexed) return {};
