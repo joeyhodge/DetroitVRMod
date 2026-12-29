@@ -5,6 +5,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace detroitvr;
@@ -105,6 +106,40 @@ void pointers() {
     CHECK(menu.poll(in,true).motion.bindings[0]==StockMotionOptions::Focus);
 }
 
+void reticles() {
+    const auto s=panel();
+    const auto hit=s.project(frame(),1);
+    const auto dot=Reticle::at(hit,s.panel,false);
+    CHECK(hit.u==.5f && hit.v==.5f && dot.x==426 && dot.y==318);
+    CHECK(!Reticle::at({},s.panel,false).radius);
+    auto off=frame();
+    off.hands[1].aim.position.y=.6f;
+    CHECK(!s.project(off,1).valid());
+    RayFilter filter;
+    CHECK(filter.sample(hit,1,.75f)==hit);
+    CHECK(filter.sample({.501f,.5f},16'000'000,.75f)==hit);
+    const auto fine=filter.sample({.525f,.5f},32'000'000,.75f);
+    CHECK(fine.u>.5f && fine.u<.525f);
+    CHECK(!filter.sample({},48'000'000,.75f).valid());
+    CHECK(filter.sample(hit,64'000'000,.75f)==hit);
+    for(bool bgra:{false,true}) for(bool down:{false,true}) {
+        std::vector<uint8_t> pixels(4*32*24+8,111);
+        const auto buffer=std::span{pixels}.subspan(4,4*32*24);
+        auto d=Reticle::at({0,0},{{},{32,24}},down);
+        d.paint(buffer,32,24,bgra);
+        CHECK(buffer[0]==255 && buffer[3]==255);
+        CHECK(buffer[4*6+(bgra?2:0)]==(down?255:40));
+        CHECK(buffer[4*6+(bgra?0:2)]==(down?35:255));
+        CHECK(buffer[4*31]==111 && buffer[4*23*32]==111);
+        d=Reticle::at({.999f,.999f},{{},{32,24}},down);
+        d.paint(buffer,32,24,bgra);
+        CHECK(buffer.back()==255 && pixels.front()==111 && pixels.back()==111);
+        d.x=d.y=12;
+        d.paint(buffer,31,24,bgra);
+        CHECK(buffer[4*(32*12+12)]==111);
+    }
+}
+
 void play() {
     Driver d;
     auto f=frame();
@@ -183,6 +218,9 @@ void release_keys() {
         int pixels{};
         bool busy(uint32_t k) {return k&busy_keys;}
         bool allowed(uint32_t) {return focus;}
+        bool allow_point{};
+        Point last{};
+        bool point(Point p,bool pressing) {last=p;return allow_point && pressing;}
         bool move(int x,int) {pixels+=x;return true;}
         bool key(uint32_t k,bool down) {
             if(failed&k) return false;
@@ -205,6 +243,14 @@ void release_keys() {
     CHECK(!state.apply({},sink) && state.owned==Reverse);
     sink.failed=0;
     CHECK(state.apply({},sink) && !state.owned);
+    sink.busy_keys=0;
+    Command click{Primary,0,0,0,{.3f,.7f}};
+    CHECK(!state.apply(click,sink) && !sink.sent && !state.owned && sink.last==click.client);
+    sink.allow_point=true;
+    CHECK(state.apply(click,sink) && sink.sent==Primary);
+    CHECK(state.apply({MenuBack},sink) && sink.sent==MenuBack);
+    sink.focus=false;
+    CHECK(!state.apply(click,sink) && !sink.sent);
 }
 
 void profiles() {
@@ -247,7 +293,9 @@ struct Fake {
     static inline unsigned profiles{},created{},destroyed{},located{},pulses{},stops{};
     static inline bool tracking=true,fail_space{};
     static inline XrTime now{};
-    static inline float trigger{},amplitude{},offset{};
+    static inline float trigger{},back{},amplitude{},offset{};
+    static inline XrVector2f sticks[2]{};
+    static inline unsigned grips{},clicks{};
     static inline XrPath output{};
     static XrResult XRAPI_PTR get(XrInstance,const char* name,PFN_xrVoidFunction* out) {
         const std::string_view id{name};
@@ -296,17 +344,22 @@ struct Fake {
         if(id=="xrSyncActions") return bind(PFN_xrSyncActions{
             [](XrSession,const XrActionsSyncInfo*) {return XR_SUCCESS;}});
         if(id=="xrGetActionStateBoolean") return bind(PFN_xrGetActionStateBoolean{
-            [](XrSession,const XrActionStateGetInfo*,XrActionStateBoolean* b) {
+            [](XrSession,const XrActionStateGetInfo* i,XrActionStateBoolean* b) {
+                if(i->action==actions.at("menu")) b->currentState=bool(clicks&2);
+                else if(i->action==actions.at("center")) b->currentState=bool(clicks&1);
+                else b->currentState=bool(grips&(i->subactionPath==names.at("/user/hand/right") ? 2 : 1));
                 b->isActive=true;return XR_SUCCESS;
             }});
         if(id=="xrGetActionStateVector2f") return bind(PFN_xrGetActionStateVector2f{
-            [](XrSession,const XrActionStateGetInfo*,XrActionStateVector2f* v) {
+            [](XrSession,const XrActionStateGetInfo* i,XrActionStateVector2f* v) {
+                v->currentState=sticks[i->action==actions.at("navigate") ? 1 : 0];
                 v->isActive=true;return XR_SUCCESS;
             }});
         if(id=="xrGetActionStateFloat") return bind(PFN_xrGetActionStateFloat{
             [](XrSession,const XrActionStateGetInfo* i,XrActionStateFloat* f) {
                 f->isActive=true;
                 if(i->action==actions.at("select")) f->currentState=trigger;
+                else f->currentState=back;
                 return XR_SUCCESS;
             }});
         if(id=="xrGetActionStatePose") return bind(PFN_xrGetActionStatePose{
@@ -346,7 +399,7 @@ void xr() {
     const auto sample=[&](bool focus=true) {
         Fake::now+=11'000'000;
         actions.configure(u,9);
-        actions.presented(true,Fake::now-11'000'000,panel(),9);
+        actions.presented(Content::World,Fake::now-11'000'000,panel(),9);
         actions.sample(session,focus,Fake::now,handle<XrSpace>(22));
         C::Input in{};actions.read(in);return in;
     };
@@ -354,10 +407,13 @@ void xr() {
     Fake::trigger=1;
     auto first=sample();
     CHECK(first.keys==C::PointClick && first.pointer.row==4 && first.controllers==1);
+    CHECK(actions.reticle(C::Page::Quick,0,9).pressed && !actions.reticle(C::Page::Quick,0,10).radius);
+    CHECK(!actions.reticle(C::Page::Quick,1,9).radius && !actions.reticle(C::Page::Camera,0,9).radius);
     CHECK(Fake::pulses==1 && Fake::amplitude>0 && Fake::amplitude<.5f &&
           Fake::output==Fake::names.at("/user/hand/right"));
     Fake::offset=1;
     CHECK(sample().keys==C::PointClick && sample().pointer==first.pointer);
+    CHECK(!actions.reticle(C::Page::Quick,0,9).radius);
     Fake::trigger=0;
     CHECK(!sample().keys);
     Fake::trigger=1;
@@ -377,6 +433,13 @@ void xr() {
     sample();
     Fake::trigger=1;
     CHECK(sample().keys==C::PointClick && Fake::pulses==1);
+    Fake::trigger=0;
+    Fake::sticks[1].y=-1;
+    CHECK(sample().keys==C::Down && !actions.reticle(C::Page::Quick,0,9).radius);
+    Fake::sticks[1]={};sample();
+    Fake::trigger=1;
+    CHECK(sample().keys==C::Select);
+    Fake::trigger=0;
     actions.detach(session);
     CHECK(Fake::destroyed==4 && !actions.mode());
     actions.release();
@@ -392,15 +455,134 @@ void xr() {
 struct Recorder {
     static inline Command command{};
     static inline bool focused=true;
+    static inline bool accept=true;
     static HWND foreground(){return focused ? handle<HWND>(99) : nullptr;}
     bool post(Command value,HWND target) {
         CHECK(!value.active() || target==handle<HWND>(99));
+        if(!accept) {command={};return false;}
         command=value;
         return true;
     }
     bool start(){return true;}
     void stop(){command={};}
 };
+
+void panel_session() {
+    Fake::actions.clear();
+    Fake::fail_space=false;
+    Fake::trigger=Fake::back=Fake::offset=0;
+    Fake::created=Fake::destroyed=0;
+    auto session=handle<XrSession>(2);
+    SessionActions<Recorder> actions;
+    CHECK(actions.setup(Fake::get,handle<XrInstance>(1),session,true,true));
+    C::Update update;
+    update.foreground=true;
+    uint64_t serial{},epoch=1;
+    auto tick=[&](Content delivered=Content::Panel,bool advance=true,bool focused=true) {
+        Fake::now+=16'000'000;
+        actions.configure(update,4);
+        Surface view=panel();
+        view.epoch=epoch;
+        view.page=update.menu_open ? C::Page::Quick : C::Page::Count;
+        if(advance) ++serial;
+        actions.presented(delivered,Fake::now-16'000'000,view,4,serial);
+        actions.sample(session,focused,Fake::now,handle<XrSpace>(22),handle<XrSpace>(23),epoch,delivered);
+        return Recorder::command;
+    };
+    const auto dot=[&] {return actions.reticle(C::Page::Count,epoch,4);};
+    CHECK(!tick().active() && !dot().radius);
+    Fake::sticks[0]={.2f,0};
+    CHECK(!tick().active());
+    Fake::sticks[0]={.8f,0};
+    const auto right=tick();
+    CHECK(right.client.u>.5f && right.client.v==.5f && !right.down && !right.x && dot().x>426);
+    Fake::sticks[0]={};
+    Fake::sticks[1]={0,1};
+    CHECK(tick().client.v<.5f && dot().y<318);
+    Fake::sticks[1]={};
+    tick();
+    Fake::trigger=1;
+    auto cmd=tick();
+    CHECK(cmd.down==Primary && cmd.client.valid() && dot().pressed && cmd.feedback==2);
+    Fake::sticks[1]={-1,0};
+    const auto drag=tick();
+    CHECK(drag.down==Primary && !drag.feedback && drag.client.u<cmd.client.u);
+    // The same submitted quad, even at a new display time, must not renew input.
+    for(int i=0;i<9;++i) tick(Content::Panel,false);
+    CHECK(!Recorder::command.active() && !dot().radius && !tick().active());
+    Fake::trigger=0;Fake::sticks[1]={};tick();
+    Fake::back=1;
+    CHECK(tick().down==MenuBack && !dot().radius);
+    CHECK(!tick(Content::World).active() && !tick(Content::World).active());
+    Fake::back=0;tick(Content::World);
+    Fake::sticks[0].y=1;
+    CHECK(tick(Content::World).down==Forward);
+    CHECK(!tick().active() && !tick().active()); // held walk cannot become pointer input
+    Fake::sticks[0]={};tick();
+
+    Fake::grips=2;
+    Fake::offset=.3f;
+    CHECK(std::abs(tick().client.u-.75f)<.001f && dot().radius);
+    Fake::trigger=1;
+    CHECK(tick().down==Primary);
+    Fake::tracking=false;
+    CHECK(!tick().active() && !dot().radius);
+    Fake::tracking=true;
+    CHECK(!tick().active());
+    Fake::trigger=0;Fake::grips=0;tick();
+    Fake::grips=2;Fake::offset=2.f;
+    CHECK(!tick().active() && !dot().radius);
+    Fake::trigger=1;
+    CHECK(!tick().active());
+    Fake::offset=0;
+    CHECK(!tick().active()); // no click on re-entry
+    Fake::grips=0;Fake::trigger=0;tick();
+    update.menu_open=true;
+    CHECK(!tick().active());
+    Fake::sticks[0].y=-1;
+    CHECK(!tick().active() && actions.controls()==C::Down);
+    Fake::sticks[0]={};tick();
+    Fake::trigger=1;
+    CHECK(!tick().active() && actions.controls()==C::Select);
+    update.menu_open=false;
+    CHECK(!tick().active() && !dot().radius);
+    Fake::trigger=0;tick();
+
+    update.motion.pointer=2;tick();
+    Fake::grips=1;
+    CHECK(tick().client.valid());
+    Fake::back=1;
+    CHECK(tick().down==Primary);
+    CHECK(!tick(Content::Panel,true,false).active() && !tick().active());
+    Fake::grips=0;Fake::back=0;tick();
+    update.motion.pointer=0;tick();
+    Fake::grips=2;
+    CHECK(!tick().active());
+    Fake::grips=0;
+    Fake::tracking=false; // no ray required for an active stick
+    Fake::sticks[1].x=1;
+    CHECK(tick().client.valid());
+    Fake::tracking=true;
+    ++epoch;
+    CHECK(!tick().active() && !dot().radius);
+    Fake::sticks[1]={};tick();
+    Fake::sticks[1].x=1;
+    CHECK(!tick(Content::None).active() && !tick().active());
+    Fake::sticks[1]={};tick();
+    Fake::sticks[1].x=1;
+    Recorder::accept=false;
+    CHECK(!tick().active() && !dot().radius);
+    Recorder::accept=true;
+    CHECK(!tick().active());
+    Fake::sticks[1]={};tick();
+    Fake::clicks=2;
+    CHECK(!tick().active() && actions.controls()==C::Menu);
+    Fake::clicks=0;
+    const auto metrics=actions.take_activity();
+    CHECK(metrics.clicks==3 && metrics.backs==1 && metrics.moves && metrics.nav && metrics.blocked==1);
+    CHECK(!actions.take_activity().sampled);
+    actions.detach(session);actions.release();
+}
 
 void game_session() {
     // Run the complete XR -> permission -> gesture path without ever
@@ -417,8 +599,9 @@ void game_session() {
     auto tick=[&](bool accepted=true,bool visible=true) {
         Fake::now+=16'000'000;
         actions.configure(update,1);
-        if(accepted) actions.presented(visible,Fake::now-16'000'000);
-        actions.sample(session,true,Fake::now,handle<XrSpace>(22),handle<XrSpace>(23),epoch,visible);
+        const auto content=visible ? Content::World : Content::None;
+        if(accepted) actions.presented(content,Fake::now-16'000'000);
+        actions.sample(session,true,Fake::now,handle<XrSpace>(22),handle<XrSpace>(23),epoch,content);
         return Recorder::command;
     };
     CHECK(!tick().active());
@@ -460,5 +643,5 @@ void game_session() {
 }
 
 int main() {
-    pointers();play();release_keys();profiles();xr();game_session();
+    pointers();reticles();play();release_keys();profiles();xr();panel_session();game_session();
 }

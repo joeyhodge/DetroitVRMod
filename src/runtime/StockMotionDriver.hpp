@@ -44,6 +44,15 @@ struct Frame {
     bool head_valid{};
 };
 
+enum class Content { None, Panel, World };
+
+// Normalized coordinates relative to the displayed quad, not to the desktop.
+struct Point {
+    float u{-1},v{-1};
+    bool valid() const noexcept {return u>=0 && u<1 && v>=0 && v<1;}
+    bool operator==(const Point&) const = default;
+};
+
 // Origin and extent describe the submitted layer, not the desktop window.
 // A pause panel has the menu inside it; an independent settings layer is
 // already cropped. The two use the same logical ImGui coordinates.
@@ -54,10 +63,9 @@ struct Surface {
     XrRect2Di panel{},menu{};
     bool view_locked{};
     uint64_t epoch{};
-    LiveControls::Pointer intersect(const Frame& frame,unsigned hand) const noexcept {
-        if(page>=LiveControls::Page::Count || epoch!=frame.epoch || hand>1 ||
+    Point project(const Frame& frame,unsigned hand) const noexcept {
+        if(epoch!=frame.epoch || hand>1 ||
             !(size.width>0 && size.height>0) || !finite_pose(pose) ||
-            menu.extent.width<=0 || menu.extent.height<=0 ||
             panel.extent.width<=0 || panel.extent.height<=0) return {};
         const auto& pointer=frame.hands[hand];
         if(!pointer.aimed || !finite_pose(pointer.aim)) return {};
@@ -74,20 +82,30 @@ struct Surface {
         ray=inverse*ray;
         if(ray.z>=-.01f || origin.z<=0.f) return {};
         const auto hit=origin-ray*(origin.z/ray.z);
-        const float x=(.5f+hit.x/size.width)*panel.extent.width+panel.offset.x;
-        const float y=(.5f-hit.y/size.height)*panel.extent.height+panel.offset.y;
+        const Point point{.5f+hit.x/size.width,.5f-hit.y/size.height};
+        return point.valid() ? point : Point{};
+    }
+    LiveControls::Pointer target(Point point) const noexcept {
+        if(!point.valid() || menu.extent.width<=0 || menu.extent.height<=0) return {};
+        const float x=point.u*panel.extent.width+panel.offset.x;
+        const float y=point.v*panel.extent.height+panel.offset.y;
         return LiveControls::target(page,(x-menu.offset.x)/menu.extent.width,(y-menu.offset.y)/menu.extent.height);
+    }
+    LiveControls::Pointer intersect(const Frame& frame,unsigned hand) const noexcept {
+        return target(project(frame,hand));
     }
 };
 
 enum Key : uint32_t {
-    Forward=1, Reverse=2, Left=4, Right=8, Camera=16, Focus=32, Space=64, Primary=128, Secondary=256
+    Forward=1, Reverse=2, Left=4, Right=8, Camera=16, Focus=32, Space=64, Primary=128, Secondary=256,
+    MenuBack=512
 };
 struct Command {
     uint32_t down{};
     int x{},y{};
     uint8_t feedback{};
-    bool active() const noexcept {return down || x || y;}
+    Point client{};
+    bool active() const noexcept {return down || x || y || client.valid();}
 };
 
 // Pure controller-to-game mapping. No Win32 calls or headset I/O. Discard

@@ -137,6 +137,7 @@ struct OpenXRRuntimeTestHarness {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         unsigned accepted{};
         unsigned both_hands{};
+        unsigned pointers{};
         while(accepted<60 && r.ready() && std::chrono::steady_clock::now()<deadline) {
             if(!r.poll_events()) return false;
             if(!r.m_session_running) {
@@ -228,7 +229,7 @@ struct OpenXRRuntimeTestHarness {
             end.layers=layers;
             XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
             StockMonoUi panel;
-            if(mono && resolve) {
+            if(resolve && (mono || r.m_motion.mode())) {
                 if(!accepted) {
                     r.m_ui_quad_enabled=true;
                     r.m_ui_width=1280;r.m_ui_height=720;
@@ -236,7 +237,16 @@ struct OpenXRRuntimeTestHarness {
                 }
                 const auto menu=r.m_stock_menu.snapshot();
                 if(!menu || !r.upload_ui_overlay(menu) || !r.make_settings_quad(views,quad)) return false;
-                if(accepted>=30) {
+                const auto cursor=r.m_uploaded_reticle;
+                if(cursor.radius) {
+                    if(cursor.x<0 || cursor.y<0 || uint32_t(cursor.x)>=r.m_ui_width ||
+                       uint32_t(cursor.y)>=r.m_ui_height) return false;
+                    const auto at=(size_t(cursor.y)*r.m_ui_width+cursor.x)*4;
+                    const auto* src=static_cast<const uint8_t*>(r.m_ui_upload.mapped);
+                    if(src[at]!=255 || src[at+1]!=255 || src[at+2]!=255 || src[at+3]!=255) return false;
+                    ++pointers;
+                }
+                if(mono && accepted>=30) {
                     if(!panel.project(quad,views,r.m_local_space,r.m_view_space,r.m_ui_width,r.m_ui_height)) return false;
                     layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel.layer);
                 } else layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
@@ -247,12 +257,14 @@ struct OpenXRRuntimeTestHarness {
                 std::cerr<<"Transfer match="<<matched<<" xrEndFrame="<<result<<"\n";
                 return false;
             }
+            if(resolve && r.m_motion.mode()) r.controller_surface(true,end.displayTime,&quad);
             if(resolve) r.m_resolve.history.delivered(sequence,tick,true);
             ++accepted;
         }
         const bool snapshot=bool(r.m_stock_menu.snapshot());
         if(r.m_motion.mode())
-            std::cerr<<"Controller mode="<<int(r.m_motion.mode())<<" trackedHandPairs="<<both_hands<<"\n";
+            std::cerr<<"Controller mode="<<int(r.m_motion.mode())<<" trackedHandPairs="<<both_hands
+                     <<" settingsPointers="<<pointers<<"\n";
         const auto timers=r.m_stock_outcomes.gpu_upload_samples;
         input(LiveControls::Back);
         if(resolve) {
@@ -356,6 +368,9 @@ struct OpenXRRuntimeTestHarness {
         slot.kind=OpenXRRuntime::StockFrameKind::Panel;
         slot.mapped=pixels.data();
         size_t accepted{};
+        unsigned inputs{},points{},clicks{},overlays{},presses{};
+        LiveControls::Update controls{};
+        controls.foreground=true;
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         for(;;) {
             // Simulate a completed game copy. Use the same XR worker as
@@ -363,7 +378,19 @@ struct OpenXRRuntimeTestHarness {
             std::unique_lock lock{r.m_frame_call_mutex};
             if(!r.m_stock_worker_active) {
                 if(slot.serial && r.m_ui_image_ready && !r.m_ui_upload_dirty &&
-                    !r.m_stock_panel_pending && r.m_ui_capture_sequence==slot.serial) ++accepted;
+                    !r.m_stock_panel_pending && r.m_ui_capture_sequence==slot.serial) {
+                    ++accepted;
+                    overlays+=r.m_uploaded_reticle.radius>0;
+                    presses+=r.m_uploaded_reticle.pressed;
+                }
+                if(r.m_motion.mode()) {
+                    const auto sample=r.m_motion.take_activity();
+                    inputs+=sample.panels;
+                    points+=sample.moves;
+                    clicks+=sample.clicks;
+                    if(sample.world || sample.blocked) return false;
+                    r.update_stock_menu(controls);
+                }
                 if(!r.ready() || std::chrono::steady_clock::now()>=until) break;
                 slot.queued=std::chrono::steady_clock::now();
                 slot.serial=++r.m_stock_serial;
@@ -374,6 +401,11 @@ struct OpenXRRuntimeTestHarness {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         std::cerr<<"Saved panel "<<path.filename().string()<<" worker uploads="<<accepted<<"\n";
+        if(r.m_motion.mode()==2) {
+            std::cerr<<"Simulated panel inputs="<<inputs<<" moves="<<points<<" clicks="<<clicks
+                     <<" reticles="<<overlays<<" pressed="<<presses<<"\n";
+            if(!inputs || (points && !overlays) || (clicks && !presses)) return false;
+        }
         return accepted>1 && r.m_ui_image_ready && !r.m_ui_upload_dirty &&
             r.m_ui_swapchain.width==extent.width && r.m_ui_swapchain.height==extent.height;
     }

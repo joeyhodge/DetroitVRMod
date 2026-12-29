@@ -717,7 +717,7 @@ bool OpenXRRuntime::create_session() {
     if(GetEnvironmentVariableW(L"DETROITVR_MOTION_MENU",motion,2)==1 && (motion[0]==L'1' || motion[0]==L'2')) {
         if(m_motion.setup(m_get_instance_proc_addr,m_instance,m_session,motion[0]==L'2',m_hp_controller))
             log::write(log::Level::Info,m_motion.mode()==2 ?
-                "OpenXR motion controls: settings and opt-in foreground gameplay" :
+                "OpenXR motion controls: settings, fresh game panels and opt-in foreground gameplay" :
                 "OpenXR motion controls attached for DetroitVR settings only");
         else log::write(log::Level::Warning,"Motion controls unavailable; keyboard and gamepad unchanged");
     }
@@ -2727,30 +2727,48 @@ bool OpenXRRuntime::replace_missed_stock_frame_locked() {
     return prepared;
 }
 
+motion::Content OpenXRRuntime::controller_content() const noexcept {
+    if(m_last_settings_visible.load()) return motion::Content::None;
+    if(m_stock_world_visible && !m_stock_panel_pending && m_stock_display_kind==StockFrameKind::World)
+        return motion::Content::World;
+    // Serial also advances when a world eye is queued. A residual panel,
+    // a 2D recovery frame or a settings-only upload must not own the mouse.
+    if(!m_stock_world_visible && m_stock_display_kind==StockFrameKind::Panel &&
+       m_ui_composed_menu && m_stock_display_serial && m_ui_capture_sequence==m_stock_display_serial &&
+       !m_uploaded_settings_only && (!m_uploaded_menu || StockSettingsMenu::compact(m_uploaded_menu)) &&
+       std::chrono::steady_clock::now()-m_stock_panel_time<=std::chrono::milliseconds(125))
+        return motion::Content::Panel;
+    return motion::Content::None;
+}
+
 void OpenXRRuntime::sample_controllers(const XrFrameState& frame) noexcept {
     if(!m_motion.mode()) return;
     const bool focused=m_session_running && m_session_state==XR_SESSION_STATE_FOCUSED &&
         frame.shouldRender && frame.predictedDisplayTime>0 && !m_recenter_requested.load();
     m_motion.sample(m_session,focused,frame.predictedDisplayTime,m_local_space,m_view_space,
-        m_private_space_epoch,m_stock_world_visible && !m_stock_panel_pending &&
-        m_stock_display_kind==StockFrameKind::World && !m_last_settings_visible.load());
+        m_private_space_epoch,controller_content());
 }
 
 void OpenXRRuntime::controller_surface(bool world,XrTime time,const XrCompositionLayerQuad* quad) noexcept {
     if(!m_motion.mode()) return;
     motion::Surface surface;
-    if(quad && m_uploaded_menu && m_last_settings_visible.load() &&
-       (quad->space==m_local_space || quad->space==m_view_space)) {
-        const auto rect=StockSettingsMenu::bounds({{},{m_ui_width,m_ui_height}});
-        surface.page=StockSettingsMenu::page(m_uploaded_menu);
+    auto content=motion::Content::None;
+    if(world && !m_last_settings_visible.load()) content=motion::Content::World;
+    if(!world && controller_content()==motion::Content::Panel) content=motion::Content::Panel;
+    if(quad && (quad->space==m_local_space || quad->space==m_view_space)) {
+        if(m_uploaded_menu && !StockSettingsMenu::compact(m_uploaded_menu) && m_last_settings_visible.load()) {
+            const auto rect=StockSettingsMenu::bounds({{},{m_ui_width,m_ui_height}});
+            surface.page=StockSettingsMenu::page(m_uploaded_menu);
+            surface.menu={{rect.offset.x,rect.offset.y},{int32_t(rect.extent.width),int32_t(rect.extent.height)}};
+        }
         surface.panel=quad->subImage.imageRect;
-        surface.menu={{rect.offset.x,rect.offset.y},{int32_t(rect.extent.width),int32_t(rect.extent.height)}};
         surface.pose=quad->pose;
         surface.size=quad->size;
         surface.view_locked=quad->space==m_view_space;
         surface.epoch=m_private_space_epoch;
     }
-    m_motion.presented(world,time,surface,m_settings_open_serial.load(std::memory_order_relaxed));
+    m_motion.presented(content,time,surface,m_settings_open_serial.load(std::memory_order_relaxed),
+        content==motion::Content::Panel ? m_ui_capture_sequence : 0);
 }
 
 void OpenXRRuntime::observe_display_clock(const XrFrameState& frame) noexcept {
@@ -4468,6 +4486,14 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
     out<<" menuOpens="<<m_stock_menu_opens.exchange(0,std::memory_order_relaxed)
        <<" menuRequested="<<m_stock_menu_requested.load(std::memory_order_relaxed)
        <<" menuPairs="<<o.menu_pairs<<" menuQuadUploads="<<o.menu_quad_uploads;
+    if(m_motion.mode()) {
+        const auto a=m_motion.take_activity();
+        out<<" xrInput="<<a.sampled<<" xrTracked="<<a.tracked<<" xrStick="<<a.axes
+           <<" xrSettingsRay="<<a.ray<<" xrSettingsSteps="<<a.nav
+           <<" xrPanelInput="<<a.panels<<" xrGrip="<<a.grip<<" xrPanelRay="<<a.aimed
+           <<" xrCursor="<<a.moves<<" xrClick="<<a.clicks
+           <<" xrBack="<<a.backs<<" xrPlay="<<a.world<<" xrBlocked="<<a.blocked;
+    }
     out<<" selectedR="<<o.selected_right<<" selectUs="<<o.select_us
        <<" noR="<<o.no_right<<" noApplyR="<<o.before_apply<<" noUploadR="<<o.before_upload
        <<" noDrawR="<<o.before_draw<<" noPresentR="<<o.before_present<<" noCopyR="<<o.before_copy;
@@ -5472,8 +5498,15 @@ bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only)
         return false;
     }
     const auto menu = settings_only ? settings_only : m_stock_menu.snapshot();
+    motion::Reticle dot{};
+    if(m_motion.mode()) {
+        const bool settings=menu && !StockSettingsMenu::compact(menu) && m_last_settings_visible.load();
+        if(settings || (!settings_only && controller_content()==motion::Content::Panel))
+            dot=m_motion.reticle(settings ? StockSettingsMenu::page(menu) : LiveControls::Page::Count,
+                m_private_space_epoch,m_settings_open_serial.load(std::memory_order_relaxed));
+    }
     if (m_ui_image_ready && !m_ui_upload_dirty && menu == m_uploaded_menu &&
-        m_uploaded_settings_only==bool(settings_only)) {
+        m_uploaded_settings_only==bool(settings_only) && dot==m_uploaded_reticle) {
         return true;
     }
     if (!ensure_ui_swapchain() || !ensure_ui_upload()) {
@@ -5495,6 +5528,9 @@ bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only)
             static_cast<size_t>(m_ui_upload.byte_size)}, 1, m_color_format, extent, {{},extent});
         if(settings_only && !painted) return false;
     }
+    if(dot.radius && (!settings_only || painted))
+        dot.paint({destination,static_cast<size_t>(m_ui_upload.byte_size)},m_ui_width,m_ui_height,
+            m_color_format==VK_FORMAT_B8G8R8A8_UNORM || m_color_format==VK_FORMAT_B8G8R8A8_SRGB);
 
     uint32_t acquired{};
     XrSwapchainImageAcquireInfo acquire{
@@ -5595,6 +5631,7 @@ bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only)
     m_ui_upload_dirty = false;
     m_ui_image_ready = true;
     m_uploaded_menu = menu;
+    m_uploaded_reticle = dot;
     m_uploaded_settings_only=bool(settings_only);
     if(painted) ++m_stock_outcomes.menu_quad_uploads;
     return true;

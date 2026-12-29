@@ -1488,6 +1488,35 @@ struct OpenXRRuntimeTestHarness {
         r.m_ui_image_ready=true;r.m_ui_upload_dirty=false;
         r.m_ui_swapchain.handle=h<XrSwapchain>(60);r.m_ui_swapchain.width=1920;r.m_ui_swapchain.height=1080;
     }
+    static void controller_routes(OpenXRRuntime& r) {
+        using Kind=OpenXRRuntime::StockFrameKind;
+        using motion::Content;
+        require(r.controller_content()==Content::None,"no game controls before first panel");
+        r.m_stock_display_kind=Kind::Panel;
+        r.m_ui_composed_menu=true;
+        r.m_stock_display_serial=r.m_ui_capture_sequence=77;
+        r.m_stock_panel_time=std::chrono::steady_clock::now();
+        require(r.controller_content()==Content::Panel,"controller may target the current game panel");
+        r.m_last_settings_visible=true;
+        require(r.controller_content()==Content::None,"settings block cursor commands to Detroit");
+        r.m_last_settings_visible=false;
+        r.m_uploaded_settings_only=true;
+        require(r.controller_content()==Content::None,"an old settings-only quad cannot drive Detroit");
+        r.m_uploaded_settings_only=false;
+        r.m_stock_display_kind=Kind::Recovery;
+        require(r.controller_content()==Content::None,"never treat a recovery frame as a game menu");
+        r.m_stock_display_kind=Kind::Panel;
+        r.m_stock_panel_time-=std::chrono::milliseconds(130);
+        require(r.controller_content()==Content::None,"ignore stale game panels");
+        r.m_stock_panel_time=std::chrono::steady_clock::now();
+        ++r.m_stock_display_serial;
+        require(r.controller_content()==Content::None,"an eye queued over a panel blocks menu input");
+        r.m_stock_display_kind=Kind::World;
+        r.m_stock_world_visible=true;
+        require(r.controller_content()==Content::World,"live gameplay controls");
+        r.m_stock_panel_pending=true;
+        require(r.controller_content()==Content::None,"stop world controls before the panel arrives");
+    }
     static void settings_quad_tests(OpenXRRuntime& r) {
         completed_ui(r);
         LiveControls::Update input{};input.menu_open=true;
@@ -3977,6 +4006,10 @@ int main() {
     for(bool cut:{false,true}) for(bool upload:{false,true}) native_late_monitor(cut,upload);
     stock_wake_handoff();
     stock_rotated_window();
+    {
+        detroitvr::OpenXRRuntime routes;
+        detroitvr::OpenXRRuntimeTestHarness::controller_routes(routes);
+    }
     {
         detroitvr::OpenXRRuntime settings;
         detroitvr::OpenXRRuntimeTestHarness::setup(settings);

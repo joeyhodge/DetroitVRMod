@@ -395,13 +395,14 @@ void draw_panel(const Model& model) {
     }
     if(model.page==Page::Cinema) help="F5 levels shots. Offsets stay until reset.";
     if(model.page==Page::Hands || model.page==Page::Bindings)
-        help=model.controllers==2 ? (model.tracking==3 ? "Both tracked. Play resumes in 3D." :
+        help=model.controllers==2 ? (model.tracking==3 ? "Game menus: stick or hold grip to aim." :
             model.tracking==1 ? "Waiting for right controller tracking." :
             model.tracking==2 ? "Waiting for left controller tracking." : "Waiting for both tracked controllers.") :
             model.controllers ? "Menu only. Enable play at launch." : "Enable controllers in launcher Graphics.";
     list->AddText({32,496}, white, help);
     list->AddText({32,533}, secondary, model.pointer.page==int(model.page) ?
-        "Trigger: minus   /   select   /   plus" : model.page==Page::Rendering ?
+        "Trigger: minus   /   select   /   plus" : model.controllers && model.hud_controls ?
+        "Stick: rows / adjust. First row: turn page." : model.page==Page::Rendering ?
         "F7: close   F10: headset   B: close" : model.hud_controls ?
         "First row: left / right or F10 to turn page" : "Enter / A: select     Backspace / B: close");
     ImGui::End();

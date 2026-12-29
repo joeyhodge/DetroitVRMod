@@ -172,7 +172,9 @@ The panel appears in the headset, not on the desktop mirror. The current
 - **F5** toggles cinematic leveling. Use **Cinema** to trim the angle,
   adjust offsets, or limit lean. It never turns off physical head tracking.
 - **Graphics > OpenXR controllers for settings** enables the menu ray for
-  one launch. **Also control Detroit** is a separate, experimental opt-in.
+  one launch. **Also control Detroit** is a separate, experimental opt-in
+  for the game's menus and 3D play. In a game menu, move either stick or
+  hold right grip to aim. Right trigger clicks; left trigger goes back.
   [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.

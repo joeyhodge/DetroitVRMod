@@ -423,9 +423,22 @@ private:
     XrSession m_session{XR_NULL_HANDLE};
     XrSpace m_local_space{XR_NULL_HANDLE};
     XrSpace m_view_space{XR_NULL_HANDLE};
+#ifdef DETROITVR_TESTING
+    // Exercise controller routing in the isolated simulator without ever
+    // handing a keyboard/mouse event to the actual desktop.
+    struct TestOutput {
+        static HWND foreground() noexcept {return HWND_MESSAGE;}
+        bool start() noexcept {return true;}
+        void stop() noexcept {}
+        bool post(motion::Command cmd,HWND target) noexcept {return !cmd.active() || target==foreground();}
+    };
+    SessionActions<TestOutput> m_motion{};
+#else
     StockXrActions m_motion{};
+#endif
     bool m_hp_controller{};
     void sample_controllers(const XrFrameState&) noexcept;
+    motion::Content controller_content() const noexcept;
     void controller_surface(bool world,XrTime time,const XrCompositionLayerQuad* quad) noexcept;
     XrSessionState m_session_state{XR_SESSION_STATE_UNKNOWN};
     XrEnvironmentBlendMode m_environment_blend_mode{
@@ -689,6 +702,7 @@ private:
         std::chrono::steady_clock::time_point now) const noexcept;
     StockSettingsMenu m_stock_menu;
     StockSettingsMenu::Snapshot m_uploaded_menu;
+    motion::Reticle m_uploaded_reticle{};
     bool m_uploaded_settings_only{};
     std::atomic_uint64_t m_settings_open_serial{};
     uint64_t m_settings_anchor_serial{},m_settings_anchor_epoch{};

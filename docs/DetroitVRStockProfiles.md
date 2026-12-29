@@ -316,7 +316,8 @@ Leave **Also control Detroit** off to test just the menu. Connect and wake
 the controllers and release all buttons. Click the right stick to open
 or close DetroitVR settings; click the left stick to recenter.
 
-Aim at a row on the settings quad. The orange underline indicates the
+Aim at a row on the settings quad. The dot marks the end of the ray.
+The orange underline indicates the
 target. On the left or right end of a row, pull the trigger to decrease or
 increase; in the middle, pull to activate or reset. Use the first row ends
 to change pages. The other trigger goes back. Use the right stick to move
@@ -325,11 +326,30 @@ right (default), left, or stick only. With stick only, right trigger selects.
 The pointer targets the DetroitVR settings layer, not desktop windows.
 If settings are drawn directly on a scene with no quad, use stick navigation.
 
-**Also control Detroit** (`-MotionPlay`, includes the menu) enables an
-experimental keyboard/mouse translation for focused 3D scenes. It needs
-both tracked controllers and the game's standard keyboard/mouse bindings.
-Use the regular gamepad or keyboard/mouse to get through Detroit's own
-menus. Avoid operating the same control on multiple devices at once.
+**Also control Detroit** (`-MotionPlay`, includes settings) enables
+experimental keyboard/mouse input while Detroit is in the foreground.
+With DetroitVR settings closed, use these controls on Detroit's own
+main, Chapters and pause panels:
+
+- Move **either stick** to show and steer the cursor. Small tilts give
+  fine control. After five seconds of inactivity, move again before clicking.
+- Or hold the **right grip** and point at the panel. The dot tracks the
+  aiming direction; off-panel rays cannot click. Release to resume sticks.
+- **Right trigger** clicks at the dot. Hold and move to drag. **Left
+  trigger** sends Back (Esc). The dot turns orange during a click.
+- These are the defaults. **Hands > Menu ray > Left** swaps the pointing
+  grip and the two menu triggers. **Stick only** disables grip aiming.
+  Gameplay bindings do not change menu bindings.
+
+Keep the game window visible and unobstructed. Release controls when
+switching between menus and gameplay, after a recenter or when returning
+to the game. The dot is drawn on the XR panel, not added to the monitor.
+Some loading screens and videos also use a panel; avoid pressing triggers
+there unless you intend to send a click or Esc. Keep the keyboard or
+gamepad handy. Avoid using the same control on two devices at once.
+
+Live **3D gameplay** requires both tracked controllers and the game's
+standard keyboard/mouse bindings.
 
 | Physical control | Default in a live 3D scene |
 | --- | --- |
@@ -355,8 +375,8 @@ Zero vibration disables it. Choices persist per profile without turning
 on controller permissions at the next launch. Keep older packages separate:
 custom bindings and cinematic adjustments use a newer profile format.
 
-If a hand loses tracking, Detroit loses focus, the menu opens, or fresh
-world images stop arriving, release both hands' controls before resuming.
+If a hand loses tracking, Detroit loses focus, settings open, or fresh
+game images stop arriving, release both hands' controls before resuming.
 If controllers are not available, keyboard and gamepad shortcuts still work.
 Suggested profiles include Microsoft motion controllers, HP when the runtime
 offers the extension, Oculus Touch, Index, Vive wands (menu and trackpad)

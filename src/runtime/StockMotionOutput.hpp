@@ -17,14 +17,17 @@ struct OutputState {
     template<class Sink>
     bool apply(Command command,Sink& sink) noexcept {
         bool ok=true;
-        for(uint32_t k=1;k<=Secondary;k<<=1)
+        for(uint32_t k=1;k<=MenuBack;k<<=1)
             if((owned&k) && !(command.down&k)) {
                 if(sink.key(k,false)) owned&=~k;
                 else ok=false;
             }
         if(!ok || !command.active()) return ok;
         if(!sink.allowed(owned)) return false;
-        for(uint32_t k=1;k<=Secondary;k<<=1)
+        if(command.client.valid() && ((command.down&~Primary) || command.x || command.y ||
+            (!(owned&Primary) && sink.busy(Primary)) || sink.busy(Secondary) ||
+            !sink.point(command.client,command.down==Primary && !(owned&Primary)))) return false;
+        for(uint32_t k=1;k<=MenuBack;k<<=1)
             if((command.down&k) && !(owned&k)) {
                 if(sink.busy(k) || !sink.key(k,true)) return false;
                 owned|=k;
@@ -46,6 +49,7 @@ struct GameWindow {
         case Left:return 'A'; case Right:return 'D';
         case Camera:return VK_CONTROL; case Focus:return VK_SHIFT; case Space:return VK_SPACE;
         case Primary:return VK_LBUTTON; case Secondary:return VK_RBUTTON;
+        case MenuBack:return VK_ESCAPE;
         default:return 0;
         }
     }
@@ -77,6 +81,36 @@ struct GameWindow {
         event.mi.dx=x;
         event.mi.dy=y;
         return window && foreground()==window && SendInput(1,&event,sizeof(event))==1;
+    }
+    // Work in Detroit's client pixels, not in eye-texture or desktop
+    // coordinates. Reject covered/off-screen points instead of clamping a
+    // click onto another window. Check the real OS result before pressing.
+    bool point(Point p,bool pressing) const noexcept {
+        RECT client{};
+        if(!p.valid() || !window || foreground()!=window || IsIconic(window) ||
+           !GetClientRect(window,&client) || client.right<=1 || client.bottom<=1) return false;
+        POINT dst{LONG(p.u*client.right),LONG(p.v*client.bottom)};
+        if(!PtInRect(&client,dst) || !ClientToScreen(window,&dst) ||
+           WindowFromPoint(dst)!=window || foreground()!=window) return false;
+        POINT pos{};
+        if(!GetCursorPos(&pos)) return false;
+        if(pos.x!=dst.x || pos.y!=dst.y) {
+            const int w=GetSystemMetrics(SM_CXVIRTUALSCREEN),h=GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            const int x=dst.x-GetSystemMetrics(SM_XVIRTUALSCREEN),y=dst.y-GetSystemMetrics(SM_YVIRTUALSCREEN);
+            if(x<0 || y<0 || x>=w || y>=h) return false;
+            INPUT event{};
+            event.type=INPUT_MOUSE;
+            event.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+            event.mi.dx=LONG((65536LL*x+32768)/w);
+            event.mi.dy=LONG((65536LL*y+32768)/h);
+            if(foreground()!=window || SendInput(1,&event,sizeof(event))!=1) return false;
+            // Hover can be asynchronous. A new click cannot: if Windows
+            // hasn't placed the cursor yet, disarm rather than click blind.
+            if(!pressing) return true;
+            if(!GetCursorPos(&pos)) return false;
+        }
+        return foreground()==window && WindowFromPoint(pos)==window &&
+            std::abs(pos.x-dst.x)<=1 && std::abs(pos.y-dst.y)<=1;
     }
 };
 
@@ -115,6 +149,7 @@ class Output {
             const bool interrupted=state.owned && (stale || window!=game.window);
             auto command=stop || stale || interrupted ? Command{} : j.next;
             j.next.x=j.next.y=0;
+            j.next.client={};
             j.changed=false;
             lock.unlock();
             if(!state.owned) game.window=window;

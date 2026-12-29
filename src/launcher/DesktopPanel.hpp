@@ -303,8 +303,8 @@ struct Panel {
         if(c.motion_menu) {
             ui::Checkbox("Also control Detroit (experimental)",&c.motion_play);
             hint(c.motion_play ?
-                "One launch. Sends WASD and mouse input during focused 3D play. Open settings with right stick click to edit Hands and Bindings." :
-                "Menu only. Click right stick for settings, left to recenter. Aim and trigger to select. No game input.");
+                "One launch. Sends keys and mouse to focused Detroit. Game menus: move a stick or hold right grip to aim. Right trigger clicks, left goes back. Right stick click opens settings." :
+                "DetroitVR settings only. Click right stick to open, left to recenter. Aim and trigger to select. No game input.");
         } else c.motion_play=false;
         if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());

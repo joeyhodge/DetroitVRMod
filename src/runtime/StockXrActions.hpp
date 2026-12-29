@@ -2,6 +2,7 @@
 
 #include "runtime/StockMotionKeys.hpp"
 #include "runtime/StockMotionOutput.hpp"
+#include "runtime/StockMotionPanel.hpp"
 #include <atomic>
 #include <cstdio>
 #include <type_traits>
@@ -14,6 +15,7 @@ template<class Output>
 class SessionActions {
     using C=LiveControls;
     using Clock=std::chrono::steady_clock;
+    using Content=motion::Content;
     struct Packet {uint32_t keys{}; C::Pointer pointer{}; uint8_t mode{};};
     static_assert(sizeof(Packet)==8);
     struct Settings {
@@ -21,6 +23,7 @@ class SessionActions {
         bool menu{},foreground{};
         uint64_t serial{};
         Clock::time_point seen{};
+        C::Page page{};
     };
     struct HandPaths {
         XrPath path{};
@@ -52,15 +55,20 @@ class SessionActions {
     motion::Surface surface{};
     uint64_t surface_serial{};
     motion::Driver driver;
+    motion::PanelDriver panel;
+    motion::RayFilter settings_ray;
+    motion::Reticle dot{};
+    Content accepted{Content::None};
+    uint64_t last_panel{};
     Output output;
-    XrTime last_pulse[2]{}, last_time{},world_time{},surface_time{};
+    XrTime last_pulse[2]{}, last_time{},accepted_time{},surface_time{};
     uint64_t last_epoch{};
     int last_pointer{-1};
 
     void clear() noexcept {
         input.reset();active=previous=press=0;
         pressed_target={};stick_navigation=false;
-        driver.cancel();
+        driver.cancel();panel.cancel();settings_ray.clear();dot={};
         if(playing) output.post({},nullptr);
         mail.store({0,{},mode()},std::memory_order_release);
     }
@@ -89,6 +97,18 @@ class SessionActions {
         }
     }
 public:
+    // Frame-owner only. Log interval counts, never button sequences or positions.
+    struct Activity {
+        unsigned sampled{},axes{},tracked{},ray{},nav{},panels{},grip{},aimed{},moves{},clicks{},backs{},world{},blocked{};
+    };
+    Activity take_activity() noexcept {return std::exchange(activity,Activity{});}
+    motion::Reticle reticle(C::Page page,uint64_t epoch,uint64_t serial) const noexcept {
+        return surface_serial==serial && epoch==surface.epoch && page==surface.page ?
+            dot : motion::Reticle{};
+    }
+private:
+    Activity activity{};
+public:
     uint8_t mode() const noexcept {return playing ? 2 : attached ? 1 : 0;}
     uint32_t controls() const noexcept {return mail.load().keys;}
     void read(C::Input& in) const noexcept {
@@ -101,18 +121,27 @@ public:
     void configure(const C::Update& state,uint64_t serial) noexcept {
         if(!mail.load(std::memory_order_relaxed).mode || !state.motion.valid()) return;
         std::lock_guard lock(config_lock);
-        settings={state.motion,state.menu_open,state.foreground,serial,Clock::now()};
+        settings={state.motion,state.menu_open,state.foreground,serial,Clock::now(),state.page};
     }
     // Called only after xrEndFrame accepted the corresponding output.
-    void presented(bool world,XrTime time,motion::Surface next={},uint64_t serial=0) noexcept {
-        world_time=world ? time : 0;
+    void presented(Content content,XrTime time,motion::Surface next={},uint64_t serial=0,
+                   uint64_t panel_id=0) noexcept {
+        // Re-submitting a retained quad does not renew permission to control
+        // the game. Its ray can still operate the mod's own settings.
+        if(content==Content::Panel && !panel_id) content=Content::None;
+        if(content!=Content::Panel || panel_id!=last_panel)
+            accepted_time=content==Content::None ? 0 : time;
+        else if(accepted!=Content::Panel) accepted_time=0;
+        if(content==Content::Panel) last_panel=panel_id;
+        accepted=content;
         surface=next;surface_time=time;
         surface_serial=serial;
     }
     void unfocus(XrSession session) noexcept {
         if(!attached) return;
         silence(session);
-        last_time=world_time=0;
+        last_time=accepted_time=0;
+        accepted=Content::None;
         surface={};
         clear();
     }
@@ -124,6 +153,7 @@ public:
             *space=XR_NULL_HANDLE;
         }
         attached=spatial=playing=menu_was_open=false;
+        last_panel=0;activity={};
         last_pointer=-1;
         clear();
     }
@@ -264,7 +294,7 @@ public:
     }
 
     void sample(XrSession session,bool focused,XrTime time=0,XrSpace local={},XrSpace view={},
-                uint64_t epoch=0,bool world=false) noexcept {
+                uint64_t epoch=0,Content current=Content::None) noexcept {
         if(!attached) return;
         if(!focused) {unfocus(session);return;}
         Settings config;
@@ -341,21 +371,32 @@ public:
         const auto& left=frame.hands[0];
         const auto& right=frame.hands[1];
         const unsigned aim=opt.pointer==2 ? 0u : 1u;
-        const auto raw=input.sample(right.click,left.click,right.stick.x,right.stick.y,
+        ++activity.sampled;
+        const auto magnitude=[](XrVector2f v) {return std::max(std::abs(v.x),std::abs(v.y));};
+        const auto nav_stick=config.menu && magnitude(left.stick)>magnitude(right.stick) ? left.stick : right.stick;
+        activity.axes+=std::max(magnitude(left.stick),magnitude(right.stick))>.3f;
+        const auto raw=input.sample(right.click,left.click,nav_stick.x,nav_stick.y,
             frame.hands[aim].trigger,frame.hands[1-aim].trigger);
         const auto edges=raw&~previous;
         previous=raw;
         auto next=raw&(C::Menu|C::MotionCenter);
         C::Pointer hit{};
+        dot={};
         if(edges&C::Menu) buzz(session,time,opt.haptics,2,.50f);
         if(edges&C::MotionCenter) buzz(session,time,opt.haptics,1,.45f);
         if(config.menu) {
             next=raw&~C::Select;
             const bool pointer=opt.pointer && spatial;
-            if(pointer && surface_serial==config.serial && time>=surface_time &&
-               time-surface_time<=150'000'000) hit=surface.intersect(frame,aim);
+            motion::Point point;
+            if(pointer && surface.page==config.page && surface_serial==config.serial &&
+               time>=surface_time && time-surface_time<=150'000'000 && surface.size.height>0) {
+                point=settings_ray.sample(surface.project(frame,aim),time,surface.size.width/surface.size.height);
+                hit=surface.target(point);
+            } else settings_ray.clear();
             constexpr auto nav=C::Left|C::Right|C::Up|C::Down;
             if(raw&nav) stick_navigation=true;
+            else if(frame.hands[aim].squeeze && point.valid()) stick_navigation=false;
+            activity.nav+=bool(edges&nav);
             // Freeze the target AND the kind of click until release. A ray
             // leaving the quad must not turn a held click into Enter.
             if(!(raw&C::Select)) press=0;
@@ -366,21 +407,45 @@ public:
                 if(press) buzz(session,time,opt.haptics,1u<<aim,.38f);
             }
             if(stick_navigation || press==C::Select) hit={};
+            else if(point.valid()) {
+                dot=motion::Reticle::at(point,surface.panel,press==C::PointClick);
+                ++activity.ray;
+            }
             if(press==C::PointClick) hit=pressed_target;
             next|=press;
             if(edges&C::Back) buzz(session,time,opt.haptics,1u<<(1-aim),.30f);
             if(edges&(C::Left|C::Right|C::Up|C::Down)) buzz(session,time,opt.haptics,2,.18f);
         }
         if(playing) {
-            // Only new, accepted world images extend this lease. A held
-            // projection or the last menu frame cannot drive the game.
-            const bool recent=world && world_time && time>world_time && time-world_time<=125'000'000;
-            const HWND window=recent && !config.menu ? Output::foreground() : nullptr;
-            const auto command=driver.sample(frame,opt,window && !(next&(C::Menu|C::MotionCenter)));
-            if(!output.post(command,window)) driver.cancel();
+            const bool recent=current!=Content::None && current==accepted && accepted_time &&
+                time>accepted_time && time-accepted_time<=125'000'000;
+            const HWND window=recent && !config.menu && !left.click && !right.click ?
+                Output::foreground() : nullptr;
+            motion::Command command{};
+            if(window && current==Content::Panel && surface_serial==config.serial) {
+                driver.cancel();
+                ++activity.panels;
+                command=panel.sample(frame,opt,surface);
+                dot=motion::Reticle::at(panel.visible(),surface.panel,panel.dragging());
+                if(opt.pointer && frame.hands[aim].squeeze) {
+                    ++activity.grip;
+                    activity.aimed+=dot.radius>0;
+                }
+                activity.moves+=command.client.valid();
+                activity.clicks+=command.feedback && command.down==motion::Primary;
+                activity.backs+=command.feedback && command.down==motion::MenuBack;
+            } else {
+                panel.cancel();
+                command=driver.sample(frame,opt,window && current==Content::World);
+                activity.world+=command.active();
+            }
+            if(!output.post(command,window)) {
+                driver.cancel();panel.cancel();dot={};++activity.blocked;
+            }
             else if(command.feedback) buzz(session,time,opt.haptics,command.feedback,.50f);
         }
         const unsigned tracked=(left.aimed && left.held ? 1u : 0u)|(right.aimed && right.held ? 2u : 0u);
+        activity.tracked+=tracked==3;
         mail.store({next,hit,uint8_t(mode()|(tracked<<2))},std::memory_order_release);
     }
 };
