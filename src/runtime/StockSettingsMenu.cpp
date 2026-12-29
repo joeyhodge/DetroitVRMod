@@ -366,6 +366,7 @@ void draw_panel(const Model& model) {
     }
     list->AddRectFilled({24,479}, {width-24,481}, IM_COL32(51,77,94,255));
     const char* help="Arrows / D-pad: move up/down, adjust left/right";
+    if(model.row==Row::Framing) help="F8: this session only. Set startup in launcher.";
     if(model.row==Row::MarkerZoom) help="Zoom around view centre. Enter resets.";
     if(model.page==Page::Detail) help="Color controls need a GPU resolve preset.";
     if(model.row==Row::InspectZoom) help="LB / right mouse. Total zoom capped at 200%.";

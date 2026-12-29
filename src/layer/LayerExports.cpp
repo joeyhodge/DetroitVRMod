@@ -2029,8 +2029,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, const VkSwa
         }
         std::ostringstream stream;
         stream << "Observed Vulkan swapchain " << create_info->imageExtent.width << 'x' << create_info->imageExtent.height
-               << " format=" << create_info->imageFormat << " usage=" << create_info->imageUsage;
+               << " format=" << create_info->imageFormat << " usage=" << create_info->imageUsage
+               << " colorSpace=" << create_info->imageColorSpace;
         detroitvr::log::write(detroitvr::log::Level::Info, stream.str());
+        if (create_info->imageFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+            create_info->imageFormat == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
+            detroitvr::log::write(detroitvr::log::Level::Warning,
+                "10-bit game output cannot be copied to OpenXR. Disable HDR in Detroit or launch with -TemporarySdr.");
+        }
     }
     return result;
 }

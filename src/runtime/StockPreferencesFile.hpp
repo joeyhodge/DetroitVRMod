@@ -38,7 +38,8 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
-    const bool v10=version=="DetroitVR-10";
+    const bool v11=version=="DetroitVR-11";
+    const bool v10=v11 || version=="DetroitVR-10";
     const bool v9=v10 || version=="DetroitVR-9";
     const bool v8=v9 || version=="DetroitVR-8";
     const bool v7=v8 || version=="DetroitVR-7";
@@ -139,6 +140,10 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     for(auto& s:p.saved) if(!read(s)) return {};
     in>>std::ws;
     if(!in.eof() || !p.valid()) return {};
+    // Earlier versions auto-saved the last F8 press, even on a black panel.
+    // Only a new desktop preference explicitly requests a cropped startup.
+    // Keep the user's named slots intact, including their reading views.
+    if(!v11) p.current.framing=StockFraming::Full;
     return p;
 }
 
@@ -162,7 +167,8 @@ inline std::string encode(const StockPreferences& p) {
     const auto reader=[](const StockPreset& s){return s.dialogue_zoom!=StockPreset{}.dialogue_zoom;};
     const auto guarded=[](const StockPreset& s){return s.camera.guard!=0;};
     const auto cinema=[](const StockPreset& s){return s.camera.cinema || s.camera.pitch;};
-    const bool v10=p.motion!=StockMotionOptions{} || cinema(p.current) || std::any_of(p.saved.begin(),p.saved.end(),cinema);
+    const bool v11=p.current.framing!=StockFraming::Full;
+    const bool v10=v11 || p.motion!=StockMotionOptions{} || cinema(p.current) || std::any_of(p.saved.begin(),p.saved.end(),cinema);
     const bool v9=v10 || guarded(p.current) || std::any_of(p.saved.begin(),p.saved.end(),guarded);
     const bool v8=v9 || p.shortcuts.tap==StickAction::Reader || p.shortcuts.hold==StickAction::Reader ||
         reader(p.current) || std::any_of(p.saved.begin(),p.saved.end(),reader);
@@ -172,7 +178,7 @@ inline std::string encode(const StockPreferences& p) {
     const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v10 ? "DetroitVR-10 " : v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
+       <<(v11 ? "DetroitVR-11 " : v10 ? "DetroitVR-10 " : v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
             v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " :
             v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
        <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)

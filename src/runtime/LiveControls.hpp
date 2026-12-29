@@ -126,6 +126,7 @@ public:
         m_boost=0;
         m_reader=false;
         m_preferences={};
+        m_framing=StockFraming::Full;
         m_preferences.current.layout=m_default;
         m_restore=false;
         m_render_page=m_depth_option=m_headset_page=false;
@@ -170,7 +171,7 @@ public:
         out.camera=m_preferences.current.camera;
         out.detail=m_preferences.current.detail;
         out.shortcuts=m_preferences.shortcuts;
-        out.framing=m_preferences.current.framing;
+        out.framing=m_framing;
         out.performance=m_performance && enable_menu && input.foreground;
         out.selected=m_preferences.selected;
         out.occupied=m_preferences.occupied;
@@ -398,6 +399,7 @@ public:
                     case Row::Save:
                         if(activate) {
                             m_preferences.saved[out.selected]=m_preferences.current;
+                            m_preferences.saved[out.selected].framing=m_framing;
                             m_preferences.occupied|=uint8_t(1u<<out.selected);
                         }
                         break;
@@ -458,9 +460,9 @@ public:
         preset.layout=m_layout;
         preset.hud=m_hud;
         preset.boost=m_boost;
-        if(out.toggle_dialogue) preset.framing=next_stock_framing(preset.framing,out.reverse_framing);
+        if(out.toggle_dialogue) m_framing=next_stock_framing(m_framing,out.reverse_framing);
         m_preferences.performance=m_performance;
-        out.framing=preset.framing;
+        out.framing=m_framing;
         out.camera=preset.camera;
         out.detail=preset.detail;
         out.reader=m_reader;
@@ -489,12 +491,18 @@ private:
     Page m_page{};
     uint8_t m_boost{};
     StockPreferences m_preferences{};
+    // F8, controller shortcuts and in-session slot loads never rewrite the
+    // launcher's startup choice, even when another setting is auto-saved.
+    StockFraming m_framing{StockFraming::Full};
     bool m_restore{};
     bool m_render_page{},m_depth_option{},m_headset_page{};
     StockRendering m_running{};
     uint8_t m_route_info{};
     void restore_slot(const StockPreset& s) noexcept {
+        const auto startup=m_preferences.current.framing;
+        m_framing=s.framing;
         m_preferences.current=s;
+        m_preferences.current.framing=startup;
         m_layout=s.layout;
         m_hud=s.hud;
         m_boost=s.boost;

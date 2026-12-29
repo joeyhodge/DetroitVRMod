@@ -6,7 +6,8 @@ $ast=[Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[re
 if ($errors) {throw $errors[0]}
 foreach ($name in 'New-DetroitChild','New-DetroitHeadsetProbe','Get-DetroitEpicLocations','Get-DetroitEpicInventory','Get-Sha256','Find-Detroit',
          'New-DetroitLaunch','Test-DetroitMultiview','Get-DetroitStockTerminalIssue','Get-DetroitStockDeliveryIssue','Get-DetroitStockVisibility','Get-DetroitStockObservations',
-         'Get-DetroitExitIssue','Read-DetroitSceneScale','Write-DetroitSceneScale','Start-DetroitSceneScale','Restore-DetroitSceneScale') {
+         'Get-DetroitExitIssue','Get-DetroitOutputWarning','Read-DetroitGraphics','Get-DetroitGraphicsPlan','Write-DetroitGraphics',
+         'Start-DetroitGraphics','Restore-DetroitGraphics') {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false)
     if (!$fn) {throw "Missing launcher function: $name"}
     Set-Item -Path "Function:$name" -Value ($fn.Body.GetScriptBlock())
@@ -362,31 +363,95 @@ try {
     $bom=[Text.UTF8Encoding]::new($true)
     [IO.File]::WriteAllText($path,$text,$bom)
     $bytes=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
-    if ((Start-DetroitSceneScale $path Game $tmp) -or [IO.File]::Exists($backup)) {throw 'Default changed graphics'}
-    $change=Start-DetroitSceneScale $path 120 $tmp
-    if ((Read-DetroitSceneScale $path).Scale -ne 1.2 -or
+    if ((Start-DetroitGraphics (Get-DetroitGraphicsPlan $path Game) $tmp) -or [IO.File]::Exists($backup)) {throw 'Default changed graphics'}
+    $change=Start-DetroitGraphics (Get-DetroitGraphicsPlan $path 120) $tmp
+    if ((Read-DetroitGraphics $path).Scale -ne 1.2 -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($backup)) -cne $bytes) {throw 'Invalid scale or backup'}
-    if (Start-DetroitSceneScale $path 120 $tmp) {throw 'Redundant setting write'}
-    Restore-DetroitSceneScale $change
+    if (Start-DetroitGraphics (Get-DetroitGraphicsPlan $path 120) $tmp) {throw 'Redundant setting write'}
+    Restore-DetroitGraphics $change
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $bytes) {throw 'Round-trip changed unrelated bytes'}
     $newText=$text.Replace('false','true')
     [IO.File]::WriteAllText($path,$newText.Replace(': 1.000',': 1.200'))
-    Restore-DetroitSceneScale $change
+    Restore-DetroitGraphics $change
     if ([IO.File]::ReadAllText($path) -cne $newText) {throw 'Lost unrelated graphics change'}
     [IO.File]::WriteAllText($path,$text.Replace('1.000','1.4'))
-    Restore-DetroitSceneScale $change
-    if ((Read-DetroitSceneScale $path).Scale -ne 1.4) {throw 'Overrode a game-side scale adjustment'}
+    Restore-DetroitGraphics $change
+    if ((Read-DetroitGraphics $path).Scale -ne 1.4) {throw 'Overrode a game-side scale adjustment'}
     foreach ($bad in @('{}','{"RESOLUTION_SCALING":1}', $text.Replace('1.000','2.5'),
                        $text.Replace('1.000','"1.2"'), $text.Replace('OTHER','RESOLUTION_SCALING'))) {
         [IO.File]::WriteAllText($path,$bad)
         $refused=$false
-        try {Read-DetroitSceneScale $path|Out-Null} catch {$refused=$true}
+        try {Get-DetroitGraphicsPlan $path 120|Out-Null} catch {$refused=$true}
         if (!$refused) {throw "Accepted invalid graphics settings: $bad"}
+    }
+    [IO.File]::Delete($backup)
+    $early=$text.Replace('"RESOLUTION_SCALING"','"HDR":true, "RESOLUTION_SCALING"')
+    $late=$text.Replace('"VSYNC"','"HDR":true, "VSYNC"')
+    foreach ($source in $early,$late) {
+        [IO.File]::WriteAllText($path,$source,$bom)
+        $bytes=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+        $blocked=Get-DetroitGraphicsPlan $path 120
+        if (!$blocked.Blocked -or $blocked.Edits.Count) {throw 'HDR allowed without consent'}
+        $refused=$false
+        try {Start-DetroitGraphics $blocked $tmp} catch {$refused=$true}
+        $plan=Get-DetroitGraphicsPlan $path 120 -TemporarySdr
+        if (!$refused -or $plan.Blocked -or $plan.Edits.Count -ne 2 -or [IO.File]::Exists($backup) -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $bytes) {throw 'Preflight changed HDR'}
+        $change=Start-DetroitGraphics $plan $tmp
+        $live=$source.Replace('true','false').Replace(': 1.000',': 1.20')
+        if ([IO.File]::ReadAllText($path) -cne $live -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($backup)) -cne $bytes) {throw 'Combined edit corrupted file'}
+        Restore-DetroitGraphics $change
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne $bytes) {throw 'Combined restore not byte exact'}
+        # Simulate Detroit reformatting and editing a different option during play.
+        [IO.File]::WriteAllText($path,$live.Replace('1.20','1.2000').Replace('"VSYNC":false','"VSYNC":true'))
+        Restore-DetroitGraphics $change
+        if ([IO.File]::ReadAllText($path) -cne $source.Replace('"VSYNC":false','"VSYNC":true')) {throw 'Lost user vsync'}
+        [IO.File]::WriteAllText($path,$live.Replace('1.20','1.50'))
+        Restore-DetroitGraphics $change
+        if (!(Read-DetroitGraphics $path).Hdr -or (Read-DetroitGraphics $path).Scale -ne 1.5) {throw 'Scale edit blocked HDR restore'}
+        [IO.File]::Delete($backup)
+    }
+    [IO.File]::WriteAllText($path,$late)
+    $change=Start-DetroitGraphics (Get-DetroitGraphicsPlan $path Game -TemporarySdr) $tmp
+    if ([IO.File]::ReadAllText($path) -cne $late.Replace('true','false')) {throw 'Temporary SDR changed another key'}
+    [IO.File]::Delete($backup)
+    if ((Start-DetroitGraphics (Get-DetroitGraphicsPlan $path Game -TemporarySdr) $tmp) -or
+        [IO.File]::Exists($backup)) {throw 'Already SDR should do nothing'}
+    Restore-DetroitGraphics $change
+    if ([IO.File]::ReadAllText($path) -cne $late) {throw 'Did not restore HDR'}
+    $nonstandard=$late.Replace('1.000','0.60')
+    [IO.File]::WriteAllText($path,$nonstandard)
+    $change=Start-DetroitGraphics (Get-DetroitGraphicsPlan $path Game -TemporarySdr) $tmp
+    Restore-DetroitGraphics $change
+    if ([IO.File]::ReadAllText($path) -cne $nonstandard) {throw 'SDR disturbed an unrecognized scene scale'}
+    [IO.File]::Delete($backup)
+    [IO.File]::WriteAllText($path,$late)
+    $stale=Get-DetroitGraphicsPlan $path Game -TemporarySdr
+    [IO.File]::WriteAllText($path,$early)
+    $refused=$false
+    try {Start-DetroitGraphics $stale $tmp} catch {$refused=$true}
+    if (!$refused -or [IO.File]::ReadAllText($path) -cne $early) {throw 'Replaced externally changed file'}
+    foreach ($bad in @($text,$late.Replace('true','"true"'),$late.Replace('true','1'),$late.Replace('true','null'),
+                       $late.Replace('VSYNC','HDR'),$text.Replace('OTHER','HDR').Replace('"HDR":1.000','"HDR":true'))) {
+        [IO.File]::WriteAllText($path,$bad)
+        $refused=$false
+        try {Get-DetroitGraphicsPlan $path Game -TemporarySdr|Out-Null} catch {$refused=$true}
+        if (!$refused) {throw 'Accepted missing, ambiguous or malformed HDR setting'}
     }
 } finally {
     foreach($file in $backup,$path) {if([IO.File]::Exists($file)){Remove-Item -LiteralPath $file}}
     [IO.Directory]::Delete($tmp)
 }
+
+$display=@{}
+$gameOutput='Observed Vulkan swapchain 2560x1440 format='
+if ((Get-DetroitOutputWarning ($gameOutput+'44 usage=23') $display) -or
+    !(Get-DetroitOutputWarning ($gameOutput+'64 usage=23') $display) -or
+    (Get-DetroitOutputWarning 'OpenXR stereo swapchains created format=50' $display) -or
+    (Get-DetroitOutputWarning ($gameOutput+'64 usage=23') $display) -or
+    (Get-DetroitOutputWarning ($gameOutput+'44 usage=23') $display) -or
+    !(Get-DetroitOutputWarning ($gameOutput+'58 usage=23 colorSpace=0') $display)) {throw 'Incorrect game output warning'}
 
 $state=@{}
 $mono=$false

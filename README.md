@@ -110,6 +110,13 @@ Start with Synced, Auto transfer, Balanced resolve and 100% scale. Select
 **Detect headset** on OpenXR or SteamVR to edit that headset's settings,
 then **Launch VR**. Quit Detroit before switching renderers.
 
+**Keep HDR off in Detroit.** The game can switch to a 10-bit image even
+after a successful headset check. If HDR is on, the launcher stops before
+starting Detroit. Either turn it off in the game, or select **Graphics >
+Use SDR for this launch** and leave the console open until Detroit exits.
+This one-launch override temporarily edits only the game's setting, not
+Windows HDR. See [HDR and recovery](docs/DetroitVRStockProfiles.md#game-hdr).
+
 [![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
 
 The launcher remembers the runtime, renderer, transfer, resolve, scene scale and the Native output or Mono UI setting in
@@ -169,7 +176,9 @@ The panel appears in the headset, not on the desktop mirror. The current
   [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
-- **F8** cycles through Full lens, Fitted and Wide.
+- **F8** cycles through Full lens, Fitted and Wide for this session.
+  3D gameplay starts in **Full lens** unless you explicitly choose another
+  view in **HUD & text > Startup 3D framing**. Menus and videos stay on a panel.
 - **F7** opens Rendering. Press **F10** there for the headset model, timing,
   per-eye targets and next-launch scale. Press **F10** again for comfort
   controls and separate HUD and subtitle insets.
@@ -279,12 +288,13 @@ not covered by the optional motion bindings.
   can also be tried with `Start-OpenXR.cmd` if it exposes a Vulkan binding.
 - **[Steam Frame](https://store.steampowered.com/hardware/steamframe):**
   use PC streaming with SteamVR, then start `Start-SteamVR.cmd` on the
-  Windows host. Do not copy the Windows mod to the headset.
+  Windows host. A tester reported Mono working with Detroit's HDR off.
+  Do not copy the Windows mod to the headset.
 - **Other PC headsets:** select the connected HMD's 64-bit runtime in the
   vendor application. The launcher follows that choice and does not write
   the Windows OpenXR registry or change your default runtime.
 
-Quest and Frame are **compatibility targets, not hardware-tested claims**.
+Results on Quest and Steam Frame can vary by runtime and renderer.
 OpenXR alone does not guarantee Vulkan support. The bridge uses the runtime's
 GPU, stereo view sizes, poses and FOVs and requires a two-view primary
 stereo HMD, LOCAL and VIEW spaces, and single-sample RGBA8 or BGRA8

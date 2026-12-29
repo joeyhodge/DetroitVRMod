@@ -20,6 +20,9 @@ inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
 
 enum class Task { Check, Detect, Launch, EpicInventory, Identify, FlatEpic, Find };
 
+// Launch.ps1 reports these separately from a missing runtime or failed probe.
+inline constexpr unsigned hdr_blocked_exit=42, restore_failed_exit=43;
+
 // Never treat a successful folder lookup or file inventory as launch approval.
 struct Preflight {
     bool files{}, headset{}, epic{};
@@ -86,6 +89,7 @@ struct Options {
     bool start_client{};
     bool motion_menu{};
     bool motion_play{};
+    bool temporary_sdr{};
     void preset(unsigned index) {
         if(index>2) return;
         const auto keep_client=start_client;
@@ -159,6 +163,7 @@ struct Options {
         std::string s=std::string(" -Mode ")+runtimes[runtime]+" -Stereo "+modes[stereo]+
             " -Transfer "+transfers[transfer]+" -Resolve "+resolves[resolve];
         if(task!=Task::Detect) {
+            if(temporary_sdr) s+=" -TemporarySdr";
             if(stereo==3 && mono_ui) s+=" -MonoUI Projection";
             if(texture) s+=" -Textures "+std::string(textures[texture]);
             if(rate && (resolve==4 || resolve==6)) s+=" -BudgetHz "+std::string(rates[rate]);
@@ -244,13 +249,12 @@ struct Profile {
 
 enum class Preset { Seated, Standing, Cinema, Close, Default };
 inline void apply(StockPreset& p,Preset which) {
-    // Leave the user's subtitle, prompt and panel adjustments alone.
+    // Camera presets must not silently opt a player into letterboxing.
     p.camera.reset_camera();
-    p.framing=StockFraming::Full;
     switch(which) {
     case Preset::Seated: p.camera.travel=-2; p.camera.height=4; break;
     case Preset::Standing: break;
-    case Preset::Cinema: p.camera.damping=2; p.camera.vignette=1; p.framing=StockFraming::Fitted; break;
+    case Preset::Cinema: p.camera.damping=2; p.camera.vignette=1; break;
     case Preset::Close: p.camera.forward=10; p.camera.height=2; break;
     case Preset::Default: p={}; break;
     }
@@ -394,6 +398,18 @@ struct Delivered {
         return Delivered{*world,*tile,*left,*right};
     }
 };
+struct GameOutput {
+    int format{-1},color_space{-1};
+    // VkFormat packed UNORM, not evidence of a particular transfer function.
+    bool packed_10bit() const {return format==58 || format==64;}
+    void observe(std::string_view line) {
+        if(line.find("Observed Vulkan swapchain ")==line.npos) return;
+        if(auto value=metric(line," format=");value && *value>0) {
+            format=*value;
+            color_space=metric(line," colorSpace=").value_or(-1);
+        }
+    }
+};
 struct Report {
     fs::path log;
     std::vector<Interval> samples;
@@ -401,9 +417,13 @@ struct Report {
     std::optional<Delivered> delivered;
     Quality quality;
     MultiviewReport multiview;
+    GameOutput output;
     bool areaColor{};
     int panelPeak{-1},panelCount{};
-    void observe_panel(std::string_view line) {
+    void observe_session(std::string_view line) {
+        output.observe(line);
+        quality.observe(line);
+        multiview.observe(line);
         if(line.find("Accepted panel source:")==line.npos) return;
         if(auto peak=metric(line," peak=");peak && *peak>=0 && *peak<=255) {
             ++panelCount; panelPeak=std::max(panelPeak,*peak);
@@ -444,18 +464,14 @@ struct Report {
             in.seekg(0);
             const auto end=std::min<std::streamoff>(start,256*1024);
             while(in && in.tellg()<end && std::getline(in,line) && !in.eof()) {
-                observe_panel(line);
-                quality.observe(line);
-                multiview.observe(line);
+                observe_session(line);
             }
             in.clear();
         }
         in.seekg(start);
         if(start) std::getline(in,line);
         while(std::getline(in,line)) if(!in.eof()) {
-            observe_panel(line);
-            quality.observe(line);
-            multiview.observe(line);
+            observe_session(line);
             if(auto i=Interval::parse(line)) samples.push_back(*i);
             if(auto r=SceneRaster::parse(line)) raster=r;
             if(line.find("Native delivered: pair=")!=line.npos) delivered=Delivered::parse(line);

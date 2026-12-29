@@ -111,10 +111,26 @@ struct OpenXRRuntimeTestHarness {
         controls.enable_render_page(false,true);
         auto input=[&](uint32_t keys) {
             auto update=controls.poll({true,false,false,keys},true);
+            if(update.toggle_dialogue) r.cycle_stock_framing(update.reverse_framing);
             r.update_stock_menu(update);
             return update.page;
         };
         input(0);
+        if(resolve) {
+            // Reproduce two F8 presses before the first pair, then reload the
+            // settings on the same runtime so a stale Wide request is observable.
+            input(LiveControls::Dialogue);
+            input(0);
+            input(LiveControls::Dialogue);
+            if(r.m_stock_camera.load().framing!=StockFraming::Wide) return false;
+            const auto saved=controls.preferences();
+            controls.configure({},true);
+            controls.restore(saved);
+            controls.enable_render_page(false,true);
+            input(0);
+            if(r.m_stock_camera.load().framing!=StockFraming::Full) return false;
+            std::cerr<<"Simulator framing: Wide -> Full lens on reload\n";
+        }
         if(input(LiveControls::RenderingMenu)!=LiveControls::Page::Rendering || r.m_performance_requested) return false;
         input(0);
         if(input(LiveControls::NextPage)!=LiveControls::Page::Headset || !r.m_performance_requested) return false;

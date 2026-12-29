@@ -16,7 +16,7 @@ int main() {
     CHECK(rec.args(Task::Launch).find(L" -StartClient")!=std::wstring::npos);
     CHECK(rec.args(Task::Check).find(L"-StartClient")==std::wstring::npos);
     Report exportTest;
-    exportTest.observe_panel("Accepted panel source: lit=100/144 peak=229 widthM=1.4 frame=20");
+    exportTest.observe_session("Accepted panel source: lit=100/144 peak=229 widthM=1.4 frame=20");
     CHECK(exportTest.panelPeak==229);
     auto frame=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=92 expired=1 darkSample=3 longestGapUs=102300 localUseMiB=1200");
     CHECK(frame && frame->vram_mib==1200);
@@ -107,6 +107,17 @@ int main() {
     separate.load(dir,Options{0,1},id,false);
     CHECK(!separate.existed && separate.value.rendering.eye_scale!=110);
     CHECK(fs::remove(dir/headset_filename(id,true)));
+    for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<int(std::size(modes));++mode) {
+        Options sdr{runtime,mode};
+        CHECK(sdr.args(Task::Launch,id).find(L"-TemporarySdr")==std::wstring::npos);
+        sdr.temporary_sdr=true;
+        CHECK(sdr.args(Task::Check).find(L"-TemporarySdr")!=std::wstring::npos);
+        CHECK(sdr.args(Task::Launch,id).find(L"-TemporarySdr")!=std::wstring::npos);
+        CHECK(sdr.args(Task::Launch,id,Installation{true,{}}).find(L"-TemporarySdr")!=std::wstring::npos);
+        for(auto task:{Task::Detect,Task::Find,Task::EpicInventory,Task::FlatEpic,Task::Identify})
+            CHECK(sdr.args(task,{},Installation{true,dir}).find(L"-TemporarySdr")==std::wstring::npos);
+        CHECK(sdr.save(config) && !Options::read(config).temporary_sdr);
+    }
     Options motion{0,1};
     motion.motion_menu=true;
     CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")!=std::wstring::npos);
@@ -220,6 +231,7 @@ int main() {
     for(auto which:{Preset::Seated,Preset::Standing,Preset::Cinema,Preset::Close}) {
         apply(profile.value.current,which);
         CHECK(profile.value.valid() && profile.value.current.hud==seed.current.hud);
+        CHECK(profile.value.current.framing==StockFraming::Full);
         CHECK(profile.value.current.camera.hud_depth==4 && profile.value.current.detail==seed.current.detail);
     }
     CHECK(profile.dirty() && profile.save() && !profile.dirty());
@@ -267,10 +279,21 @@ int main() {
     Report report;
     report.refresh(dir);
     CHECK(!report.raster && !report.areaColor);
+    std::ofstream(log)<<"Observed Vulkan swapchain 1024x576 format=44 usage=23\n"
+        <<"Observed Vulkan swapchain 2560x1440 format=64 usage=23\n"
+        <<"OpenXR stereo swapchains created format=50 size=3728x3728\n";
+    report.refresh(dir);
+    CHECK(report.output.packed_10bit() && report.output.color_space==-1);
+    report.observe_session("Observed Vulkan swapchain 2560x1440 format=58 usage=23 colorSpace=1000104008");
+    CHECK(report.output.packed_10bit() && report.output.color_space==1000104008);
+    report.observe_session("Observed Vulkan swapchain 2560x1440 format=44 usage=23 colorSpace=0");
+    report.observe_session("Observed Vulkan swapchain 2560x1440 format=64x usage=23");
+    CHECK(report.output.format==44 && !report.output.packed_10bit() && report.output.color_space==0);
     std::ofstream(log)<<base<<"colorEye=1110x1250\nStock AFR TAA submitted window=3 areaColor=1 schedule=1\n";
     report.refresh(dir);
     CHECK(report.raster && report.raster->width==1110 && report.areaColor);
     std::ofstream(log)<<"Native budget: requested=2160 selected=1800 heapMiB=7987 availableMiB=7219\n"
+        <<"Observed Vulkan swapchain 3200x1800 format=64 usage=23 colorSpace=0\n"
         <<"Texture filter: original=2 maxLod=31 applied=16 bias=-0.25\n"
         <<"Native MV: paired geometry armed\n"
         <<"Native MV batch: opaque cap=0 cacheErrors=0 peakMiB=100 gpuOk=8 gpuFallback=1 poolCap=0\n"
@@ -283,6 +306,7 @@ int main() {
         <<"Stock XR interval ms=2000 panels=0 newAfrPairs=2";
     report.refresh(dir);
     CHECK(report.quality.requested==2160 && report.quality.selected==1800 && report.quality.available_mib==7219);
+    CHECK(report.output.packed_10bit() && report.output.color_space==0);
     CHECK(report.quality.sampler==16 && report.quality.bias==-.25f && !report.quality.fallback);
     CHECK(report.delivered && report.samples.size()==1 && report.samples[0].pairs==75);
     const auto& mv=report.multiview;

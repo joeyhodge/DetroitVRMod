@@ -208,10 +208,37 @@ The launcher chart includes up to 90 world intervals, not menus or pauses.
 Max XR handoff includes time spent handing the frame to the runtime after
 upload, not just GPU copy time.
 
+## Game HDR
+
+Use SDR in Detroit for Native, Synced, AFR and Mono. A detected headset
+and even a working desktop do not mean the game image can be copied.
+The VR path currently reads four 8-bit channels. Packed 10-bit game
+output (Vulkan format 58 or 64) is unsupported, even on an HDR monitor.
+**Diagnostics** shows the last observed game format and, on new logs,
+its color space separately. This is not the OpenXR eye format.
+
+**Check installation** and VR launch read the selected installation's
+`GRAPHIC_OPTIONS.VIDEO_OPTIONS.HDR` in `GraphicOptions.JSON`. If it is on,
+the launcher stops before starting Detroit. Turn HDR off in Detroit and
+save, or check **Graphics > Use SDR for this launch** and launch again.
+From PowerShell, for example:
+
+```powershell
+.\Launch.ps1 -Mode SteamVR -Stereo Synced -TemporarySdr -CheckOnly
+.\Launch.ps1 -Mode SteamVR -Stereo Synced -TemporarySdr
+```
+
+The checkbox is not saved. It changes only the game's HDR flag, only if
+on, and only for that run. It does not change Windows HDR, the driver or
+the headset, or convert HDR pixels. Check-only, detection and flat launch
+do not apply the override. If the flag is missing, save the game's graphics
+options in a flat run first. **Keep the console open until the game exits.**
+See restoration below, including recovery after a forced close.
+
 ## Scene scale
 
 Choose **Graphics > Scene scale** before launch or pass `-SceneScale` to
-`Launch.ps1`. **Game setting** (`Game`, the default) leaves Detroit's file
+`Launch.ps1`. **Game setting** (`Game`, the default) leaves the scale
 alone. The optional values are `110`, `120`, `125` and `150` (percent per
 axis). They apply to the next launch, not to a headset profile. The desktop
 launcher remembers the choice across renderers. Use **Game setting** to
@@ -234,15 +261,15 @@ In the log, compare `depthEye` and `colorEye` on `Native atlas base` lines.
 A positive `areaColor` in a submitted TAA window means the current-frame
 area program was submitted; shader creation alone is not sufficient.
 
-**Restoration:** An override backs up the selected installation's game settings in
-`runs/<session>/GraphicOptions.before.json` before changing only the numeric
-`GRAPHIC_OPTIONS.VIDEO_OPTIONS.RESOLUTION_SCALING` field. Leave the launch
-console open until Detroit exits. On normal exit the launcher puts the
-original number back unless you changed the scale during play. It preserves
-other settings. A forced launcher exit or power loss may prevent cleanup.
-If that happens, close Detroit, compare the backup with `GraphicOptions.JSON`
-in the game folder and restore just that number, not the whole file. A
-file check or headset probe never writes graphics settings.
+**Restoration:** Temporary SDR and scene scale share one backup in
+`runs/<session>/GraphicOptions.before.json`. Only the requested
+`HDR` and/or `RESOLUTION_SCALING` values under `GRAPHIC_OPTIONS.VIDEO_OPTIONS`
+are replaced. The console restores them after the game exits or if startup
+fails. It preserves unrelated changes and does not overwrite a scale you
+changed during play. A forced console close, power loss or unreadable
+settings file can prevent cleanup. Close Detroit, compare the backup with
+`GraphicOptions.JSON` in the selected game folder and restore just the
+affected settings, not the whole file.
 
 For local comparisons only, `-Mode Simulator -Stereo Native -SampleAtlas`
 requests up to five raw packed image samples in the run's simulator
@@ -438,8 +465,8 @@ finger tracking.
 ## Desktop profiles
 
 **Camera** includes Seated, Standing, Cinema and Close-up starting points.
-These change camera and framing without resetting your text adjustments.
-Cinema uses Fitted, damping and a light vignette. Close-up moves forward
+These change the camera without resetting your framing or text adjustments.
+Cinema uses damping and a light vignette. Close-up moves forward
 10 cm; it does not follow a character's head. Apply presets manually, not
 automatically at a cut. **HUD & text** previews a reference lens, not an
 exact reproduction of your headset optics.
@@ -482,14 +509,22 @@ it cannot prove a particular word was visible in both eyes.
 
 ## Persistence and diagnostics
 
-The launchers opt in through `DETROITVR_PREFERENCES`. Changes to current values
-are automatically saved even without saving a preset. Look beside `Launch.ps1`
+**3D starts in Full lens.** F8, in-game framing changes and loading a
+slot in VR affect only that session. Saving a slot still captures the live
+view. To start letterboxed intentionally, select **HUD & text > Startup
+3D framing** in the desktop launcher, or load a saved slot there. The
+Launch page offers **Use Full lens** to switch back. Older profiles
+start Full lens regardless of their last F8 state; their slots are kept.
+This does not change panels for menus or prerecorded video.
+
+The launchers opt in through `DETROITVR_PREFERENCES`. Other persistent
+settings are automatically saved even without saving a preset. Look beside `Launch.ps1`
 for `Preferences-XR-<model ID>.ini`, `Preferences-WMR.ini` or `Preferences-Simulator.ini`.
 Epic uses `Preferences-Epic-` instead of `Preferences-` and logs in `runs\Epic-*`.
 The model ID groups runtime name, vendor and model, not hardware serial numbers.
 OpenXR and SteamVR launchers share a profile if they reach the same runtime
 and model. A new profile can inherit the old `Preferences-OpenXR.ini` on first use.
-`Start-WMR` and `Start-Simulator` keep their existing files and skip preflight.
+`Start-WMR` and `Start-Simulator` keep their existing files and skip the headset probe.
 These are separate, versioned files, not overrides of `detroitvr.toml` or game
 settings. A malformed file is ignored and not overwritten. To reset everything
 for one profile, exit Detroit and rename just its preferences file.

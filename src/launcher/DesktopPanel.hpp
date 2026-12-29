@@ -108,6 +108,15 @@ struct Panel {
             at(24,height/u-40);label(DETROITVR_SERIES "   /   WINDOWS X64",12);
         }
     }
+    void sdr_option() {
+        if(app.hdr_blocked) label("DETROIT HDR DETECTED",14,gold);
+        ui::Checkbox("Use SDR for this launch",&app.choice.temporary_sdr);
+        if(app.choice.temporary_sdr)
+            hint("Temporarily turns off HDR in Detroit only. Keep the console open until the game exits to restore it.");
+        else if(app.hdr_blocked)
+            hint("10-bit game output can leave the headset black. Turn HDR off in Detroit or use SDR once.");
+        else ui::SetItemTooltip("For games with HDR enabled. Windows HDR and your headset settings stay unchanged.");
+    }
     void launch() {
         auto& c=app.choice;
         const float select_w=available()-166*u;
@@ -133,6 +142,7 @@ struct Panel {
         ui::SetItemTooltip("Open Steam or Epic if needed. You handle sign-in. No client starts during checks.");
         ui::EndDisabled();
         if(app.select_required) {hint("Select a store above or browse to the original executable.");return;}
+        if(app.hdr_blocked || c.temporary_sdr) sdr_option();
         if(!app.install.dir.empty()) {
             const auto dir=app.install.dir.u8string();
             hint(reinterpret_cast<const char*>(dir.c_str()));
@@ -198,6 +208,14 @@ struct Panel {
             "One eye per update. Moving subjects can differ slightly between eyes.");
         space(3);ui::Separator();space(0);
         label("OUTPUT");
+        auto& framing=app.profile.value.current.framing;
+        if(app.profile.writable && framing!=StockFraming::Full) {
+            ui::AlignTextToFramePadding();
+            ui::TextColored(ui::ColorConvertU32ToFloat4(gold),"3D starts letterboxed: %s",
+                framing==StockFraming::Fitted ? "Fitted" : "Wide");
+            ui::SameLine();
+            if(ui::Button("Use Full lens")) framing=StockFraming::Full;
+        }
         ui::Text("%s transfer     /     %s resolve     /     %u%% XR scale",transfers[c.transfer],resolves[c.resolve],
             unsigned(app.profile.value.rendering.eye_scale));
         if(c.large_native()) ui::Text("Native output request: %sp   /   %s per eye",nativeOutputs[c.output],
@@ -256,6 +274,7 @@ struct Panel {
             ui::SetNextItemWidth(260*u);ui::Combo("Mono UI",&c.mono_ui,compositions,2);
             hint("Menus and settings only. Subtitles and prompts stay in the centered game view.");
         }
+        sdr_option();
         scene_resolution();
         transfer_and_quality();
     }
@@ -366,7 +385,7 @@ struct Panel {
             if(i) ui::SameLine();
             if(ui::Button(presets[i])) apply(p,Preset(i));
         }
-        hint("Cinema uses a fitted window. Close-up moves the camera 10 cm forward; it is not character head tracking.");
+        hint("Cinema adds damping and a light vignette without changing framing. Close-up moves the camera 10 cm forward.");
         slider("World scale",cam.world,-4,5,100,5,"%d%%%%");
         slider("Head translation",cam.travel,-5,2,100,10,"%d%%%%");
         slider("Vertical offset",cam.height,-10,10,0,1,"%+d cm");
@@ -399,8 +418,9 @@ struct Panel {
         label("READING & INVESTIGATION");
         int framing=int(p.framing);
         ui::SetNextItemWidth(260*u);
-        if(ui::Combo("3D framing",&framing,"Full lens\0Fitted\0Wide\0")) p.framing=StockFraming(framing);
-        if(framing) hint("HUD adjustments below affect Full lens only.");
+        if(ui::Combo("Startup 3D framing",&framing,"Full lens\0Fitted\0Wide\0")) p.framing=StockFraming(framing);
+        hint(framing ? "Starts letterboxed. HUD adjustments below affect Full lens only." :
+            "Full lens fills the headset in 3D. F8 only changes the current session.");
         if(available()>=690*u) {
             const auto origin=ui::GetCursorScreenPos();
             const float side=185*u;
@@ -511,6 +531,16 @@ struct Panel {
             ui::SameLine();if(ui::Button("Session folder")) app.open(report.log.parent_path());
             const auto file=report.log.parent_path().filename().u8string();
             hint(reinterpret_cast<const char*>(file.c_str()));
+        }
+        if(report.output.format>0) {
+            ui::Text("Last game output: Vulkan format %d",report.output.format);
+            if(report.output.color_space>=0) {
+                ui::SameLine();ui::Text(" /  Color space %d",report.output.color_space);
+            }
+            if(report.output.packed_10bit()) {
+                label("UNSUPPORTED 10-BIT GAME OUTPUT",14,gold);
+                hint("Disable HDR in Detroit or select Graphics > Use SDR for this launch. Headset detection alone does not test image delivery.");
+            }
         }
         if(report.panelCount) {
             ui::Text("Menu: %d source checks   /   peak channel %d of 255",report.panelCount,report.panelPeak);

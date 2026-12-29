@@ -1747,6 +1747,11 @@ const Config& LayerState::config() {
                 }
             }
         }
+        if(m_config.uses_stock_stereo()) {
+            const auto framing=m_live_controls.preferences().current.framing;
+            log::write(log::Level::Info,framing==StockFraming::Full ? "Startup 3D framing: Full lens" :
+                framing==StockFraming::Fitted ? "Startup 3D framing: Fitted" : "Startup 3D framing: Wide");
+        }
         if(m_config.uses_stock_stereo() && m_config.stock_taa_current_color) {
             // Resolve the launch profile once, before any shader or swapchain.
             // A saved setting may opt out of a capability, never opt into it.
