@@ -1,6 +1,7 @@
 # Windows builds and private CI
 
-For a regular install use the [quick start](../README.md#restore-on-a-new-pc).
+For a packaged install use the [illustrated quick start](QuickStart.md).
+To compile the mod, follow [Restore on a new PC](../README.md#restore-on-a-new-pc).
 To try a branch before it reaches main, check out that branch *before*
 running Build.cmd. Keep a separate build directory for each version you
 intend to keep. No game, headset or GPU driver is needed for a CPU-only test.
@@ -21,8 +22,10 @@ the GitHub UI requires the workflow to be on the default branch.
   A successful build provides `windows-release` for fourteen days. Extract
   that artifact first to get the inner DetroitVR ZIP and its `.sha256` file.
   The package contains the desktop launcher, shortcuts, Vulkan layer, loader,
-  probe, base settings, controls guide, licenses and build identity. It omits
-  game binaries, logs, personal settings, captures, PDBs and test executables.
+  probe, base settings, controls guide, licenses and build identity.
+  It omits game binaries, logs, personal settings, captures, PDBs and test
+  executables. Open `QuickStart.html` after extraction. It embeds the four
+  screenshots from the repository guide and links to the bundled `Controls.md`.
 - An ordinary push does **not** publish a release. Only pushing an explicit
   stable tag of the form `vMAJOR.MINOR.PATCH` can run the release step.
   This separate job checks the artifact checksum and publishes the same

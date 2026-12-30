@@ -33,6 +33,20 @@ try {
         $reader=[IO.StreamReader]::new($archive.GetEntry('Build.json').Open())
         try {$meta=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose()}
         if ($meta.series -cne $series -or $meta.revision -cne $revision) {throw 'Wrong release metadata'}
+        $reader=[IO.StreamReader]::new($archive.GetEntry('QuickStart.html').Open())
+        try {$guide=$reader.ReadToEnd()} finally {$reader.Dispose()}
+        if (!$guide.Contains('href="Controls.md"') -or !$archive.GetEntry('Controls.md') -or
+            $guide -match '@GUIDE@|<script|src="(?!data:image/)|https?://' -or
+            $guide -notmatch 'shader compilation' -or $guide -notmatch 'Already on but not tracking') {
+            throw 'Quick start has a missing step, broken link or external dependency'
+        }
+        $images=[regex]::Matches($guide,'<img src="data:image/(png|jpeg);base64,([^"]+)"[^>]* alt="[^"]+"')
+        if ($images.Count -ne 4) {throw 'Expected four illustrated steps with alt text'}
+        foreach ($image in $images) {
+            $bytes=[Convert]::FromBase64String($image.Groups[2].Value)
+            $magic=if ($image.Groups[1].Value -eq 'png') {'89-50-4E-47'} else {'FF-D8-FF'}
+            if (![BitConverter]::ToString($bytes,0,4).StartsWith($magic)) {throw 'Invalid guide screenshot'}
+        }
         if ($archive.Entries.FullName -match 'other\.|\.ini$|\.log$|\.pdb$|runs/') {throw 'Local file leaked'}
     } finally {$archive.Dispose()}
     Set-Content -LiteralPath "$copy\Series.txt" -Value 'r144-invalid'

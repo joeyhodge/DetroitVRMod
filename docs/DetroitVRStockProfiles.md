@@ -1,6 +1,7 @@
 # DetroitVR: settings and test controls
 
-The same Windows x64 package supports the verified Steam and Epic releases.
+We recommend Steam and a standard gamepad. The same Windows x64 package
+supports the tested Steam and Epic releases. Epic support is experimental.
 Both target your active PC OpenXR headset, SteamVR through OpenXR,
 a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
 Leave the headset off if the launcher reports delivery problems.
@@ -352,11 +353,19 @@ recognize the start/end of a conversation. Inspection takes priority.
 
 ## Tracked controllers
 
-Both permissions are off by default, for one launch only. To start, open
+Motion controller support is experimental. Both permissions are off by
+default and apply to one launch only. To start, open
 **Graphics** and check **OpenXR controllers for settings** (`-MotionMenu`).
 Leave **Also control Detroit** off to test just the menu. Connect and wake
 the controllers and release all buttons. Click the right stick to open
 or close DetroitVR settings; click the left stick to recenter.
+
+**Controllers on but not tracking?** In one headset test, the controllers
+were already on at launch and needed a restart. Pause with the gamepad,
+release all inputs, and turn both motion controllers off and on once while
+Detroit stays open. Wait for the PC runtime to track both, refocus Detroit,
+then click the right stick to test settings. If tracking is still missing,
+use the gamepad. Check both opt-ins again next launch.
 
 Aim at a row on the settings quad. The dot marks the end of the ray.
 The orange underline indicates the

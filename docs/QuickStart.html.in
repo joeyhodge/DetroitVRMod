@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DetroitVR quick start</title>
+<style>
+  :root { color-scheme: dark; --ink: #e3eef8; --accent: #63e2db; --rule: #31495d; --panel: #162737; }
+  body {
+    margin: 0; color: var(--ink); font: 1.1rem/1.6 "Segoe UI", sans-serif;
+    background: linear-gradient(145deg, #16303f, transparent 38rem), #0b141e;
+  }
+  main { margin: auto; max-width: 52rem; padding: 2rem clamp(1rem, 5vw, 3rem) 4rem; overflow-wrap: anywhere; }
+  h1, h2 { line-height: 1.15; letter-spacing: -.025em; break-after: avoid; }
+  h1 { margin: 0; font-size: clamp(2rem, 6vw, 3.6rem); }
+  h1 + p { border-left: .25rem solid var(--accent); padding: .5rem 1rem; background: var(--panel); }
+  h2 { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); color: var(--accent); }
+  ul, ol { padding-left: 1.5rem; }
+  li { padding-left: .3rem; margin: .6rem 0; break-inside: avoid; }
+  li::marker, a { color: var(--accent); }
+  img { display: block; max-width: 100%; height: auto; margin: 1.25rem auto; border-radius: .4rem; break-inside: avoid; }
+  code, kbd { font: .91em Consolas, monospace; }
+  kbd { background: var(--panel); border: 1px solid var(--rule); border-radius: .25rem; padding: .08rem .35rem; }
+  @media print {
+    :root { color-scheme: light; --ink: #111; --accent: #075760; --rule: #888; --panel: transparent; }
+    body { background: white; font-size: 11pt; }
+    main { padding: 0; }
+    img { max-width: 70%; }
+  }
+</style>
+</head>
+<body>
+<main>
+@GUIDE@
+</main>
+</body>
+</html>

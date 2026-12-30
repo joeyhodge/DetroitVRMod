@@ -1,9 +1,14 @@
 # DetroitVRMod
 
 Play **Detroit: Become Human** in head-tracked stereo on Windows x64.
-On the verified Steam and [Epic Games](docs/StorefrontCheck.md) releases,
-the same Vulkan and OpenXR build lets you choose **Native**, **Synced
+**Steam and a gamepad are recommended.** [Epic Games](docs/StorefrontCheck.md)
+and OpenXR motion controllers are experimental. The same Vulkan and OpenXR
+build lets you choose **Native**, **Synced
 Sequential**, **AFR** or experimental **[tracked Mono](docs/DetroitVRStockProfiles.md#tracked-mono)** at launch. Mono follows your head without binocular scene depth.
+
+**[Illustrated quick start](docs/QuickStart.md)** &middot; If you have the compiled
+ZIP, extract it and open `QuickStart.html` offline. Run Detroit normally without
+VR first, wait for shader compilation to finish, then quit at the main menu.
 
 [Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
 [In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset) &middot;
@@ -176,6 +181,8 @@ The panel appears in the headset, not on the desktop mirror. The current
   for the game's menus and 3D play. In a game menu, move either stick or
   hold right grip to aim. Right trigger clicks; left trigger goes back.
   In a 3D scene, X/Y/B/A send dialogue 1/2/3/4. Remap these in **Choices**.
+  If controllers were already on but aren't tracking, pause and try turning
+  both off and back on once with Detroit still running.
   [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
