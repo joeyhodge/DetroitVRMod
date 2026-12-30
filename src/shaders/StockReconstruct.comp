@@ -45,12 +45,19 @@ vec4 spatial(vec2 uv,bool text,out vec3 lo,out vec3 hi) {
     vec2 xy=uv*vec2(size)-.5;
     ivec2 p=ivec2(floor(xy));
     vec2 f=fract(xy);
+    bool oneRow=s.reserved==0 && s.dh==s.height && s.dw>s.width;
+    if(oneRow) {p.y=int(gl_GlobalInvocationID.y);f.y=0.;}
     const ivec2 x=ivec2(1,0),y=ivec2(0,1);
     vec4 a=tap(p),b=tap(p+x),c=tap(p+y),d=tap(p+x+y);
     vec4 r=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
     lo=min(min(a.rgb,b.rgb),min(c.rgb,d.rgb));
     hi=max(max(a.rgb,b.rgb),max(c.rgb,d.rgb));
     if(text || (s.reserved==0 && all(equal(size,ivec2(s.dw,s.dh))))) return r;
+    float gain=s.clarity==2 ? .75 : s.clarity==3 ? 1.25 : 1.;
+    if(oneRow) {
+        vec3 dx=slope(tap(p-x).rgb,a.rgb,b.rgb,tap(p+2*x).rgb,f.x);
+        return vec4(clamp(r.rgb+gain*dx,lo,hi),r.a);
+    }
     vec3 dx=slope(mix(tap(p-x),tap(p-x+y),f.y).rgb,mix(a,c,f.y).rgb,
                   mix(b,d,f.y).rgb,mix(tap(p+2*x),tap(p+2*x+y),f.y).rgb,f.x);
     vec3 dy=slope(mix(tap(p-y),tap(p+x-y),f.x).rgb,mix(a,b,f.x).rgb,
@@ -60,7 +67,6 @@ vec4 spatial(vec2 uv,bool text,out vec3 lo,out vec3 hi) {
     float across=ac<bd ? abs(f.x-f.y) : abs(f.x+f.y-1.);
     vec3 diag=ac<bd ? mix(a,d,(f.x+f.y)*.5).rgb : mix(b,c,(1.+f.y-f.x)*.5).rgb;
     float centre=16.*f.x*f.y*(1.-f.x)*(1.-f.y);
-    float gain=s.clarity==2 ? .75 : s.clarity==3 ? 1.25 : 1.;
     vec3 value=mix(r.rgb+gain*(dx+dy),diag,.60*edge*centre*(1.-across));
     r.rgb=clamp(value,lo,hi);
     return r;
@@ -146,8 +152,8 @@ vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
     float valid=1.-smoothstep(.025,.105,delta);
 #ifdef DVR_FIDELITYFX
     if(valid*confidence<.005) return now.rgb;
-    vec3 resolved=fidelity(uv,velocity,now.rgb,priorColor.rgb,valid*confidence);
-    if(peak(hi-lo)>.055 || s.nativeLight==0) return resolved;
+    if(peak(hi-lo)>.055 || s.nativeLight==0)
+        return fidelity(uv,velocity,now.rgb,priorColor.rgb,valid*confidence);
 #endif
     float amount=s.weight==2 ? .20 : s.weight==3 ? .55 : .38;
     if(s.guidance==2 && peak(hi-lo)>.055) {

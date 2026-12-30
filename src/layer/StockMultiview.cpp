@@ -263,6 +263,7 @@ struct State {
     uint32_t maxInstance{},accepted{},refused{},notes{};
     uint64_t savedAttachments{},wideBatches{};
     uint64_t multiSource{},repacked{};
+    uint64_t boundedCopies{},copyBypass{},avoidedWeight{},depthBatches{},opaqueBatches{};
     unsigned samples{};
     TargetCache cache;
     ColorPressure pressure;
@@ -372,6 +373,8 @@ void note(const char* event,unsigned draws=0) noexcept try {
        <<" keptPacked="<<s.savedAttachments<<" wideBatches="<<s.wideBatches
        <<" multiSource="<<s.multiSource<<" repacked="<<s.repacked
        <<" stablePacked="<<s.pressure.bypasses
+       <<" frameHits="<<s.cache.frameHits<<" clipped="<<s.boundedCopies<<" copyBypass="<<s.copyBypass
+       <<" bypassMiB="<<(s.avoidedWeight>>20)<<" depthBatches="<<s.depthBatches<<" opaqueBatches="<<s.opaqueBatches
        <<" hits="<<s.cache.hits<<" allocations="<<s.cache.allocations<<" evictions="<<s.cache.evictions
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
        <<" maxAttachUs="<<s.maxAttachUs<<" maxRecordUs="<<s.maxRecordUs
@@ -719,6 +722,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         uint64_t schedule{};
         bool conditional=true;
         auto& target=batch.targets;
+        target.bounds={};
         target.dirty=0;
         target.renderPass=get_pass(batch.pass);
         for(auto child:children) {
@@ -738,6 +742,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
             schedule=t.schedule;
             for(auto& draw:t.draws) {
                 target.include(draw.program.colorLocations,draw.program.writesDepthStencil);
+                if(!target.include_scissors(draw.clips)) return fallback("unverified scissor");
                 auto& args=draw.args;
                 if(args.indirect) {
                     auto src=s.readable.find(args.indirect);
@@ -754,6 +759,11 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         }
         // Moving packed attachments is not worthwhile for tiny overlay passes.
         if(count<12 || count>maxDraws) return fallback("draw budget");
+        if(target.copy_bound(count)) {
+            ++s.copyBypass;
+            s.avoidedWeight+=target.copy_weight();
+            return fallback("copy budget");
+        }
         if(s.pressure.blocked(target)) return fallback("steady packed color");
         const auto start=std::chrono::steady_clock::now();
         if(start<s.retry) return fallback("allocation cooldown");
@@ -823,6 +833,8 @@ Count end(VkCommandBuffer cb) noexcept {
         for(unsigned k=0;k<batch.pass.count;++k)
             state.savedAttachments+=!batch.targets.save(k);
         state.wideBatches+=batch.pass.colors>2;
+        state.boundedCopies+=batch.targets.pixels()<uint64_t(batch.targets.size.width)*batch.targets.size.height;
+        ++(batch.pass.colors ? state.opaqueBatches:state.depthBatches);
         state.multiSource+=batch.input.used>1;
         state.repacked+=batch.input.repacked;
         ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);

@@ -1,6 +1,8 @@
 add_executable(DetroitVRDesktopTests tests/LauncherModelTests.cpp)
 target_include_directories(DetroitVRDesktopTests PRIVATE src)
 add_test(NAME DetroitVRDesktopModel COMMAND DetroitVRDesktopTests)
+add_test(NAME DetroitVRNativeReplayTests COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/NativeReplayTests.ps1")
 add_test(NAME DetroitVRPackageTests COMMAND powershell.exe -NoProfile -NonInteractive -File
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackageTests.ps1" "${bundle}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/Package.ps1")
 
@@ -33,7 +35,8 @@ if(DVR_TEST_VULKAN)
         "${CMAKE_BINARY_DIR}/fixtures/StockMarker.vert.spv" "${CMAKE_BINARY_DIR}/fixtures/StockMarker.frag.spv")
     add_test(NAME DetroitVRMultiviewGpu COMMAND DetroitVRStockGpuTransferTests --multiview
         "${mv_fixture}.two.spv" "${mv_fixture}.frag.spv")
-    set_tests_properties(DetroitVRMultiviewGpu PROPERTIES FIXTURES_REQUIRED mv_program)
+    set_tests_properties(DetroitVRMultiviewGpu PROPERTIES FIXTURES_REQUIRED mv_program
+        FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD-")
     foreach(layout IN ITEMS solid batch)
         add_test(NAME DetroitVRStockPromptGpu-${layout} COMMAND DetroitVRStockGpuTransferTests --${layout}
             "${CMAKE_BINARY_DIR}/fixtures/StockPrompt.${layout}.vert.spv"

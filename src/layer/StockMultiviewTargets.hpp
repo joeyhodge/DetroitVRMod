@@ -145,6 +145,42 @@ struct Targets {
     Images originals{};
     Clears clear{};
     VkExtent2D size{};
+    // Preserve the atlas viewport, including its floating-point raster
+    // origin. Moving it even by an integral tile can break depth equality
+    // with a packed pass. Narrow only the transfer regions of LOAD passes.
+    std::array<VkRect2D,2> bounds{};
+    bool include_scissors(const VkRect2D* clips) noexcept {
+        if(!clips || (size.width&1) || size.width>INT32_MAX || size.height>INT32_MAX) return false;
+        for(unsigned e=0;e<2;++e) {
+            const auto& c=clips[e];
+            if(!c.extent.width || !c.extent.height || c.offset.x<int32_t(e*size.width/2) || c.offset.y<0 ||
+               uint64_t(c.offset.x)+c.extent.width>(e+1)*size.width/2 ||
+               uint64_t(c.offset.y)+c.extent.height>size.height) return false;
+        }
+        for(unsigned e=0;e<2;++e) {
+            const auto& c=clips[e];
+            auto& b=bounds[e];
+            if(!b.extent.width) { b=c;continue; }
+            const auto right=std::max(b.offset.x+b.extent.width,c.offset.x+c.extent.width);
+            const auto bottom=std::max(b.offset.y+b.extent.height,c.offset.y+c.extent.height);
+            b.offset.x=std::min(b.offset.x,c.offset.x);
+            b.offset.y=std::min(b.offset.y,c.offset.y);
+            b.extent={right-b.offset.x,bottom-b.offset.y};
+        }
+        return true;
+    }
+    VkRect2D region(unsigned eye) const noexcept {
+        if(bounds[eye].extent.width) return bounds[eye];
+        return {{int32_t(eye*size.width/2),0},{size.width/2,size.height}};
+    }
+    uint64_t pixels() const noexcept {
+        uint64_t total{};
+        for(unsigned eye:{0u,1u}) {
+            const auto extent=region(eye).extent;
+            total+=uint64_t(extent.width)*extent.height;
+        }
+        return total;
+    }
     // Color locations are not attachment indices. A pass may reorder both
     // the colors and the depth attachment. Only skip proven load-only data.
     unsigned dirty=~0u;
@@ -160,6 +196,9 @@ struct Targets {
                 VK_QUEUE_FAMILY_IGNORED,VK_QUEUE_FAMILY_IGNORED,h,{aspects,0,1,0,layers}};
     }
     bool load(unsigned k) const noexcept {
+        // No input attachments or blending are admitted. An unwritten
+        // LOAD/STORE color plane stays intact in the original framebuffer.
+        if(k!=pass.z && !(dirty&(1u<<k)) && pass.items[k].loadOp==VK_ATTACHMENT_LOAD_OP_LOAD) return false;
         return pass.items[k].loadOp==VK_ATTACHMENT_LOAD_OP_LOAD ||
                (k==pass.z && pass.items[k].stencilLoadOp==VK_ATTACHMENT_LOAD_OP_LOAD);
     }
@@ -169,6 +208,19 @@ struct Targets {
         return pass.items[k].storeOp==VK_ATTACHMENT_STORE_OP_STORE ||
                (k==pass.z && pass.items[k].stencilStoreOp==VK_ATTACHMENT_STORE_OP_STORE);
     }
+    // Admission estimate, not measured traffic. Charge D32+S8 separately
+    // from the nominal four bytes for each active color attachment.
+    uint64_t copy_weight() const noexcept {
+        unsigned bytes=0;
+        for(unsigned k=0;k<pass.count;++k)
+            bytes+=(k==pass.z ? 5u:4u)*(unsigned(load(k))+unsigned(save(k)));
+        return pixels()*bytes;
+    }
+    bool copy_bound(size_t recorded) const noexcept {
+        // Never move several full color surfaces for a handful of draws.
+        // Recorded draw calls, not untrusted indirect instance counts.
+        return pass.colors && copy_weight()>(uint64_t(recorded)<<20);
+    }
     template<class Api> void transfer(const Api& a,VkCommandBuffer cb,unsigned k,bool unpack) const noexcept {
         const auto& item=pass.items[k];
         const auto& side=*sides[k];
@@ -177,10 +229,11 @@ struct Targets {
         const auto copy=[&](VkImageAspectFlags aspect) {
             for(unsigned eye:{0u,1u}) {
                 auto& c=copies[count++];
-                c.srcOffset=c.dstOffset={int32_t(eye*size.width/2),0,0};
+                const auto r=region(eye);
+                c.srcOffset=c.dstOffset={r.offset.x,r.offset.y,0};
                 c.srcSubresource={aspect,0,unpack?0:eye,1};
                 c.dstSubresource={aspect,0,unpack?eye:0,1};
-                c.extent={size.width/2,size.height,1};
+                c.extent={r.extent.width,r.extent.height,1};
             }
         };
         if(unpack ? item.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD : item.storeOp==VK_ATTACHMENT_STORE_OP_STORE)

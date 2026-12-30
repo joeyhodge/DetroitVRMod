@@ -75,7 +75,7 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
             DVR_VK(vkCreateShaderModule);
             DVR_VK(vkDestroyShaderModule);
             DVR_VK(vkCreateComputePipelines);
-            auto build=[&](const auto& code,VkPipeline& target) {
+            auto build=[&](const auto& code,VkPipeline& target,bool row=false) {
                 if(target) return true;
                 VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
                 shader.codeSize=code.size()*sizeof(uint32_t);
@@ -87,6 +87,10 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
                 cp.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
                 cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
                 cp.stage.module=module;cp.stage.pName="main";
+                const VkBool32 enabled=VK_TRUE;
+                const VkSpecializationMapEntry item{0,0,sizeof(enabled)};
+                const VkSpecializationInfo specialization{1,&item,sizeof(enabled),&enabled};
+                if(row) cp.stage.pSpecializationInfo=&specialization;
                 VkPipeline result_pipeline{};
                 const auto status=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&result_pipeline);
                 vkDestroyShaderModule(device,module,nullptr);
@@ -95,7 +99,8 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
                 return true;
             };
             if(!build(shaders::kStockReconstructSpirv,reconstruct)) return false;
-            if(fx_requested) build(shaders::kStockFidelityFxSpirv,fidelity);
+            if(fx_requested && build(shaders::kStockFidelityFxSpirv,fidelity))
+                build(shaders::kStockFidelityFxSpirv,fidelity_row,true);
         }
     }
     bytes=per_eye;
@@ -151,6 +156,7 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
 #undef DVR_VK
 
 void Resolve::release() {
+    if(fidelity_row) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,fidelity_row,nullptr);
     if(fidelity) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,fidelity,nullptr);
     if(reconstruct) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,reconstruct,nullptr);
     if(pipeline) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,pipeline,nullptr);
@@ -234,15 +240,21 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     update(device,2,writes,0,nullptr);
     fx_dispatched=fx_requested && fidelity && shape.guidance==2 && shape.reuse &&
         !mono && !shape.vignette && (shape.dst_width>shape.width || shape.dst_height>shape.height);
+    bool row=fidelity_row && shape.dst_height==shape.height && shape.dst_width>shape.width;
     if(fx_dispatched) for(int i=0;i<4;++i) {
         const float shift=history.transform.sample_uv[i]*(i%2 ? shape.height:shape.width);
         if(!(std::abs(shift)<=.501f)) fx_dispatched=false;
+        if(shift!=0.f) row=false;
     }
-    bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx_dispatched ? fidelity : shape.dst_height ? reconstruct : pipeline);
+    bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx_dispatched ? (row ? fidelity_row:fidelity) :
+         shape.dst_height ? reconstruct : pipeline);
     descriptor(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout,0,1,&set,0,nullptr);
     push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);
     dispatch(cmd,(shape.dst_width+15)/16,(shape.rows()+7)/8,mono ? 1u : 2u);
-    if(shape.dst_height && shape.full_width && packed && !mono) {
+    if(shape.dst_height && shape.full_width && packed && !mono && hud.count) {
+        // Late HUD patches never access history or jitter. Avoid running
+        // them through the more register-heavy temporal pipeline.
+        if(fx_dispatched) bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,reconstruct);
         // Disjoint output ranges: no cross-dispatch dependency or new image.
         for(unsigned i=0;i<hud.count;i++) {
             const auto& patch=hud.patches[i];

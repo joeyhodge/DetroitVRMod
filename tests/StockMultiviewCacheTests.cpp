@@ -110,6 +110,32 @@ int main() {
         CHECK(!policy.blocked(targets));
     }
     {
+        auto t=shape(2688);
+        t.size.height=1512;
+        for(auto& a:t.pass.items) {
+            a.loadOp=a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
+            a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        CHECK(t.copy_weight()==2688ull*1512*18);
+        CHECK(t.copy_bound(43) && !t.copy_bound(96));
+        VkRect2D rects[]={{{3,4},{11,15}},{{1344,4},{15,15}}};
+        CHECK(t.include_scissors(rects));
+        rects[0]={{1,1},{9,8}};
+        rects[1].extent.width=UINT32_MAX;
+        CHECK(!t.include_scissors(rects) && t.region(0).offset.x==3);
+        rects[1]={{1343,3},{15,10}};
+        CHECK(!t.include_scissors(rects));
+        rects[1]={{1349,1511},{17,2}};
+        CHECK(!t.include_scissors(rects));
+        rects[1]={{1349,8},{17,17}};
+        CHECK(t.include_scissors(rects));
+        CHECK(t.region(0).offset.x==1 && t.region(1).offset.x==1344);
+        CHECK(t.pixels()==13*18+22*21 && !t.copy_bound(1));
+        t.dirty=0;
+        CHECK(!t.load(0) && !t.save(0) && t.load(1) && !t.save(1));
+        CHECK(t.copy_weight()==5*t.pixels());
+    }
+    {
         RecordingOwners owners;
         auto p=handle<VkCommandPool>(1), q=handle<VkCommandPool>(2);
         auto first=handle<VkCommandBuffer>(1), extra=handle<VkCommandBuffer>(2);
@@ -154,6 +180,7 @@ int main() {
     CHECK(c.pressure==50 && !c.failures && !c.evictions && c.allocations==2);
     CHECK(acquire(b,small) && small.sides[0]->image!=z && c.used==12);
     CHECK(acquire(a,t) && t.sides[1]->image==z && t.framebuffer==first);
+    CHECK(c.frameHits==1);
     c.retire(a);
     auto large=shape(6);
     CHECK(!acquire(a,large) && gpu.frames.contains(first));

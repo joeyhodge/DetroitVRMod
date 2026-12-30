@@ -518,6 +518,15 @@ $guard='Native MV batch: opaque cap=0 cacheErrors=0 gpuOk=28 gpuFallback=0 poolC
 if (@(Get-DetroitStockObservations $guard $state).Count -ne 2 -or (Get-DetroitStockObservations $guard $state)) {
     throw 'Missing or duplicate guard/cache notice'
 }
+$limited=$guard.Replace(' cap=0',' cap=24')
+if ((Get-DetroitStockObservations $limited $state) -notlike '*cache capacity reached*24*Native stereo*') {
+    throw 'Cache capacity must be distinct from tracking and allocation failures'
+}
+$failure=$limited.Replace('cacheErrors=0','cacheErrors=1')
+if ((Get-DetroitStockObservations $failure $state) -notlike '*allocation failed*' -or
+    (Get-DetroitStockObservations $failure $state)) {
+    throw 'Capacity suppressed a later allocation failure or the failure was repeated'
+}
 $mono=$true
 $one=$fade.Replace('darkSample=59','darkSample=0')
 if ((Get-DetroitStockVisibility $one @{}) -notlike 'Centered source*') {throw 'Expected equal Mono samples'}

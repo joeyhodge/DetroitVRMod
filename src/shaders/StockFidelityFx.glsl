@@ -23,6 +23,33 @@ vec3 LoadPreparedInputColor(ivec2 p) {return RGBToYCoCg(tap(p).rgb);}
 #include "ffx_fsr2_upsample.h"
 #include "FidelityFxAccumulation.glsl"
 
+// A zero-jitter horizontal expansion already lands on the exact source
+// scanline. Keep AMD's weights, rectification and accumulation without
+// filtering two extra rows into thin lines at the source height.
+layout(constant_id=0) const bool horizontalFx=false;
+vec4 upsampleRow(AccumulationPassCommonParams params,inout RectificationBox box,float reactive) {
+    float center=params.fHrUv.x*float(size.x);
+    int x=int(floor(center));
+    float maxBias=ComputeMaxKernelWeight()*(1.-reactive);
+    float bias=mix(maxBias,1.,reactive);
+    float curve=mix(-2.,-3.,min(1.,params.fHrVelocity/50.));
+    vec4 sum=vec4(0.);
+    for(int i=-1;i<=1;++i) {
+        int col=x+i;
+        float delta=float(col)+.5-center;
+        vec3 c=LoadPreparedInputColor(ivec2(col,params.iPxHrPos.y));
+        RectificationBoxAddSample(i==-1,box,c,exp(curve*delta*delta));
+        if(col>=0 && col<size.x) sum+=vec4(c,1.)*GetUpsampleLanczosWeight(vec2(delta,0.),bias);
+    }
+    RectificationBoxComputeVarianceBoxData(box);
+    if(sum.w>FSR2_EPSILON) {
+        sum.xyz/=sum.w;
+        sum.w*=fUpsampleLanczosWeightScale;
+        Deringing(box,sum.xyz);
+    }
+    return sum;
+}
+
 vec3 fidelity(vec2 uv,vec2 velocity,vec3 now,vec3 history,float confidence) {
     AccumulationPassCommonParams params;
     params.iPxHrPos=ivec2(gl_GlobalInvocationID.xy);
@@ -41,7 +68,9 @@ vec3 fidelity(vec2 uv,vec2 velocity,vec3 now,vec3 history,float confidence) {
     RectificationBoxReset(box);
     // Limit the footprint bias on Detroit's non-square source samples.
     float reactive=max(1.-confidence,.26);
-    vec4 current=ComputeUpsampledColorAndWeight(params,box,reactive);
+    vec4 current;
+    if(horizontalFx) current=upsampleRow(params,box,reactive);
+    else current=ComputeUpsampledColorAndWeight(params,box,reactive);
     if(!(current.w>FSR2_EPSILON)) return now;
     vec3 prior=RGBToYCoCg(history);
     vec3 weights=ComputeBaseAccumulationWeight(params,reactive,false,current.w,LockState(false,false));

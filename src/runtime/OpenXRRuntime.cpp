@@ -15,6 +15,7 @@
 
 #include "common/Log.hpp"
 #include "common/StockProfile.hpp"
+#include "common/StockNativeTiming.hpp"
 #include "common/StockMappedRead.hpp"
 #include "common/UiQuadLayout.hpp"
 #include "common/UiUploadPixels.hpp"
@@ -1355,7 +1356,8 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
                 }
             }
             const bool wide=(extent.width==2688 && extent.height==1512) || (extent.width==3072 && extent.height==1728);
-            m_resolve.budget.configure(profile,wide,m_resolve.reconstruction_mode==2);
+            m_resolve.budget.configure(profile,wide,m_resolve.reconstruction_mode==2,
+                m_resolve.fx_requested && m_resolve.fidelity && target_width>extent.width/2);
             if(mode && m_resolve.reconstruction_mode) {
                 std::ostringstream status;
                 status<<"Native reconstruction: mode="<<mode<<" target="<<target_width<<'x'<<target_height
@@ -1543,7 +1545,7 @@ bool OpenXRRuntime::capture_scene_from_game_impl(VkImage source_image,
     if(mirror!=MirrorCopy::None && (!async || !m_stock_spectator.bound || !capture.cmd_copy_buffer_to_image))
         return false;
     if (m_scene_copy_setup_failed ||
-        source_image == VK_NULL_HANDLE || buffer == VK_NULL_HANDLE || mapped == nullptr ||
+        source_image == VK_NULL_HANDLE || (readback && (buffer == VK_NULL_HANDLE || mapped == nullptr)) ||
         command == VK_NULL_HANDLE || (signal_present_ready && ready == VK_NULL_HANDLE) || fence == VK_NULL_HANDLE ||
         (wait_count != 0 && wait_semaphores == nullptr)) {
         return false;
@@ -2297,6 +2299,7 @@ std::chrono::microseconds OpenXRRuntime::stock_tail_budget(const CameraFrameKey&
 
 bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPose& output,
     CameraRenderCadence cadence,bool stock,StockFraming* framing,bool defer_left) {
+    const auto arrived=std::chrono::steady_clock::now();
     if (!key.frontend || !key.lifetime || !key.scope || !key.backend || !key.engine_frame) return false;
     if (cadence != CameraRenderCadence::SameSimulation && cadence != CameraRenderCadence::AlternateSimulation) return false;
     auto frame_lock=stock ? try_stock_admission() : std::unique_lock{m_frame_call_mutex,std::try_to_lock};
@@ -2383,6 +2386,11 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
                         restart_stock_tick_locked(now)) ++m_stock_outcomes.cold_restarts;
             }
             const auto us=std::chrono::duration_cast<std::chrono::microseconds>(now-m_stock_last_tick).count();
+            const auto entry=std::chrono::duration_cast<std::chrono::microseconds>(arrived-m_stock_last_entry).count();
+            const auto admission=std::chrono::duration_cast<std::chrono::microseconds>(now-arrived).count();
+            if(entry>0 && m_stock_last_entry.time_since_epoch().count())
+                m_stock_outcomes.entry_gap_us=std::max(m_stock_outcomes.entry_gap_us,uint64_t(entry));
+            m_stock_outcomes.admission_us=std::max(m_stock_outcomes.admission_us,uint64_t(admission));
             DVR_PLOT("Camera update gap us",us);
             if(us>250000) DVR_MISS("Camera gap > 250 ms");
             if(us>m_stock_outcomes.max_tick_us) {
@@ -2390,6 +2398,7 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
                 m_stock_outcomes.max_tick_frames=key.engine_frame-m_stock_last_tick_frame;
             }
         }
+        m_stock_last_entry=arrived;
         m_stock_last_tick=now;
         m_stock_last_tick_frame=key.engine_frame;
         m_stock_pose_interest_until=now+stock_tick_interest;
@@ -2638,16 +2647,26 @@ bool OpenXRRuntime::renew_idle_stock_tick(std::chrono::steady_clock::time_point 
     // No Begin, pose, lease, cut, pending copy or image may be extended.
     using namespace std::chrono;
     if(!m_pair_pacing || !m_private_schedule || m_stock_ahead || m_atlas_tail || m_private_pair_active ||
-       !m_stock_pose_interest_until.time_since_epoch().count() ||
-       now>=m_stock_pose_interest_until+unclaimed_tick_grace) return false;
+       !m_stock_pose_interest_until.time_since_epoch().count()) return false;
     auto& s=*m_private_schedule;
-    if(!s.delivery_paced || !stock_world_context(s) || s.stock_cancelled || s.stock_tick_gap ||
+    const bool parked=s.stock_tick_gap || now>=m_stock_pose_interest_until+unclaimed_tick_grace;
+    if(parked && (!single_display(stock_display_launch.load()) || !m_private_scheduling ||
+       !m_stock_worker_active || m_turn_pending.load() || m_expected_right_tick.load() ||
+       now<m_display_observed || now-m_display_observed>seconds(5) || stop_requested_locked())) return false;
+    if(!s.delivery_paced || !stock_world_context(s) || s.stock_cancelled ||
        s.key.engine_frame || s.pose.sequence || s.target || s.stock_right || s.leases[0] || s.leases[1] ||
        s.captured || s.captured_eyes || s.stock_queued_eyes || now+1ms<s.stock_expiry) return false;
     ScheduledCameraFrame fresh;
     if(!reserve_stock_render_locked(fresh)) return false;
-    fresh.stock_predecessor=s.stock_predecessor;
-    fresh.stock_deferred_ticks=s.stock_deferred_ticks;
+    if(parked) {
+        // The worker can still own an expired, parked ticket at the first
+        // returning tick. Replace it before Locate; never extend a pose.
+        fresh.stock_tick_gap=true;
+        ++m_stock_outcomes.warm_returns;
+    } else {
+        fresh.stock_predecessor=s.stock_predecessor;
+        fresh.stock_deferred_ticks=s.stock_deferred_ticks;
+    }
     s=std::move(fresh);
     return true;
 }
@@ -2659,7 +2678,8 @@ bool OpenXRRuntime::restart_stock_tick_locked(std::chrono::steady_clock::time_po
     using namespace std::chrono;
     if(!m_pair_pacing || !m_private_scheduling || m_private_schedule || m_stock_ahead || m_atlas_tail ||
        m_private_pair_active || m_turn_pending.load() || m_expected_right_tick.load() ||
-       !m_stock_pose_interest_until.time_since_epoch().count() || now<m_stock_pose_interest_until+unclaimed_tick_grace ||
+       !m_stock_pose_interest_until.time_since_epoch().count() ||
+       now<m_stock_pose_interest_until+(single_display(stock_display_launch.load()) ? 0ms : unclaimed_tick_grace) ||
        now<m_display_observed || now-m_display_observed>seconds(5) || stop_requested_locked()) return false;
     ScheduledCameraFrame fresh;
     if(!reserve_stock_render_locked(fresh) || !stock_world_context(fresh) || !start_stock_worker_locked()) return false;
@@ -3695,7 +3715,7 @@ bool OpenXRRuntime::prepare_stock_readback_locked(const GameVulkanCopyContext& g
     if(m_stock_copy_swapchain && (m_stock_copy_swapchain!=swapchain || m_stock_copy_generation!=r.generation))
         return false; // Wait for explicit retirement, not just a different image handle.
     if(m_retired_stock_signal_device && m_retired_stock_signal_device!=game.device) return false;
-    if(!m_stock_copy_swapchain && m_retired_stock_signal_count+stock_copy_slots>m_retired_stock_signals.size()) return false;
+    if(!m_stock_copy_swapchain && m_retired_stock_signal_count+2*stock_copy_slots>m_retired_stock_signals.size()) return false;
     auto& c=m_game_scene_capture;
     if(m_stock_admission_open) {
         // Never resize a detached upload or re-create either device's
@@ -3729,6 +3749,21 @@ bool OpenXRRuntime::prepare_stock_readback_locked(const GameVulkanCopyContext& g
         c.allocate_command_buffers(c.device,&cmd,&slot.command)!=VK_SUCCESS ||
         c.create_fence(c.device,&fence,nullptr,&slot.fence)!=VK_SUCCESS ||
         c.create_semaphore(c.device,&sem,nullptr,&slot.ready)!=VK_SUCCESS) return failed();
+    if(single_display(stock_display_launch.load()) && c.cmd_copy_buffer_to_image) {
+        // Reserve only command resources here, never while trying to hide a
+        // missed frame. The normal slot remains usable if this is unsupported.
+        auto& monitor=m_monitor_slots[r.index];
+        VkCommandBuffer command{};
+        VkFence done{};
+        VkSemaphore signal{};
+        if(c.allocate_command_buffers(c.device,&cmd,&command)==VK_SUCCESS) {
+            monitor.command=command;
+            if(c.create_fence(c.device,&fence,nullptr,&done)==VK_SUCCESS) {
+                monitor.fence=done;
+                if(c.create_semaphore(c.device,&sem,nullptr,&signal)==VK_SUCCESS) monitor.ready=signal;
+            }
+        }
+    }
     return true;
 }
 
@@ -3762,6 +3797,13 @@ bool OpenXRRuntime::prepare_stock_spectator_locked(const GameVulkanCopyContext& 
 
 bool OpenXRRuntime::spectator_can_follow(const StockDisplayImage& t,uint64_t cut,uint64_t pair,bool world_gap) const {
     const auto& s=m_stock_spectator;
+    if(s.last_index>=stock_copy_slots) return false;
+    const auto& last=s.isolated ? m_monitor_slots[s.last_index] : m_stock_readbacks[s.last_index];
+    const auto& status=s.isolated ? m_monitor_status[s.last_index] : m_stock_present_status[s.last_index];
+    // A short engine stall can span 350 ms but only one acquisition. Cover
+    // the first few returning desktop frames, never a panel, cut or XR eye.
+    const bool bridge=!pair && world_gap && single_display(stock_display_launch.load()) &&
+        t.acquisition-s.first_acquisition<=4;
     // A right must match this exact left. A verified, unpaired world
     // present may also keep the last left on the monitor. This consumes
     // the right slot for mirroring only; it is never an XR receipt.
@@ -3772,15 +3814,15 @@ bool OpenXRRuntime::spectator_can_follow(const StockDisplayImage& t,uint64_t cut
         // At 60 Hz even one missed reservation plus a clean drain can last
         // more than four acquires. Bound by time AND an unbroken WSI chain.
         t.acquisition-s.first_acquisition<=15 &&
-        std::chrono::steady_clock::now()-s.saved<std::chrono::milliseconds(250) &&
-        m_stock_readbacks[s.last_index].acquisition==s.last_acquisition &&
-        m_stock_present_status[s.last_index].load(std::memory_order_acquire)==1;
+        std::chrono::steady_clock::now()-s.saved<std::chrono::milliseconds(bridge ? 425 : 250) &&
+        last.acquisition==s.last_acquisition && status.load(std::memory_order_acquire)==1;
 }
 
 bool OpenXRRuntime::spectator_can_recover(const StockDisplayImage& target,uint64_t cut) const {
     // Native saved the whole atlas. It never has a separate right present
     // to mark it restored. Require the same shot and uninterrupted WSI chain.
-    return spectator_can_follow(target,cut,0,single_display(stock_display_launch.load()));
+    return std::chrono::steady_clock::now()-m_stock_spectator.saved<std::chrono::milliseconds(250) &&
+        spectator_can_follow(target,cut,0,single_display(stock_display_launch.load()));
 }
 
 void OpenXRRuntime::destroy_stock_readbacks(bool defer_present_signals) noexcept {
@@ -3788,7 +3830,7 @@ void OpenXRRuntime::destroy_stock_readbacks(bool defer_present_signals) noexcept
     m_gpu_unavailable=false;
     m_stock_world_visible=false;
     auto& c=m_game_scene_capture;
-    if(c.device) for(auto& s:m_stock_readbacks) {
+    if(c.device) for(auto* bank:{&m_stock_readbacks,&m_monitor_slots}) for(auto& s:*bank) {
 #ifdef DETROITVR_PROFILE
         s.timing.release(c.device);
 #endif
@@ -3836,9 +3878,10 @@ void OpenXRRuntime::release_stock_swapchain(VkDevice device,VkSwapchainKHR swapc
     if(m_private_schedule && m_private_schedule->target &&
         m_private_schedule->target->swapchain==reinterpret_cast<uintptr_t>(swapchain)) close_private_schedule_empty();
     clear_private_camera_frames();
-    if(std::ranges::any_of(m_stock_readbacks,[](const auto& s){return s.submission_uncertain || (s.poisoned && s.acquisition);}))
+    const auto uncertain=[](const auto& s){return s.submission_uncertain || (s.poisoned && s.acquisition);};
+    if(std::ranges::any_of(m_stock_readbacks,uncertain) || std::ranges::any_of(m_monitor_slots,uncertain))
         c.queue_wait_idle(c.queue);
-    else for(const auto& s:m_stock_readbacks) if(s.acquisition)
+    else for(auto* bank:{&m_stock_readbacks,&m_monitor_slots}) for(const auto& s:*bank) if(s.acquisition)
         c.wait_for_fences(c.device,1,&s.fence,VK_TRUE,UINT64_MAX);
     destroy_stock_readbacks(true);
 }
@@ -4044,11 +4087,18 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
         !target.extent.width || !target.extent.height || target.extent.width>16384 || target.extent.height>16384 ||
         !supports_cpu_scene_copy(target.format) || !wait_count || wait_count>256 || !waits ||
         m_stock_serial==UINT64_MAX || (kind==StockFrameKind::World)!=(eye!=nullptr)) return {};
-    auto& slot=m_stock_readbacks[target.index];
-    auto& status=m_stock_present_status[target.index];
+    const bool gap=kind==StockFrameKind::SpectatorOnly;
+    const bool isolated=gap && m_monitor_slots[target.index].ready && single_display(stock_display_launch.load());
+    auto& slot=isolated ? m_monitor_slots[target.index] : m_stock_readbacks[target.index];
+    auto& status=isolated ? m_monitor_status[target.index] : m_stock_present_status[target.index];
+    // Reacquisition of this image orders its previous WSI wait. Do not use
+    // the other bank to bypass an uncertain submit or failed presentation.
+    const auto& other=isolated ? m_stock_readbacks[target.index] : m_monitor_slots[target.index];
+    const auto& otherStatus=isolated ? m_stock_present_status[target.index] : m_monitor_status[target.index];
+    if(other.submission_uncertain || other.poisoned || (other.acquisition &&
+        (other.acquisition>=target.acquisition || otherStatus.load(std::memory_order_acquire)!=1))) return {};
     bool attempted{};
     try {
-        const bool gap=kind==StockFrameKind::SpectatorOnly;
         if(gap) {
             // No XR lock here: never resize, allocate, start the worker or
             // touch the XR upload. Only use an existing, retired WSI slot.
@@ -4157,6 +4207,9 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
             } else if(gap || kind==StockFrameKind::Recovery) ++m_stock_gap_count;
             else ++m_stock_outcomes.spectator_right;
             if(gap && !spectator_right_pair && !s.restored) ++m_gap_after_left;
+            if(isolated) ++m_gap_isolated;
+            if(gap && slot.queued-s.saved>=std::chrono::milliseconds(250)) ++m_gap_bridge;
+            s.isolated=isolated;
             s.restored=mirror!=MirrorCopy::SaveLeft;
             s.last_acquisition=target.acquisition;s.last_index=target.index;
         }
@@ -4574,6 +4627,10 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" noLeftLease="<<o.no_left_lease<<" unclaimedR="<<o.right_unclaimed<<" tickDrops="<<m_stock_tick_drops.exchange(0)
        <<" cutLeft="<<o.cut_left<<" cutRestart="<<o.cut_restart<<" cutQueued="<<o.cut_queued<<" cutStaged="<<o.cut_staged
        <<" maxTickUs="<<o.max_tick_us<<" tickFrames="<<o.max_tick_frames
+       <<" entryGapUs="<<o.entry_gap_us<<" admissionUs="<<o.admission_us<<" warmReturns="<<o.warm_returns
+       <<" gameCompileUs="<<native_timing::game.take()<<" packedCompileUs="<<native_timing::packed.take()
+       <<" mvCompileUs="<<native_timing::multiview.take()
+       <<" monitorIsolated="<<m_gap_isolated.exchange(0)<<" monitorBridge="<<m_gap_bridge.exchange(0)
        <<" busyBegin="<<m_stock_busy_begin.exchange(0)<<" busyClaim="<<m_stock_busy_claim.exchange(0)
        <<" beginRetry="<<m_stock_begin_retries.exchange(0)<<" beginAcquired="<<m_stock_begin_acquired.exchange(0)
        <<" cutRetry="<<m_stock_cut_retries.exchange(0)<<" cutRetryWon="<<m_stock_cut_recovered.exchange(0)
@@ -5289,6 +5346,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             shape.hud[i]=stock_regions::unite(shape.hud[i],pair[i]);
         const auto& l=m_swapchains[0];const auto& r=m_swapchains[1];
         if(m_resolve.full_hud && !m_resolve.budget.paused && m_resolve.budget.step<3 &&
+           (reading || !m_resolve.budget.defer_hud) &&
            l.width==r.width && l.height==r.height &&
            xr_vk::transfer_format(m_scene_upload.format,m_color_format)==m_color_format)
             hud.make(shape,l.width,l.height,clips);
@@ -5522,12 +5580,23 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         if(stock && !m_scene_upload.stock[1].menu_painted) {
             auto& budget=m_resolve.budget;
             const bool before=budget.paused;
+            const bool deferred=budget.defer_hud;
             const auto step=budget.step;
             budget.sample(*sample,m_predicted_hz.load(std::memory_order_relaxed),
-                          shape.dst_height && m_resolve.reconstruction_mode==2);
+                          shape.dst_height && m_resolve.reconstruction_mode==2,
+                          shape.full_width && m_headset.scale==100 && !reading);
+            if(deferred!=budget.defer_hud) {
+                log::write(log::Level::Info,budget.defer_hud ?
+                    "Adaptive XR: retaining enlarged world with protected in-scene HUD" :
+                    "Adaptive XR: restored full-size HUD pass");
+            }
             if(step!=budget.step) {
                 m_resolve.history={};
-                log::write(log::Level::Info,"Adaptive XR: reconstruction reduction step "+std::to_string(budget.step));
+                auto next=uncapped;
+                budget.limit(next);
+                log::write(log::Level::Info,"Adaptive XR: reconstruction reduction step "+std::to_string(budget.step)+
+                    " target="+std::to_string(next.dst_width)+"x"+std::to_string(next.rows())+
+                    " costMs="+std::to_string(*sample)+" rebounds="+std::to_string(budget.rebounds));
             }
             if(before!=budget.paused) {
                 m_resolve.history={};
@@ -6255,7 +6324,10 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
     end_info.environmentBlendMode = m_environment_blend_mode;
     end_info.layerCount = ui_ready ? 2U : 1U;
     end_info.layers = layers.data();
-    const auto upload_finished=std::chrono::steady_clock::now();
+    auto upload_finished=std::chrono::steady_clock::now();
+#ifdef DETROITVR_TESTING
+    if(m_test_upload_finish.time_since_epoch().count()) upload_finished=m_test_upload_finish;
+#endif
     if(delivery_paced) {
         scheduled->timing.prepared=StockPairTiming::stamp(upload_finished)-StockPairTiming::stamp(scheduled->stock_sampled);
         const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(upload_finished-delivery_start);

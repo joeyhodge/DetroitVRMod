@@ -90,6 +90,7 @@ class TargetCache {
         VkRenderPass pass{};
         Sides sides{};
         VkFramebuffer framebuffer{};
+        std::array<Slot*,Max> slots{};
     };
     // Addresses embedded in recorded framebuffers must not move.
     std::array<Slot,64> slots{};
@@ -115,7 +116,7 @@ public:
     static constexpr VkDeviceSize limit=288ull<<20;
     TargetCache(VkDeviceSize cap=limit) noexcept : budget(cap) {}
     VkDeviceSize used{},peak{};
-    uint32_t hits{},allocations{},evictions{},pressure{},failures{};
+    uint32_t hits{},allocations{},evictions{},pressure{},failures{},frameHits{};
 
     void retire(VkCommandBuffer owner) noexcept {
         for(auto& s:slots) if(s.owner==owner) s.owner={};
@@ -126,9 +127,27 @@ public:
 
     template<class Api> bool attach(const Api& a,VkDevice device,
         const VkPhysicalDeviceMemoryProperties& props,VkCommandBuffer owner,Targets& t) noexcept {
-        if(!t.renderPass || !owner || !t.pass.eligible()) return false;
+        if(!t.renderPass || !owner || !t.size.width || !t.size.height || !t.pass.eligible()) return false;
         const auto n=t.pass.count;
         t.sides={};t.framebuffer={};
+        // Reacquire an intact set as a unit. Avoid taking idle duplicates if
+        // this recording already has a compatible depth or color lease.
+        const bool fresh=std::none_of(slots.begin(),slots.end(),[&](const Slot& slot){return slot.owner==owner;});
+        for(auto& f:frames) {
+            if(!f.framebuffer || f.pass!=t.renderPass) continue;
+            unsigned j=0;
+            for(;j<n;++j) {
+                const auto slot=f.slots[j];
+                if(!slot || slot->owner!=(fresh ? VK_NULL_HANDLE:owner) ||
+                   slot->target.extent.width!=t.size.width || slot->target.extent.height!=t.size.height ||
+                   slot->target.format!=t.pass.items[j].format || (slot->target.aspects==DepthStencil)!=(j==t.pass.z)) break;
+            }
+            if(j!=n || (n<Max && f.slots[n])) continue;
+            for(j=0;j<n;++j) {f.slots[j]->owner=owner;f.slots[j]->lastUse=++clock;}
+            t.sides=f.sides;t.framebuffer=f.framebuffer;
+            ++frameHits;hits+=n;
+            return true;
+        }
         std::array<Slot*,Max> pick{};
         std::array<Sidecar,Max> staged{};
         std::array<VkMemoryRequirements,Max> req{};
@@ -226,7 +245,7 @@ public:
             for(unsigned j=0;j<n;++j) if(staged[j].image) views[j]=&staged[j];
             t.framebuffer=create_frame(a,device,t.renderPass,views,n);
             if(!t.framebuffer) return rollback(false);
-            *vacant={t.renderPass,t.sides,t.framebuffer};
+            *vacant={t.renderPass,t.sides,t.framebuffer,pick};
         }
         // Publish the whole set only after all Vulkan objects exist.
         for(unsigned j=0;j<n;++j) {

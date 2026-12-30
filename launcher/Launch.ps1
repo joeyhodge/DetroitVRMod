@@ -815,9 +815,19 @@ function Get-DetroitStockObservations {
             $State.GuardSeen=$true
             "Multiview: GPU confirmed $($Matches[1]) guarded batches. See Diagnostics for later totals."
         }
-        if (!$State.CacheNotice -and $Line -match ' (cap|poolCap|cacheErrors)=([1-9]\d*)\b') {
+        # A busy recording can hit the cap with zero allocation failures.
+        # Report limits once without suppressing a subsequent actual error.
+        if (!$State.CacheNotice -and $Line -match ' cap=([1-9]\d*)\b') {
             $State.CacheNotice=$true
-            "Multiview: cache limit or allocation failure ($($Matches[1])=$($Matches[2])). Affected batches keep regular Native."
+            "Multiview: cache capacity reached ($($Matches[1]) batches). Affected batches keep regular Native stereo."
+        }
+        if (!$State.PoolNotice -and $Line -match ' poolCap=([1-9]\d*)\b') {
+            $State.PoolNotice=$true
+            "Multiview: command tracking limit reached ($($Matches[1])). Untracked commands keep regular Native stereo."
+        }
+        if (!$State.AllocationNotice -and $Line -match ' cacheErrors=([1-9]\d*)\b') {
+            $State.AllocationNotice=$true
+            "Multiview: cache allocation failed ($($Matches[1])). Affected batches keep regular Native stereo."
         }
         return
     }
@@ -1006,7 +1016,7 @@ try {
             if ($entry -match 'Stock XR interval ms=|Native MV(?: batch)?:') {
                 foreach ($observation in (Get-DetroitStockObservations $entry $deliveryState)) {
                     $message=$entry.Substring(11,8)+' '+$observation
-                    if ($observation -match '^Brightness:|^Multiview: cache') {Write-Warning $message}
+                    if ($observation -match '^Brightness:|^Multiview: (cache|command tracking limit)') {Write-Warning $message}
                     else {Write-Host $message}
                 }
             }
