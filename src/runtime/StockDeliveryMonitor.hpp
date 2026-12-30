@@ -12,12 +12,13 @@ namespace detroitvr {
 // Keep the submit and upload tail clear before sampling a successor.
 inline std::chrono::microseconds native_lead_window(std::chrono::steady_clock::time_point now,
     std::chrono::steady_clock::time_point sampled,std::chrono::steady_clock::time_point expiry,
-    std::chrono::steady_clock::time_point successor,std::chrono::steady_clock::duration guard) noexcept {
+    std::chrono::steady_clock::time_point successor,std::chrono::steady_clock::duration guard,
+    bool lateQueue=false) noexcept {
     using namespace std::chrono;
     if(guard<0us) return {};
     const auto slack=duration_cast<microseconds>(std::min(expiry-guard-16ms,successor-8ms)-now);
-    const auto lead=duration_cast<microseconds>(now-sampled-38ms);
-    const auto budget=std::min({lead,slack,5'000us});
+    const auto lead=duration_cast<microseconds>(now-sampled-(lateQueue ? 28ms:38ms));
+    const auto budget=std::min({lead,slack,lateQueue ? 12'000us:5'000us});
     return budget>=2ms ? budget : 0us;
 }
 
@@ -161,6 +162,8 @@ class StockDeliveryMonitor {
     unsigned misses{},clean{};
     int64_t tail_us{};
     unsigned samples{};
+    unsigned lateQueues{};
+    Clock::time_point lastLateQueue{};
 public:
     static uint32_t ms(int64_t us) noexcept {
         return uint32_t(std::clamp<int64_t>(us,0,86'400'000'000LL)/1000);
@@ -169,9 +172,17 @@ public:
                 Clock::time_point now) noexcept {
         if(!id || id==previous) return;
         previous=id;
+        // A copy queued in the last 20 ms of our 100 ms pose lifetime can
+        // miss even with a fast resolve. Do not blame a transfer that queued
+        // early and spent its deadline waiting on the GPU or compositor.
+        if((stage=='X' || stage=='G') && queue>=80'000 && queue<=finish+1000) {
+            lateQueues=now>=lastLateQueue && now-lastLateQueue<std::chrono::milliseconds(300) ?
+                std::min(lateQueues+1,8u):1;
+            lastLateQueue=now;
+        }
         history[cursor++%history.size()]={id,stage,ms(claim),ms(queue),ms(finish)};
         if(stage=='T') {
-            if(++clean>=8) misses=0;
+            if(++clean>=8) misses=lateQueues=0;
         } else {
             if(!incident_end) {
                 incident=history;
@@ -185,6 +196,9 @@ public:
     }
     bool pressure(Clock::time_point now) const noexcept {
         return misses>=2 && now>=last_miss && now-last_miss<std::chrono::milliseconds(500);
+    }
+    bool late_queue(Clock::time_point now) const noexcept {
+        return lateQueues>=2 && now>=lastLateQueue && now-lastLateQueue<std::chrono::milliseconds(400);
     }
     // Estimate when this GPU tends to finish the copy that closes a pair.
     // This only shifts the worker's first short fence wait, never the age limit.
@@ -212,7 +226,8 @@ public:
         return microseconds(std::clamp<int64_t>(tail_us-elapsed+500,600,2000));
     }
     void report(std::ostringstream& out,Clock::time_point now,int64_t gap,uint64_t failed) {
-        out<<" assistStartUs="<<assist_start(now).count()<<" pressure="<<pressure(now);
+        out<<" assistStartUs="<<assist_start(now).count()<<" pressure="<<pressure(now)
+           <<" lateQueuePressure="<<late_queue(now);
         const auto end=incident_end ? incident_end : cursor;
         const auto& records=incident_end ? incident : history;
         incident_end=0;

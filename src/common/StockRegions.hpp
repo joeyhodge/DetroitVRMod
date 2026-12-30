@@ -30,6 +30,26 @@ constexpr VkRect2D rect(uint32_t code,uint32_t w,uint32_t h) noexcept {
 }
 using Pair=std::array<uint32_t,2>;
 using Clips=std::array<Pair,6>;
+// The shader can reject one reflective/reactive box per eye. Keep the
+// linked aperture first. Do not turn two distant effects into an exclusion
+// of the whole scene, or accept only one half of a stereo draw.
+constexpr Pair with_effects(Pair mirrors,const Clips& effects) noexcept {
+    const auto area=[](uint32_t code) {
+        auto r=rect(code,255,255);
+        return r.extent.width*r.extent.height;
+    };
+    Pair out=mirrors;
+    for(const auto& p:effects) {
+        Pair next{};
+        bool fits=true;
+        for(unsigned e=0;e<2;e++) {
+            next[e]=unite(out[e],p[e]);
+            if(!area(p[e]) || area(next[e])>area(mirrors[e])+255*255/16) {fits=false;break;}
+        }
+        if(fits) out=next;
+    }
+    return out;
+}
 // The two scissors are observed together. Never join eye halves from
 // different recording threads or move a stale label into a later pair.
 struct Patches {

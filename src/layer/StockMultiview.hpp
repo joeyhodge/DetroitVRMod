@@ -82,6 +82,7 @@ struct ConditionChain {
     }
 };
 struct Request {
+    PFN_vkGetPhysicalDeviceMemoryProperties2 budgetQuery{};
     VkPhysicalDeviceMultiviewFeatures features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
     ConditionChain chain{};
     bool indirect{};
@@ -110,15 +111,15 @@ struct Program {
     bool writesDepthStencil{};
 };
 Program candidate(const VkGraphicsPipelineCreateInfo&) noexcept;
-// Hand the related pipelines to the driver together, without sharing a
-// mutable pipeline cache across Detroit's shader workers. Vulkan can return
+// Hand related pipelines to the driver together with our internally
+// synchronized private cache, never Detroit's cache. Vulkan can return
 // an error and STILL create either element. Never publish a pair alone.
 template<class Api> VkPipeline create_pair(const Api& a,VkDevice device,
     const VkGraphicsPipelineCreateInfo& native,const VkGraphicsPipelineCreateInfo& stereo,
-    VkPipeline& paired) noexcept {
+    VkPipeline& paired,VkPipelineCache cache=VK_NULL_HANDLE) noexcept {
     const VkGraphicsPipelineCreateInfo infos[]{native,stereo};
     VkPipeline out[2]{};
-    const auto status=a.CreateGraphicsPipelines(device,VK_NULL_HANDLE,2,infos,nullptr,out);
+    const auto status=a.CreateGraphicsPipelines(device,cache,2,infos,nullptr,out);
     paired={};
     if(out[0]) {
         paired=out[1];
@@ -126,7 +127,7 @@ template<class Api> VkPipeline create_pair(const Api& a,VkDevice device,
     }
     if(out[1]) a.DestroyPipeline(device,out[1],nullptr);
     if(status!=VK_ERROR_DEVICE_LOST)
-        a.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&native,nullptr,out);
+        a.CreateGraphicsPipelines(device,cache,1,&native,nullptr,out);
     return out[0];
 }
 bool inherit(const VkCommandBufferBeginInfo&) noexcept;

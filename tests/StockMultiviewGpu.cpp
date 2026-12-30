@@ -1,5 +1,6 @@
 #include "layer/StockMultiviewCache.hpp"
 #include "layer/StockMultiviewGuard.hpp"
+#include <glm/packing.hpp>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -44,6 +45,7 @@ struct Fixture {
     TargetCache cache{};
     VkPhysicalDeviceMemoryProperties memoryProps{};
     Targets targets{};
+    bool compact{};
     ~Fixture() {
         if(alternate) vkFreeCommandBuffers(d,pool,1,&alternate);
         guard.release(api,d);checked.release(api,d);
@@ -81,7 +83,7 @@ struct Fixture {
         t.pass.depth={1,VK_IMAGE_LAYOUT_GENERAL};
         t.pass.refs[0]={0,VK_IMAGE_LAYOUT_GENERAL};
         for(unsigned j=0;j<2;++j) {
-            const auto fmt=j?VK_FORMAT_D32_SFLOAT_S8_UINT:VK_FORMAT_R32_SFLOAT;
+            const auto fmt=j?VK_FORMAT_D32_SFLOAT_S8_UINT:(compact?VK_FORMAT_R16G16_SFLOAT:VK_FORMAT_R32_SFLOAT);
             auto& a=t.pass.items[j];
             a.format=fmt;a.samples=VK_SAMPLE_COUNT_1_BIT;
             a.initialLayout=a.finalLayout=VK_IMAGE_LAYOUT_GENERAL;
@@ -193,7 +195,7 @@ struct Fixture {
         for(int j=0;j<2;++j) bs[j]=Targets::barrier(original[j].image,original[j].aspects,1,
             VK_IMAGE_LAYOUT_UNDEFINED,general,0,VK_ACCESS_TRANSFER_WRITE_BIT);
         vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,2,bs);
-        VkClearColorValue rgb{};rgb.float32[0]=-1;
+        VkClearColorValue rgb{};rgb.float32[0]=-1;rgb.float32[1]=.5f;
         VkClearDepthStencilValue z{.75f,2};
         vkCmdClearColorImage(cb,original[0].image,general,&rgb,1,&bs[0].subresourceRange);
         vkCmdClearDepthStencilImage(cb,original[1].image,general,&z,1,&bs[1].subresourceRange);
@@ -238,7 +240,10 @@ struct Fixture {
         for(int y=0;y<int(h);++y) for(int x=0;x<int(w);++x) {
             const int i=y*w+x,local=x<32?x:x-32-displacement;
             const bool hit=local>=4 && local<12 && y>=4 && y<12;
-            CHECK(reinterpret_cast<const float*>(map+color)[i]==(hit?x+.5f:-1.f));
+            if(compact) {
+                const auto rg=glm::unpackHalf2x16(reinterpret_cast<const uint32_t*>(map+color)[i]);
+                CHECK(rg.x==(hit?x+.5f:-1.f) && rg.y==.5f);
+            } else CHECK(reinterpret_cast<const float*>(map+color)[i]==(hit?x+.5f:-1.f));
             CHECK(reinterpret_cast<const float*>(map+depth)[i]==(hit?.25f:.75f));
             CHECK(static_cast<int>(map[stencil+i])==(hit?7:2));
         }
@@ -249,8 +254,9 @@ struct Fixture {
 
 int check_mv_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,VkCommandPool pool,const VkPhysicalDeviceMemoryProperties& props,
                  const char* vertex,const char* fragment) {
-    for(bool narrow:{false,true}) {
+    for(bool compact:{false,true}) for(bool narrow:{false,true}) {
         Fixture f{d,q,cb,pool};
+        f.compact=compact;
         if(narrow) {
             f.targets.bounds[0]={{3,2},{12,11}};
             f.targets.bounds[1]={{33,3},{29,10}};
@@ -261,6 +267,6 @@ int check_mv_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,VkCommandPool pool,cons
         CHECK(f.targets.region(1).offset.x==(narrow?33:32));
         for(unsigned i=0;i<2;++i) CHECK(f.targets.sides[i]->extent.width==64);
     }
-    std::puts("Multiview: 24 full and clipped passes, view mask 3, direct, guarded indirect and alternate, color/depth/stencil matched.");
+    std::puts("Multiview: 48 full and clipped R32/RG16 passes; both eyes, color masks, depth and stencil matched.");
     return 0;
 }

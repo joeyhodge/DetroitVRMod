@@ -4,6 +4,8 @@
 #include "layer/StockAtlasPortal.hpp"
 #include "layer/StockDepthCopy.hpp"
 #include "layer/StockGuidePool.hpp"
+#include "layer/StockPipelineCache.hpp"
+#include "layer/StockPipelineProbe.hpp"
 #include "common/QuanticShaderContract.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
@@ -37,6 +39,7 @@ struct Api {
 };
 #undef ATLAS_API
 struct Pass {bool z{};uint32_t colors{};};
+PipelineCache pipelineCache;
 struct Program {
     VkPipeline original{},alternate{};
     mv::Program multiview{};
@@ -94,7 +97,8 @@ struct State {
     std::unordered_map<VkRenderPass,Pass> passes;
     std::unordered_map<VkPipeline,Program> programs;
     static constexpr unsigned slots=16;
-    static constexpr VkDeviceSize stride=1280,base=capacity*sizeof(ClipRows);
+    static constexpr VkDeviceSize stride=(DepthGuard::count*sizeof(float)+255)&~VkDeviceSize{255},
+                                  base=capacity*sizeof(ClipRows);
     static_assert(sizeof(float)*DepthGuard::count<=stride && base%256==0);
     std::array<bool,slots> occupied{};
     uint32_t sampled{},accepted{},guardNotes{},lastNote=UINT32_MAX;
@@ -114,8 +118,10 @@ struct State {
                     std::array<float,DepthGuard::count> pixels;
                     std::memcpy(pixels.data(),static_cast<std::byte*>(data)+base+rec.slot*stride,sizeof(pixels));
                     auto source=rec.ticket->guard;
-                    if(auto d=DepthGuard::clearance(source,pixels))
-                        accepted+=depth_guard.accept(source,*d,Frame::Clock::now());
+                    if(auto d=DepthGuard::clearance(source,pixels)) {
+                        const auto sign=rec.ticket->depthConflict ? 0 : rec.ticket->worldSign.load();
+                        accepted+=depth_guard.accept(source,*d,Frame::Clock::now(),DepthGuard::floor(source,pixels,sign));
+                    }
                 }
             }
             if(erase) recordings.erase(it);
@@ -133,6 +139,7 @@ std::atomic_bool acquireGuides{};
 std::mutex gate;
 void clear() {
     auto& s=state;
+    pipelineCache.close();
     acquireGuides=false;
     for(auto& entry:s.guides.entries) s.guides.free(s.api,s.device,entry);
     for(auto& [_,p]:s.programs) s.dispose(p);
@@ -237,6 +244,31 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
         code.codeSize=stereo->code.size()*4;code.pCode=stereo->code.data();
         if(s.api.CreateShaderModule(s.device,&code,nullptr,&viewModule)!=VK_SUCCESS) viewModule={};
     }
+    using CompileClock=std::chrono::steady_clock;
+    const auto compile=[&](const VkGraphicsPipelineCreateInfo* both) {
+        auto cache=pipelineCache.try_begin();
+        const auto begin=CompileClock::now();
+        const auto us=[&] {
+            return std::chrono::duration_cast<std::chrono::microseconds>(CompileClock::now()-begin).count();
+        };
+        if(cache && pipelineCache.onlyReady) {
+            WarmPipelines warm;
+            const auto status=warm.probe(s.api,s.device,cache,ci,both);
+            pipelineCache.probed(warm.ready,both ? 2u:1u,us());
+            if(warm.ready || status!=VK_PIPELINE_COMPILE_REQUIRED) {
+                VkPipeline unused{};
+                result=warm.complete(s.api,s.device,status,ci,both,both ? paired->handle:unused);
+                return;
+            }
+            cache={};
+        }
+        if(both) result=mv::create_pair(s.api,s.device,ci,*both,paired->handle,cache);
+        else if(s.api.CreateGraphicsPipelines(s.device,cache,1,&ci,nullptr,&result)!=VK_SUCCESS) {
+            if(result) s.api.DestroyPipeline(s.device,result,nullptr);
+            result={};
+        }
+        if(cache) pipelineCache.finish(bool(result),us());
+    };
     if(viewModule) {
         auto doubleViewport=*viewport;
         doubleViewport.viewportCount=doubleViewport.scissorCount=2;
@@ -246,14 +278,11 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
         auto both=ci;
         both.renderPass=paired->pass;both.pViewportState=&doubleViewport;both.pStages=viewStages;
         DVR_ZONE("Native paired pipeline compile");
-        result=mv::create_pair(s.api,s.device,ci,both,paired->handle);
+        compile(&both);
         s.api.DestroyShaderModule(s.device,viewModule,nullptr);
     } else {
         DVR_ZONE("Native packed pipeline compile");
-        if(s.api.CreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&ci,nullptr,&result)!=VK_SUCCESS) {
-            if(result) s.api.DestroyPipeline(s.device,result,nullptr);
-            result={};
-        }
+        compile(nullptr);
     }
     if(pixel) s.api.DestroyShaderModule(s.device,pixel,nullptr);
     s.api.DestroyShaderModule(s.device,module,nullptr);
@@ -261,13 +290,28 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
 }
 } // namespace
 
-void open(const DeviceState& dev) noexcept try {
+void open(const DeviceState& dev,PFN_vkGetPhysicalDeviceProperties properties,bool useProbe) noexcept try {
     std::scoped_lock guard(gate);
     if(state.device) return;
     if(!setup(dev)) {
         clear();
         log::write(log::Level::Warning,"Native atlas: no compatible vertex stream; stock only");
-    } else log::write(log::Level::Info,"Native atlas: private vertex stream ready; scenePercent="+std::to_string(state.scenePercent));
+        return;
+    }
+    log::write(log::Level::Info,"Native atlas: private vertex stream ready; scenePercent="+std::to_string(state.scenePercent));
+    if(properties && dev.physical_device) {
+        VkPhysicalDeviceProperties p{};
+        properties(dev.physical_device,&p);
+        std::filesystem::path path;
+        wchar_t root[MAX_PATH]{};
+        const auto n=GetEnvironmentVariableW(L"LOCALAPPDATA",root,MAX_PATH);
+        if(n && n<MAX_PATH && std::filesystem::path(root).is_absolute())
+            path=std::filesystem::path(root)/L"DetroitVR"/L"Cache"/L"native-v1.cache";
+        pipelineCache.open(dev.device,dev.next_get_device_proc_addr,p,std::move(path));
+        pipelineCache.onlyReady=useProbe && pipelineCache.loaded;
+        log::write(log::Level::Info,"Native pipeline cache: ready="+std::to_string(bool(pipelineCache.handle))+
+            " prewarmBytes="+std::to_string(pipelineCache.loaded)+" probe="+std::to_string(pipelineCache.onlyReady));
+    }
 } catch(...) {}
 void shutdown(VkDevice d) noexcept {
     std::scoped_lock guard(gate);
@@ -440,7 +484,12 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
                        <<" retired="<<s.retired<<" pools="<<s.pools.size()
                        <<" over10ms="<<s.slowClones<<" paired="<<s.pairedCount
                        <<" singleUs="<<s.cloneUs<<" batchUs="<<s.pairedUs
-                       <<" maxSingleUs="<<s.maxCloneUs<<" maxBatchUs="<<s.maxPairedUs;
+                       <<" maxSingleUs="<<s.maxCloneUs<<" maxBatchUs="<<s.maxPairedUs
+                       <<" persistedBytes="<<pipelineCache.persisted.load()
+                       <<" privateCalls="<<pipelineCache.serviced.load()<<" defaultCalls="<<pipelineCache.bypassed.load()
+                       <<" privateBackoff="<<pipelineCache.expensive.load()
+                       <<" warmReady="<<pipelineCache.ready.load()<<" needsCompile="<<pipelineCache.missing.load()
+                       <<" warmPauses="<<pipelineCache.cooldowns.load();
         guard.unlock();
         log::write(log::Level::Info,msg.str());
     }
@@ -618,7 +667,9 @@ void sample_depth(VkCommandBuffer cb) noexcept try {
         std::ostringstream msg;
         msg<<"Native depth guard: usable="<<ready<<" once="<<oneTime<<" usage="<<image.usage
            <<" store="<<desc.storeOp<<" final="<<desc.finalLayout<<" samples="<<s.sampled
-           <<" accepted="<<s.accepted<<" radius="<<depth_guard.limit(Frame::Clock::now());
+           <<" accepted="<<s.accepted<<" radius="<<depth_guard.limit(Frame::Clock::now())
+           <<" floorSamples="<<depth_guard.floorSamples.load()<<" floorConfirmed="<<depth_guard.floorConfirmed.load()
+           <<" floorLifts="<<depth_guard.floorLifts.load();
         log::write(log::Level::Info,msg.str());
     }
     if(!ready) return;
@@ -741,6 +792,13 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         if(r.p.color) f->colorEye.observe(tiles->front().viewport);
     }
     if(r.p.blend) ++f->alpha;
+    if(r.p.blend && (r.p.light==LightProgram::Billboard || r.p.light==LightProgram::Sprite ||
+       r.p.light==LightProgram::Flare) && !scissor_covers(*r.viewport,*r.scissor,true)) {
+        const auto& v=tiles->front().viewport;
+        if(v.x==0 && v.width*2==f->size.width && std::abs(v.height)==f->size.height &&
+           std::min(v.y,v.y+v.height)==0)
+            f->light_clips.add(stock_regions::Coverage::measure(f->size,*tiles,true));
+    }
     if(r.p.cloth) ++f->cloth;
     Raster raster{cb,r.p.original,r.p.alternate,*r.viewport,*r.scissor,*tiles,*offset,left,f->schedule,fullscreen};
     raster.multiview=r.p.multiview;raster.stream=state.stream;

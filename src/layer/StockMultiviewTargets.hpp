@@ -221,6 +221,20 @@ struct Targets {
         // Recorded draw calls, not untrusted indirect instance counts.
         return pass.colors && copy_weight()>(uint64_t(recorded)<<20);
     }
+    // One fully verified opaque target, never a deferred MRT, UI or alpha
+    // pass. Limit both total bytes and bytes per recorded indexed draw.
+    bool compact_opaque(size_t recorded) const noexcept {
+        if(recorded<16 || !pass.eligible() || pass.colors!=1 || !pixels() ||
+           pixels()>2688ull*1512 || copy_weight()>(72ull<<20)) return false;
+        const auto i=pass.refs[0].attachment;
+        const auto format=pass.items[i].format;
+        if(format!=VK_FORMAT_R16G16_SFLOAT) return false;
+        for(unsigned k=0;k<pass.count;++k) {
+            const auto& a=pass.items[k];
+            if(a.loadOp!=VK_ATTACHMENT_LOAD_OP_LOAD || a.storeOp!=VK_ATTACHMENT_STORE_OP_STORE) return false;
+        }
+        return save(i) && load(i) && copy_weight()<=recorded*(9ull<<19);
+    }
     template<class Api> void transfer(const Api& a,VkCommandBuffer cb,unsigned k,bool unpack) const noexcept {
         const auto& item=pass.items[k];
         const auto& side=*sides[k];

@@ -77,6 +77,10 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
     if(!enumerate || enumerate(gpu,nullptr,&count,nullptr)!=VK_SUCCESS || !count) return;
     std::vector<VkExtensionProperties> names(count);
     if(enumerate(gpu,nullptr,&count,names.data())!=VK_SUCCESS) return;
+    if(std::any_of(names.begin(),names.end(),[](const auto& n) {
+        return std::string_view(n.extensionName)==VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    })) budgetQuery=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+        get(instance,"vkGetPhysicalDeviceMemoryProperties2"));
     constexpr auto name=VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME;
     if(std::none_of(names.begin(),names.end(),[&](auto& n){return std::string_view(n.extensionName)==name;})) return;
     auto queues=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
@@ -241,6 +245,7 @@ struct CachedPass {
 };
 struct Pending {
     Pass pass{};
+    bool compact{};
     VkRenderPass original{};
     VkFramebuffer framebuffer{};
     Targets targets{};
@@ -264,8 +269,26 @@ struct State {
     uint64_t savedAttachments{},wideBatches{};
     uint64_t multiSource{},repacked{};
     uint64_t boundedCopies{},copyBypass{},avoidedWeight{},depthBatches{},opaqueBatches{};
+    uint64_t compactBatches{},compactBytes{},compactSchedule{},compactHeld{};
     unsigned samples{};
     TargetCache cache;
+    CacheBudget budget;
+    PFN_vkGetPhysicalDeviceMemoryProperties2 budgetQuery{};
+    VkPhysicalDevice gpu{};
+    std::chrono::steady_clock::time_point nextBudget{};
+    unsigned promotions{},trims{};
+    void update_budget(std::chrono::steady_clock::time_point now) noexcept {
+        if(!budgetQuery || now<nextBudget) return;
+        nextBudget=now+std::chrono::seconds(2);
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 m{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,&b};
+        budgetQuery(gpu,&m);
+        const auto previous=budget.ceiling;
+        budget.sample(m.memoryProperties,b);
+        if(budget.ceiling>previous) pressure.entries={};
+        if(cache.capacity()>budget.ceiling) ++trims;
+        cache.resize(api,std::min(budget.ceiling,cache.capacity()));
+    }
     ColorPressure pressure;
     std::vector<CachedPass> privatePasses;
     std::chrono::steady_clock::time_point retry{};
@@ -369,12 +392,15 @@ void note(const char* event,unsigned draws=0) noexcept try {
     if(s.notes++>=40 && s.notes%1200!=0) return;
     std::ostringstream msg;
     msg<<"Native MV batch: "<<event<<" draws="<<draws<<" cacheMiB="<<(s.cache.used>>20)
+       <<" limitMiB="<<(s.cache.capacity()>>20)<<" ceilingMiB="<<(s.budget.ceiling>>20)
+       <<" headroomMiB="<<(s.budget.headroom>>20)<<" grow="<<s.promotions<<" trim="<<s.trims
        <<" accepted="<<s.accepted<<" refused="<<s.refused<<" cap="<<s.cache.pressure
        <<" keptPacked="<<s.savedAttachments<<" wideBatches="<<s.wideBatches
        <<" multiSource="<<s.multiSource<<" repacked="<<s.repacked
        <<" stablePacked="<<s.pressure.bypasses
        <<" frameHits="<<s.cache.frameHits<<" clipped="<<s.boundedCopies<<" copyBypass="<<s.copyBypass
        <<" bypassMiB="<<(s.avoidedWeight>>20)<<" depthBatches="<<s.depthBatches<<" opaqueBatches="<<s.opaqueBatches
+       <<" compact="<<s.compactBatches<<" compactMiB="<<(s.compactBytes>>20)<<" compactHeld="<<s.compactHeld
        <<" hits="<<s.cache.hits<<" allocations="<<s.cache.allocations<<" evictions="<<s.cache.evictions
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
        <<" maxAttachUs="<<s.maxAttachUs<<" maxRecordUs="<<s.maxRecordUs
@@ -396,6 +422,7 @@ void open(const DeviceState& dev,const Request& request) noexcept {
     std::scoped_lock lock(gate);
     if(state.device) return;
     state.device=dev.device;state.props=dev.memory_properties;state.maxInstance=request.maxInstance;
+    state.gpu=dev.physical_device;state.budgetQuery=request.budgetQuery;
     state.scope=request.scope;
     if(state.scope>=Trial::WmrDesktop)
         log::write(log::Level::Info,state.scope==Trial::WmrDesktop ? "Native MV: WMR Desktop trial; packed targets up to 1920x1080" :
@@ -546,7 +573,8 @@ Program candidate(const VkGraphicsPipelineCreateInfo& p) noexcept try {
     };
     out.writesDepthStencil=ds.depthWriteEnable || (ds.stencilTestEnable && (writes(ds.front)||writes(ds.back)));
     if(i->second.colors) {
-        if(!p.pColorBlendState || p.pColorBlendState->attachmentCount!=i->second.colors ||
+        if(!p.pColorBlendState || p.pColorBlendState->pNext || p.pColorBlendState->logicOpEnable ||
+           p.pColorBlendState->attachmentCount!=i->second.colors ||
            !p.pColorBlendState->pAttachments) return {};
         for(unsigned j=0;j<i->second.colors;++j) {
             const auto& target=p.pColorBlendState->pAttachments[j];
@@ -759,14 +787,22 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         }
         // Moving packed attachments is not worthwhile for tiny overlay passes.
         if(count<12 || count>maxDraws) return fallback("draw budget");
-        if(target.copy_bound(count)) {
+        const auto start=std::chrono::steady_clock::now();
+        if(start<s.retry) return fallback("allocation cooldown");
+        s.update_budget(start);
+        const bool bound=target.copy_bound(count);
+        if(bound && target.compact_opaque(count)) {
+            // Limit additional bandwidth to one pass per camera schedule.
+            // Give the depth batches priority if there isn't a comfortable margin.
+            batch.compact=schedule>s.compactSchedule && s.budget.ceiling>=CacheBudget::middle;
+            if(!batch.compact) ++s.compactHeld;
+        }
+        if(bound && !batch.compact) {
             ++s.copyBypass;
             s.avoidedWeight+=target.copy_weight();
             return fallback("copy budget");
         }
         if(s.pressure.blocked(target)) return fallback("steady packed color");
-        const auto start=std::chrono::steady_clock::now();
-        if(start<s.retry) return fallback("allocation cooldown");
         if(batch.input.used) {
             if(!conditional || !s.indirect) return fallback("guard unsupported");
             batch.guard=guard_for(cb);
@@ -775,7 +811,14 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         batch.commands.reserve(children.size());
         const auto errors=s.cache.failures;
         const auto pressure=s.cache.pressure;
-        const bool attached=s.cache.attach(s.api,s.device,s.props,cb,target);
+        bool attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap);
+        if(!attached && s.cache.pressure!=pressure && s.cache.capacity()<s.budget.ceiling) {
+            s.cache.resize(s.api,s.budget.promote(s.cache.capacity()));
+            ++s.promotions;
+            s.pressure.entries={};
+            s.cache.pressure=pressure; // count only passes actually kept on the packed route
+            attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap);
+        }
         const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count();
         s.maxAttachUs=std::max(s.maxAttachUs,uint32_t(us));
@@ -786,6 +829,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
             return fallback("target");
         }
         batch.commands.assign(children.begin(),children.end());
+        if(batch.compact) s.compactSchedule=schedule;
         return true;
     } catch(...) {return fallback("allocation");}
 }
@@ -835,6 +879,10 @@ Count end(VkCommandBuffer cb) noexcept {
         state.wideBatches+=batch.pass.colors>2;
         state.boundedCopies+=batch.targets.pixels()<uint64_t(batch.targets.size.width)*batch.targets.size.height;
         ++(batch.pass.colors ? state.opaqueBatches:state.depthBatches);
+        if(batch.compact) {
+            ++state.compactBatches;
+            state.compactBytes+=batch.targets.copy_weight();
+        }
         state.multiSource+=batch.input.used>1;
         state.repacked+=batch.input.repacked;
         ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);

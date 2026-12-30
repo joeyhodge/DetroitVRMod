@@ -321,7 +321,7 @@ int main(int argc,char** argv) {
         std::fill_n(z.begin()+4*16,16,.375f);
         std::fill_n(z.begin(),16,.03f);
         CHECK(guard.clearance(camera,z).value()==1.f);
-        std::fill_n(z.begin()+13*16,16,.375f);
+        std::fill_n(z.begin()+(DepthGuard::perEye+4)*16,16,.375f);
         CHECK(std::abs(*guard.clearance(camera,z)-.08f)<1e-6f);
         z.fill(.03f);
         std::fill_n(z.begin(),48,.75f);
@@ -351,6 +351,31 @@ int main(int argc,char** argv) {
         z.fill(.7f);
         CHECK(std::abs(*guard.clearance(camera,z)-.1f)<1e-6f);
         z.fill(NAN);CHECK(!guard.clearance(camera,z));
+        camera={9,90,now,0,.05f};
+        camera.stride=3;
+        const std::array<float,16> viewInv{1,0,0,0,0,1,0,0,0,0,1,0,0,204.5f,0,1};
+        const std::array<float,16> projection{1,0,0,0,0,1,0,0,0,0,0,-1,0,0,5,0};
+        camera.vertical.fill(DepthGuard::Vertical::from(projection,viewInv,100,.2f));
+        z.fill(.02f);
+        for(unsigned eye=0;eye<2;++eye) {
+            const auto begin=z.begin()+eye*DepthGuard::perEye*16;
+            std::fill_n(begin,48,.05f*.50f/.045f);
+            std::fill_n(begin+9*16,48,.05f*.75f/.045f);
+        }
+        CHECK(!guard.floor(camera,z,0) && !guard.floor(camera,z,-1));
+        auto observed=guard.floor(camera,z,1);
+        CHECK(observed && std::abs(observed->surface-2.f)<1e-5f && std::abs(observed->minimum-2.060f)<1e-5f);
+        guard.reset(9,90);
+        CHECK(guard.accept(camera,.15f,now+30ms,observed));
+        CHECK(!guard.minimum(9,91,now+32ms));
+        camera.time+=50ms;camera.pair+=3;
+        CHECK(guard.accept(camera,.13f,now+80ms,observed));
+        CHECK(std::abs(guard.limit(now+80ms)-(.13f-.012f-.062f)*.35f)<1e-5f);
+        CHECK(guard.minimum(9,94,now+80ms) && !guard.minimum(9,93,now+80ms));
+        CHECK(!guard.minimum(10,94,now+80ms) && !guard.minimum(9,94,now+260ms));
+        std::fill_n(z.begin()+DepthGuard::perEye*16,48,.2f);
+        CHECK(!guard.floor(camera,z,1));
+        guard.reset(10);CHECK(!guard.minimum(9,94,now+81ms));
     }
     stereo::PrivateCameraFamily f{};
     for(int i=0;i<2;++i) {
@@ -774,6 +799,14 @@ int main(int argc,char** argv) {
         CHECK(fresh && !fresh->conflict && !fresh->distinctIblImage && !fresh->unknownIblClip);
         CHECK(!fresh->depthEye.read().width && !fresh->colorEye.read().height);
         const auto key=stock_regions::bounds(952,1041,24,13,48,33);
+        const auto nearKey=stock_regions::bounds(952,1041,40,14,58,32);
+        const auto farKey=stock_regions::bounds(952,1041,884,901,906,944);
+        const stock_regions::Pair mirror{key,nearKey};
+        const stock_regions::Clips invalid{{{key,0},{nearKey,farKey},{farKey,key}}};
+        CHECK(stock_regions::with_effects(mirror,invalid)==mirror);
+        fresh->light_clips.add({nearKey,key});
+        auto mask=stock_regions::with_effects(mirror,fresh->light_clips.read());
+        CHECK(mask[0]==stock_regions::unite(key,nearKey) && mask[1]==mask[0]);
         fresh->text_clips.add({key,key});
         fresh->depthEye.observe(VkViewport{0,0,952,1041,0,1});
         fresh->colorEye.observe(VkViewport{952,0,952,1041,0,1});

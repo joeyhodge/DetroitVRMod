@@ -63,6 +63,26 @@ int main() {
     const PrivateCameraMapping stock_mapping{{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},1.f,
         stereo::CameraProjectionPolicy::PreserveAuthored};
     CHECK(stock_plan.prepare(right_input,stock_mapping));
+    {
+        auto guarded=tracked;
+        const float minimum=world(left->applied)[3].y+.022f;
+        CHECK(!StockNativeRenderView::tracked(left->authored,guarded,0,1.f,{},{},{},minimum));
+        guarded.calibration.guard=3;
+        auto a=StockNativeRenderView::tracked(left->authored,guarded,0,1.f,{},{},{},minimum);
+        auto b=StockNativeRenderView::tracked(right->authored,guarded,1,1.f,{},{},{},minimum);
+        CHECK(a && b && a->comfort_origin && a->comfort_origin==b->comfort_origin && a->matches(guarded));
+        CHECK(a->floor_lift==b->floor_lift && std::abs(a->floor_lift-.022f)<.0001f);
+        CHECK(std::abs(world(a->applied)[3].y-minimum)<.0001f);
+        CHECK(std::abs(glm::length(glm::vec3(world(a->applied)[3]-world(b->applied)[3]))-.064f)<.0001f);
+        auto sample=right_input;
+        sample.stock_render_view=a;
+        sample.pose=std::make_shared<const CameraRenderPose>(guarded);
+        NativeCameraCullingPlan plan;
+        CHECK(plan.prepare(sample,stock_mapping));
+        CHECK(plan.family()->eyes[0].view==a->applied && plan.family()->eyes[1].view==b->applied);
+        a->minimum_y.reset();
+        CHECK(!a->matches(guarded));
+    }
     auto bumped=input.renderer_sources[4];
     bumped[12]+=.08f;
     const auto locked=StockNativeRenderView::tracked(bumped,tracked,1,1.f,left->authored);

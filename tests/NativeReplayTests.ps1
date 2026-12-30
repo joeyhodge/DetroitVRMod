@@ -20,6 +20,17 @@ try {
     $left='Stock XR interval ms=2000 panels=0 newAfrPairs=106 flickerL=1 flickerR=0'
     $right=$left.Replace('flickerL=1 flickerR=0','flickerL=0 flickerR=3')
     $four=@($right)*4
+    $warm=Inspect ($base+@('Native pipeline cache: ready=1 prewarmBytes=32768',
+        'Native atlas pipelines: privateCalls=52 defaultCalls=347 privateBackoff=1 over10ms=4 warmReady=32 needsCompile=26',
+        'Native depth guard: samples=204 accepted=201 floorSamples=8 floorConfirmed=5 floorLifts=4',
+        'Adaptive XR: reconstruction reduction step 2 target=1908x1512 halfRow=1',
+        'Adaptive XR: reconstruction reduction step 2 target=1626x1512 halfRow=0',
+        ($left+' fxPairs=96 fxRows=87 mirrorExcluded=3 effectExcluded=5')))
+    if ($warm.PrewarmBytes -ne 32768 -or $warm.CompileBackoff -ne 1 -or $warm.DriverCalls -ne 347 -or
+        $warm.MirrorProtected -ne 3 -or $warm.EffectsProtected -ne 5 -or $warm.FloorSamples -ne 8 -or
+        $warm.WarmReady -ne 32 -or $warm.NeedsCompile -ne 26 -or $warm.FloorConfirmed -ne 5 -or $warm.FloorLifts -ne 4 -or
+        $warm.GuardDepthAccepted -ne 201 -or $warm.FidelityRows -ne 87 -or $warm.RowReductions -ne 1 -or
+        $warm.LastReductionStep -ne 2 -or $warm.RowPromotions -or $warm.HalfRow) {throw 'Wrong cache or row diagnostics'}
     $budget=Inspect ($base+($left+' localUseMiB=4000 localBudgetMiB=7000')+($right+' localUseMiB=2400 localBudgetMiB=5100'))
     if ($budget.MinLocalMarginMiB -ne 2700 -or $budget.PeakLocalUseMiB -ne 4000 -or $budget.MinLocalBudgetMiB -ne 5100) {
         throw 'Compare usage and budget from the same interval'

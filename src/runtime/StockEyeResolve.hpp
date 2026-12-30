@@ -189,12 +189,12 @@ struct ResolveBudget {
     Profile profile{};
     bool wide{};
     uint32_t pressure{};
-    bool horizontal_fx{},defer_hud{};
+    bool horizontal_fx{},defer_hud{},half_row{};
     void configure(Profile selected,bool horizontal,bool guided,bool fx=false) noexcept {
         paused=false;
         profile=selected; wide=horizontal;
         horizontal_fx=guided && fx;
-        defer_hud=false;
+        defer_hud=half_row=false;
         expensive=light=rebounds=probation=pressure=0;
         step=adaptive && guided && profile==Profile::Performance ? 1u:0u;
     }
@@ -212,6 +212,7 @@ struct ResolveBudget {
         // Before retreating to source, spend the remaining reconstruction
         // budget on the short axis of the packed eye, not extra rows.
         if(horizontal_fx && step==2 && old_h>=s.height && s.dst_width>s.width) {
+            if(half_row) s.dst_width=s.width+(old_w-s.width)/2;
             s.dst_height=s.height;
             return;
         }
@@ -222,11 +223,18 @@ struct ResolveBudget {
             s.dst_height=uint32_t(pixels/s.dst_width);
         }
     }
-    void sample(double ms,uint32_t hz_x10,bool guided_output=false,bool late_blit=false) noexcept {
+    void sample(double ms,uint32_t hz_x10,bool guided_output=false,bool late_blit=false,
+                bool rowAvailable=false,bool holdPromotion=false) noexcept {
         if(!adaptive) return;
         if(!(ms>0 && ms<1000)) {expensive=light=pressure=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
-        const double share=profile==Profile::Quality ? .23 : profile==Profile::Performance ? .14 : .18;
+        // The last guided row avoids the full 2D resolve. At 90 Hz, allow
+        // 2.4 rather than 2.0 ms to keep it if the delivery queue is healthy.
+        // Don't use this grace for full-height work, a user budget, or a miss.
+        const bool row=guided_output && horizontal_fx && rowAvailable && profile!=Profile::Performance;
+        const bool steadyRow=row && step==2 && !paused && !holdPromotion && !reference_hz;
+        const double share=profile==Profile::Quality ? .23 : profile==Profile::Performance ? .14 :
+                           steadyRow ? .216 : .18;
         const auto threshold=10000.*share/(hz_x10>=450 && hz_x10<=1440 ? hz_x10 : 900);
         expensive=ms>threshold ? expensive+1 : 0;
         // Also catch repeated two-slow/one-fast GPU bursts. A single loading
@@ -236,11 +244,14 @@ struct ResolveBudget {
         // restoring twelve taps. Require extra headroom for that jump.
         const bool probe=guided_output && step==3 && !paused && horizontal_fx;
         const bool restore_hud=guided_output && step==2 && !paused && defer_hud;
-        const double headroom=restore_hud ? .46 :
+        // Increasing width alone is cheap with the row kernel. Returning to
+        // the full 2D filter costs considerably more than the pixel ratio.
+        const double headroom=restore_hud ? .46 : half_row && row ? .43 :
             guided_output && step==3 && !paused ? (probe ? .52 : .40) : .62;
         // One brief upload should not erase six seconds of headroom.
         // Repeated spikes still drain the vote and normal overload wins.
-        if(ms<headroom*threshold) ++light;
+        if(holdPromotion) light=0;
+        else if(ms<headroom*threshold) ++light;
         else if(probe && ms<2*threshold && light>16) light-=16;
         else light=0;
         // When a restored level immediately overruns the GPU again, increase
@@ -257,7 +268,11 @@ struct ResolveBudget {
             // to source size (which also loses the late overlay).
             if(guided_output && !paused && step==2 && horizontal_fx && late_blit &&
                !defer_hud && profile!=Profile::Quality) defer_hud=true;
-            else if(guided_output && !paused && step<3) ++step;
+            else if(step==2 && half_row) half_row=false;
+            else if(guided_output && !paused && step<3) {
+                ++step;
+                half_row=step==2 && row;
+            }
             else {
                 if(paused && step<2) ++step;
                 paused=true;
@@ -266,7 +281,8 @@ struct ResolveBudget {
         } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
             if(guided_output && paused) paused=false;
             else if(restore_hud) defer_hud=false;
-            else if(step) --step;
+            else if(step==2 && row && !half_row) half_row=true;
+            else if(step) {--step;half_row=false;}
             else paused=false;
             // The hallway could sustain an enlarged resolve for several
             // seconds before falling back. Don't forget a recent rebound
@@ -297,7 +313,7 @@ struct Resolve {
     VkPipeline reconstruct{};
     VkPipeline fidelity{};
     VkPipeline fidelity_row{};
-    bool fx_requested{},fx_dispatched{};
+    bool fx_requested{},fx_dispatched{},fx_row{};
     PFN_vkCmdUpdateBuffer write_constants{};
     PFN_vkUpdateDescriptorSets update{};
     PFN_vkCmdCopyBuffer copy{};

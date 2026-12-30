@@ -12,6 +12,7 @@
 #include "runtime/StockDisplayLaunch.hpp"
 #include "layer/StockGeometryLab.hpp"
 #include "layer/StockAtlas.hpp"
+#include "layer/StockPipelineProbe.hpp"
 #include "layer/StockMultiview.hpp"
 #include "layer/IatHookPlan.hpp"
 
@@ -1213,9 +1214,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
         log_extensions("device", requested_device_extensions);
     }
     mv::Request multiview_request;
+    atlas::ProbeFeature cacheProbe;
+    bool useProbe=false;
     if(is_game_device && config.enabled && config.uses_openxr() && atlas::enabled())
-        if(auto inst=LayerState::instance().get_instance(game_instance))
+        if(auto inst=LayerState::instance().get_instance(game_instance)) {
             multiview_request.prepare(game_instance,next_gipa,physical_device,inst->api_version,adjusted_create_info);
+            useProbe=cacheProbe.prepare(game_instance,next_gipa,physical_device,inst->api_version,adjusted_create_info);
+        }
     const auto result = next_create_device(physical_device, &adjusted_create_info, allocator, device);
     if (result != VK_SUCCESS) {
         return result;
@@ -1282,7 +1287,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     const bool is_primary_device = LayerState::instance().is_primary_device(*device);
     if(is_primary_device && atlas::enabled()) if(auto dev=LayerState::instance().get_device(*device)) {
         mv::open(*dev,multiview_request);
-        atlas::open(*dev);
+        atlas::open(*dev,game_instance && next_gipa ? reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+            next_gipa(game_instance,"vkGetPhysicalDeviceProperties")) : nullptr,useProbe);
     }
 #ifdef DETROITVR_PROFILE
     if (is_primary_device && config.enabled && config.uses_stock_stereo()) {

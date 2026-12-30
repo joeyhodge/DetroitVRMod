@@ -27,6 +27,7 @@ $entry=0L; $admission=0L; $promotions=0; $reductions=0
 $gameCompile=0L; $packedCompile=0L; $mvCompile=0L
 $live=$false; $afterLight=0; $confirmed=$false
 $deferCount=0; $restoreCount=0
+$pipeline=@{}; $driver=@{}; $guard=@{}; $halfRow=0; $rowReductions=0; $rowPromotions=0
 $imbalance=0; $longestImbalance=0; $side=0; $eyeSamples=0
 $peakUse=$null; $minBudget=$null; $minMargin=$null
 # A still-running launcher can open the log for append between reads.
@@ -35,12 +36,21 @@ $stream=[IO.File]::Open((Get-Item -LiteralPath $Log).FullName,'Open','Read',$sha
 try {
   $reader=[IO.StreamReader]::new($stream)
   while ($null -ne ($line=$reader.ReadLine())) {
+    if ($line -match 'Native pipeline cache:') {$driver=Fields $line; continue}
+    if ($line -match 'Native atlas pipelines:') {$pipeline=Fields $line; continue}
+    if ($line -match 'Native depth guard:') {$guard=Fields $line; continue}
     if ($line -match 'Adaptive XR: retaining enlarged world') {++$deferCount; continue}
     if ($line -match 'Adaptive XR: restored full-size HUD') {++$restoreCount; continue}
     if ($line -match 'Adaptive XR: reconstruction reduction step (\d+)') {
-        if ([int]$Matches[1] -lt $lastStep) {++$promotions}
-        if ([int]$Matches[1] -gt $lastStep) {++$reductions}
-        $lastStep=[int]$Matches[1]
+        $step=[int]$Matches[1]
+        $half=[int](Fields $line).halfRow
+        if ($step -lt $lastStep) {++$promotions}
+        if ($step -gt $lastStep) {++$reductions}
+        if ($step -eq 2 -and $lastStep -eq 2) {
+            if ($half -lt $halfRow) {++$rowReductions}
+            if ($half -gt $halfRow) {++$rowPromotions}
+        }
+        $lastStep=$step; $halfRow=$half
         continue
     }
     if ($line -match 'Native delivered: pair=') {
@@ -83,8 +93,8 @@ try {
     # exactly the stalled-delivery failure this check is meant to catch.
     foreach ($key in 'ms','newAfrPairs','darkSample','expired','empty','gapMiss','spectatorGap',
         'flickerL','flickerR','flickerBoth','reboundBoth','coldRestarts','warmReturns','monitorIsolated','monitorBridge',
-        'gapIdentity','gapSlot','gapBusy','spectatorMiss',
-        'guidedPairs','velocityPairs','fxPairs','fxFallback','hudComposite','hudPatches','dialogueHQ') {
+        'gapIdentity','gapSlot','gapBusy','spectatorMiss','mirrorExcluded','effectExcluded',
+        'guidedPairs','velocityPairs','fxPairs','fxRows','fxFallback','hudComposite','hudPatches','dialogueHQ') {
         $sum[$key]+=[long]$v[$key]
     }
     if (!$v.newAfrPairs) {$noFresh+=$v.ms}
@@ -116,6 +126,11 @@ if (!$sum.ms -or $intervals -lt $FirstIntervals) {throw 'Not enough complete, pa
     MaxCameraTickMs=$worstTick/1000; ColdRestarts=$sum.coldRestarts
     MaxEntryGapMs=$entry/1000; MaxAdmissionMs=$admission/1000; WarmReturns=$sum.warmReturns
     MaxGameCompileMs=$gameCompile/1000; MaxPackedCompileMs=$packedCompile/1000; MaxMvCompileMs=$mvCompile/1000
+    PrewarmBytes=$driver.prewarmBytes; PrivateCalls=$pipeline.privateCalls; DriverCalls=$pipeline.defaultCalls
+    WarmReady=$pipeline.warmReady; NeedsCompile=$pipeline.needsCompile; WarmPauses=$pipeline.warmPauses
+    MirrorProtected=$sum.mirrorExcluded; EffectsProtected=$sum.effectExcluded
+    CompileBackoff=$pipeline.privateBackoff; SlowCompiles=$pipeline.over10ms; GuardDepthAccepted=$guard.accepted
+    FloorSamples=$guard.floorSamples; FloorConfirmed=$guard.floorConfirmed; FloorLifts=$guard.floorLifts
     BrightnessFlagsLeft=$sum.flickerL; BrightnessFlagsRight=$sum.flickerR
     BrightnessFlagsBoth=$sum.flickerBoth; ReboundsBoth=$sum.reboundBoth
     LongestBrightnessBiasMs=$longestImbalance
@@ -124,9 +139,10 @@ if (!$sum.ms -or $intervals -lt $FirstIntervals) {throw 'Not enough complete, pa
     MonitorIsolated=$sum.monitorIsolated; MonitorBridge=$sum.monitorBridge
     IdentityMiss=$sum.gapIdentity; SlotMiss=$sum.gapSlot; BusyMiss=$sum.gapBusy; SpectatorMiss=$sum.spectatorMiss
     DeliveredSamples=$delivered; InvalidSizes=$invalid; Guided=$sum.guidedPairs
-    Velocity=$sum.velocityPairs; FidelityFX=$sum.fxPairs; Fallback=$sum.fxFallback
+    Velocity=$sum.velocityPairs; FidelityFX=$sum.fxPairs; FidelityRows=$sum.fxRows; Fallback=$sum.fxFallback
     FidelityFXPercent=[Math]::Round(100.0*$sum.fxPairs/$sum.newAfrPairs,2)
     LastReductionStep=$lastStep; Promotions=$promotions; Reductions=$reductions
+    HalfRow=$halfRow; RowPromotions=$rowPromotions; RowReductions=$rowReductions
     HudPairs=$sum.hudComposite; Patches=$sum.hudPatches; Reader=$sum.dialogueHQ
     Guarded=$mv.gpuOk; GuardFallback=$mv.gpuFallback; CacheErrors=$mv.cacheErrors
     CacheLimit=$mv.cap; MultiSource=$mv.multiSource; Repacked=$mv.repacked
@@ -134,6 +150,8 @@ if (!$sum.ms -or $intervals -lt $FirstIntervals) {throw 'Not enough complete, pa
     FrameHits=$mv.frameHits; Clipped=$mv.clipped; CopyBypass=$mv.copyBypass
     EstimatedBypassMiB=$mv.bypassMiB; DepthBatches=$mv.depthBatches; ColorBatches=$mv.opaqueBatches
     PeakCacheMiB=$mv.peakMiB; StablePacked=$mv.stablePacked
+    CacheLimitMiB=$mv.limitMiB; CacheCeilingMiB=$mv.ceilingMiB; CacheGrows=$mv.grow; CacheTrims=$mv.trim
+    CompactOpaque=$mv.compact; CompactMiB=$mv.compactMiB; CompactHeld=$mv.compactHeld
     CacheAllocations=$mv.allocations; CacheEvictions=$mv.evictions; TrackingLimit=$mv.poolCap
     PeakLocalUseMiB=$peakUse; MinLocalBudgetMiB=$minBudget; MinLocalMarginMiB=$minMargin
 }

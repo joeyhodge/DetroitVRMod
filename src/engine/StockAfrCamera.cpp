@@ -304,9 +304,13 @@ std::optional<StockNativeRenderView> StockAfrCamera::select(StereoCameraRuntime&
         if(prev.completed && !prev.history_reset && prev.frame+1==camera.cpu_frame &&
            StockNativeRenderView::continuous(prev.view,authored,units_per_meter)) prior=prev.view;
     }
+    std::optional<float> floorY;
+    if(atlas::enabled() && !changed && !history_reset && pose.calibration.guard==3 && pose.calibration.horizon!=2)
+        floorY=atlas::depth_guard.minimum(m_cut,eye->pair,atlas::DepthGuard::Clock::now());
     const auto selected=StockNativeRenderView::tracked(authored,pose,eye->eye,units_per_meter,origin,
-        eye->eye ? reference : std::nullopt,prior);
+        eye->eye ? reference : std::nullopt,prior,floorY);
     if(!selected) return {};
+    if(!eye->eye && selected->floor_lift>0) ++atlas::depth_guard.floorLifts;
     if(auto* repeat=StockDisplayRepeat::current) repeat->right_lease=eye->lease;
     if(reference) runtime.note_stock_travel(eye->eye);
     if(!eye->eye) {

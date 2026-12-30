@@ -934,8 +934,8 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
-        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{};
-        uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{};
+        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{},fx_rows{};
+        uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{},effect_exclusions{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
         uint64_t entry_gap_us{},admission_us{},warm_returns{};
@@ -1001,7 +1001,7 @@ private:
             VkRect2D scene{};
             VkExtent2D world_depth{},world_color{};
             StockEyeContinuity::Lighting lighting{};
-            stock_regions::Pair hud{},mirror{};
+            stock_regions::Pair hud{},mirror{},reactive{};
             stock_regions::Clips clips{};
             bool dialogue{};
             StockEyeContinuity::Grid sample{};
@@ -1033,6 +1033,7 @@ private:
     bool m_ui_upload_dirty{};
     bool m_ui_image_ready{};
     bool m_ui_anchor_valid{};
+    bool m_ui_anchor_provisional{};
     uint32_t m_panel_samples{};
     bool m_ui_fit_dirty{true};
     XrPosef m_ui_anchor{};

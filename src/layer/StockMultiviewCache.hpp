@@ -6,6 +6,40 @@
 
 namespace detroitvr::mv {
 
+// Additional memory is permission, never a reservation. Grow only on real
+// demand, one tier at a time; retreat before crowding out Detroit's streaming.
+struct CacheBudget {
+    static constexpr VkDeviceSize MiB=1ull<<20, base=288*MiB, middle=320*MiB, high=384*MiB;
+    VkDeviceSize ceiling=base, headroom{}, lastEligible=base;
+    unsigned heap=UINT32_MAX;
+    void sample(const VkPhysicalDeviceMemoryProperties& props,
+                const VkPhysicalDeviceMemoryBudgetPropertiesEXT& budget) noexcept {
+        // Don't add independent heaps together: a sidecar must fit one heap.
+        unsigned count=0;
+        headroom=0;heap=UINT32_MAX;
+        for(unsigned i=0;i<props.memoryHeapCount;++i) {
+            const auto& heap=props.memoryHeaps[i];
+            // RTX cards can expose a second small host-visible BAR as
+            // device-local. It cannot back the extra tier. Never credit
+            // its free space to allocations on the main heap.
+            if(!(heap.flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) || heap.size<high) continue;
+            this->heap=i;
+            ++count;
+            const auto cap=std::min(heap.size,budget.heapBudget[i]);
+            headroom=cap-std::min(cap,budget.heapUsage[i]);
+        }
+        if(count!=1) {headroom=0;heap=UINT32_MAX;}
+        const auto large=(ceiling==high ? 1408:1792)*MiB;
+        const auto medium=(ceiling>=middle ? 896:1216)*MiB;
+        const auto eligible=headroom>=large ? high : headroom>=medium ? middle : base;
+        ceiling=std::min(eligible,lastEligible);
+        lastEligible=eligible;
+    }
+    VkDeviceSize promote(VkDeviceSize current) const noexcept {
+        return std::min(ceiling,current<middle ? middle:high);
+    }
+};
+
 // Three capacity misses in nearby frames mean that the in-flight copies
 // do not fit together. Keep just that color pass on the packed route for
 // this extent, instead of alternating pipelines as command pools retire.
@@ -113,10 +147,21 @@ class TargetCache {
         slot={};
     }
 public:
-    static constexpr VkDeviceSize limit=288ull<<20;
+    static constexpr VkDeviceSize limit=CacheBudget::base;
     TargetCache(VkDeviceSize cap=limit) noexcept : budget(cap) {}
     VkDeviceSize used{},peak{};
     uint32_t hits{},allocations{},evictions{},pressure{},failures{},frameHits{};
+    VkDeviceSize capacity() const noexcept {return budget;}
+    template<class Api> void resize(const Api& a,VkDeviceSize cap) noexcept {
+        budget=cap;
+        while(used>budget) {
+            Slot* oldest{};
+            for(auto& s:slots) if(!s.owner && s.target.image && (!oldest || s.lastUse<oldest->lastUse))
+                oldest=&s;
+            if(!oldest) break; // Pinned recordings may temporarily exceed a reduced limit.
+            drop(a,*oldest);++evictions;
+        }
+    }
 
     void retire(VkCommandBuffer owner) noexcept {
         for(auto& s:slots) if(s.owner==owner) s.owner={};
@@ -126,7 +171,8 @@ public:
     }
 
     template<class Api> bool attach(const Api& a,VkDevice device,
-        const VkPhysicalDeviceMemoryProperties& props,VkCommandBuffer owner,Targets& t) noexcept {
+        const VkPhysicalDeviceMemoryProperties& props,VkCommandBuffer owner,Targets& t,
+        unsigned expansionHeap=UINT32_MAX) noexcept {
         if(!t.renderPass || !owner || !t.size.width || !t.size.height || !t.pass.eligible()) return false;
         const auto n=t.pass.count;
         t.sides={};t.framebuffer={};
@@ -191,16 +237,28 @@ public:
 
         if(missing) {
             unsigned idle=0;
-            VkDeviceSize available=budget-used;
+            VkDeviceSize pinned=used;
             for(auto& s:slots) if(!s.owner && !chosen(s)) {
-                ++idle;available+=s.target.bytes;
+                ++idle;pinned-=s.target.bytes;
             }
+            const VkDeviceSize available=budget-std::min(pinned,budget);
             if(idle<missing || needed>available) return rollback(true);
             needed=0;
             for(unsigned j=0;j<n;++j) if(!pick[j]) {
                 if(!staged[j].image && !staged[j].prepare(a,device,t.size,t.pass.items[j].format,
                                                            j==t.pass.z,req[j])) return rollback(false);
                 if(req[j].size>available-needed) return rollback(true);
+                if(budget>CacheBudget::base && expansionHeap!=UINT32_MAX) {
+                    // Check the actual image's type bits; a static heap
+                    // size or aggregate budget doesn't imply eligibility.
+                    for(unsigned k=0;k<props.memoryTypeCount;++k) {
+                        const auto& type=props.memoryTypes[k];
+                        if(type.heapIndex!=expansionHeap || !(type.propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+                           (type.propertyFlags&(VK_MEMORY_PROPERTY_PROTECTED_BIT|VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)))
+                            req[j].memoryTypeBits&=~(1u<<k);
+                    }
+                    if(!req[j].memoryTypeBits) return rollback(true);
+                }
                 needed+=req[j].size;
             }
             for(unsigned j=0;j<n;++j) if(!pick[j]) {
@@ -209,7 +267,7 @@ public:
                 if(!pick[j]) return rollback(true);
                 if(pick[j]->target.image) { drop(a,*pick[j]);++evictions; }
             }
-            while(needed>budget-used) {
+            while(used>budget || needed>budget-used) {
                 Slot* oldest{};
                 for(auto& s:slots) if(!s.owner && s.target.image && !chosen(s) &&
                     (!oldest || s.lastUse<oldest->lastUse)) oldest=&s;

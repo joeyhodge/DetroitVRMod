@@ -6,7 +6,7 @@
 namespace detroitvr {
 struct DeviceState;
 namespace atlas {
-void open(const DeviceState&) noexcept;
+void open(const DeviceState&,PFN_vkGetPhysicalDeviceProperties,bool) noexcept;
 void shutdown(VkDevice) noexcept;
 void pass(VkDevice,VkRenderPass,const VkRenderPassCreateInfo*) noexcept;
 void module(VkDevice,VkShaderModule,const VkShaderModuleCreateInfo*) noexcept;

@@ -23,6 +23,8 @@ struct StockNativeRenderView {
     // Optional prior game tick and the common, untracked rig used by
     // rendering AND culling. Neither is a substitute for the rollback view.
     std::optional<stereo::Matrix4> damp_from, comfort_origin;
+    std::optional<float> minimum_y; // immutable pair-wide near-corner guard, metres
+    float floor_lift{};
     bool operator==(const StockNativeRenderView&) const = default;
 
     enum class Step { Continuous, Invalid, Rotation, Translation, Travel };
@@ -134,7 +136,7 @@ struct StockNativeRenderView {
         const CameraRenderPose& pose, uint32_t eye, float units_per_meter,
         const std::optional<stereo::Matrix4>& origin={},
         const std::optional<stereo::Matrix4>& reference={},
-        const std::optional<stereo::Matrix4>& prior={}) noexcept {
+        const std::optional<stereo::Matrix4>& prior={},std::optional<float> floorY={}) noexcept {
         if(eye>1 || !valid_camera_render_pose(pose) || !pose.schedule ||
             !stereo::rigid_view_matrix(view) || !std::isfinite(units_per_meter) ||
             units_per_meter<=0 || units_per_meter>10000) return {};
@@ -145,13 +147,30 @@ struct StockNativeRenderView {
                 (reference ? Step::Travel : Step::Continuous))) return {};
         const auto& base=origin ? *origin : view;
         if(prior && (!pose.calibration.smooth_rig() || !continuous(*prior,base,units_per_meter))) return {};
-        const auto v=steady_rig(glm::make_mat4(base.data()),pose.calibration,units_per_meter,prior);
+        auto v=steady_rig(glm::make_mat4(base.data()),pose.calibration,units_per_meter,prior);
+        float appliedLift{};
+        if(floorY) {
+            if(!std::isfinite(*floorY) || pose.calibration.guard!=3 || pose.calibration.horizon==2) return {};
+            const auto& a=pose.relative_poses[0].position;
+            const auto& b=pose.relative_poses[1].position;
+            const auto center=glm::vec4(glm::vec3(a.x+b.x,a.y+b.y,a.z+b.z)*(.5f*units_per_meter),1.f);
+            const float y=(glm::inverse(v)*center).y/units_per_meter;
+            // Move the shared rig (before culling), not either eye, the
+            // projection coefficients, depth encoding or the authored view.
+            const float lift=*floorY-y;
+            if(lift>0 && lift<.10f) {
+                appliedLift=std::min(lift,.035f);
+                v=glm::translate(v,glm::vec3(0,-appliedLift*units_per_meter,0));
+            }
+        }
         if(std::abs(glm::determinant(v)-1.f)>0.0002f) return {};
         auto local=glm::mat4_cast(glm::quat{p.orientation.w,p.orientation.x,p.orientation.y,p.orientation.z});
         local[3]=glm::vec4{p.position.x*units_per_meter,p.position.y*units_per_meter,p.position.z*units_per_meter,1.f};
         const auto result=glm::inverse(local)*v;
         StockNativeRenderView out{view,{},eye,units_per_meter,origin,reference,prior};
-        if(prior || pose.calibration.horizon || pose.calibration.cinema || pose.calibration.pitch) {
+        out.minimum_y=floorY;
+        out.floor_lift=appliedLift;
+        if(prior || pose.calibration.horizon || pose.calibration.cinema || pose.calibration.pitch || floorY) {
             out.comfort_origin.emplace();
             std::memcpy(out.comfort_origin->data(),glm::value_ptr(v),sizeof(view));
         }
@@ -161,7 +180,7 @@ struct StockNativeRenderView {
 
     bool matches(const CameraRenderPose& pose) const noexcept {
         const auto expected=units_per_meter==0 ? yaw(authored,pose) :
-            tracked(authored,pose,eye,units_per_meter,pair_origin,motion_reference,damp_from);
+            tracked(authored,pose,eye,units_per_meter,pair_origin,motion_reference,damp_from,minimum_y);
         return expected && *expected==*this;
     }
 
