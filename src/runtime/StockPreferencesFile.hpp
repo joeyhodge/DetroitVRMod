@@ -38,7 +38,10 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
-    const bool v9=version=="DetroitVR-9";
+    const bool v12=version=="DetroitVR-12";
+    const bool v11=v12 || version=="DetroitVR-11";
+    const bool v10=v11 || version=="DetroitVR-10";
+    const bool v9=v10 || version=="DetroitVR-9";
     const bool v8=v9 || version=="DetroitVR-8";
     const bool v7=v8 || version=="DetroitVR-7";
     const bool v6=v7 || version=="DetroitVR-6";
@@ -63,6 +66,28 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             if(!(in>>tag>>percent) || tag!="eyeScale" || !valid_eye_scale(percent)) return {};
             p.rendering.eye_scale=uint8_t(percent);
         }
+    }
+    if(v10) {
+        std::string tag;
+        if(!(in>>tag) || tag!="hands") return {};
+        auto& m=p.motion;
+        for(auto* value:{&m.pointer,&m.swap_sticks,&m.deadzone,&m.turn,&m.invert,&m.drag,&m.pointing,&m.haptics,
+                         &m.bindings[0],&m.bindings[1],&m.bindings[2],&m.bindings[3]}) {
+            int field;
+            if(!(in>>field) || field<0 || field>127) return {};
+            *value=int8_t(field);
+        }
+        if(v12) {
+            if(!(in>>tag) || tag!="face") return {};
+            for(auto& b:m.face) {
+                int value;
+                if(!(in>>value) || value<0 || value>=StockMotionOptions::Choices) return {};
+                b=int8_t(value);
+            }
+        } else {
+            for(auto b:m.bindings) if(b>StockMotionOptions::Space) return {};
+        }
+        if(!m.valid()) return {};
     }
     auto read=[&](StockPreset& s) {
         auto& l=s.layout;
@@ -114,12 +139,22 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             if(!(in>>guard) || guard<0 || guard>3) return false;
             s.camera.guard=int8_t(guard);
         }
+        if(v10) {
+            int amount,trim;
+            if(!(in>>amount>>trim) || amount<0 || amount>3 || trim<-6 || trim>6) return false;
+            s.camera.cinema=int8_t(amount);
+            s.camera.pitch=int8_t(trim);
+        }
         return s.valid();
     };
     if(!read(p.current)) return {};
     for(auto& s:p.saved) if(!read(s)) return {};
     in>>std::ws;
     if(!in.eof() || !p.valid()) return {};
+    // Earlier versions auto-saved the last F8 press, even on a black panel.
+    // Only a new desktop preference explicitly requests a cropped startup.
+    // Keep the user's named slots intact, including their reading views.
+    if(!v11) p.current.framing=StockFraming::Full;
     return p;
 }
 
@@ -142,7 +177,12 @@ inline std::string encode(const StockPreferences& p) {
     const auto plane=[](const StockPreset& s) {return s.hud.native_plane!=0;};
     const auto reader=[](const StockPreset& s){return s.dialogue_zoom!=StockPreset{}.dialogue_zoom;};
     const auto guarded=[](const StockPreset& s){return s.camera.guard!=0;};
-    const bool v9=guarded(p.current) || std::any_of(p.saved.begin(),p.saved.end(),guarded);
+    const auto cinema=[](const StockPreset& s){return s.camera.cinema || s.camera.pitch;};
+    const bool v12=p.motion.face!=StockMotionOptions{}.face ||
+        std::any_of(p.motion.bindings.begin(),p.motion.bindings.end(),[](auto b){return b>StockMotionOptions::Space;});
+    const bool v11=v12 || p.current.framing!=StockFraming::Full;
+    const bool v10=v11 || p.motion!=StockMotionOptions{} || cinema(p.current) || std::any_of(p.saved.begin(),p.saved.end(),cinema);
+    const bool v9=v10 || guarded(p.current) || std::any_of(p.saved.begin(),p.saved.end(),guarded);
     const bool v8=v9 || p.shortcuts.tap==StickAction::Reader || p.shortcuts.hold==StickAction::Reader ||
         reader(p.current) || std::any_of(p.saved.begin(),p.saved.end(),reader);
     const bool v7=v8 || plane(p.current) || std::any_of(p.saved.begin(),p.saved.end(),plane);
@@ -151,13 +191,25 @@ inline std::string encode(const StockPreferences& p) {
     const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
+       <<(v12 ? "DetroitVR-12 " : v11 ? "DetroitVR-11 " : v10 ? "DetroitVR-10 " : v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
             v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " :
             v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
        <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
        <<' '<<int(p.selected)<<' '<<int(p.occupied)<<' '<<int(p.performance)<<'\n';
     if(mask || scaled) out<<"render "<<mask<<'\n';
     if(scaled) out<<"eyeScale "<<int(r.eye_scale)<<'\n';
+    if(v10) {
+        const auto& m=p.motion;
+        out<<"hands";
+        for(auto v:{m.pointer,m.swap_sticks,m.deadzone,m.turn,m.invert,m.drag,m.pointing,m.haptics})
+            out<<' '<<int(v);
+        for(auto v:m.bindings) out<<' '<<int(v);
+        if(v12) {
+            out<<"\nface";
+            for(auto v:m.face) out<<' '<<int(v);
+        }
+        out<<'\n';
+    }
     auto write=[&](const StockPreset& s) {
         const auto& l=s.layout;
         out<<l.safe_fraction<<' '<<l.distance<<' '<<l.width<<' '<<l.vertical_offset<<' '<<int(s.framing)
@@ -174,6 +226,7 @@ inline std::string encode(const StockPreferences& p) {
         if(v7) out<<' '<<int(s.hud.native_plane);
         if(v8) out<<' '<<int(s.dialogue_zoom);
         if(v9) out<<' '<<int(s.camera.guard);
+        if(v10) out<<' '<<int(s.camera.cinema)<<' '<<int(s.camera.pitch);
         out<<'\n';
     };
     write(p.current);

@@ -14,7 +14,9 @@ constexpr VkExtent2D size(unsigned height) noexcept {
     switch(height) {
     case 1296: return {2304,1296};
     case 1440: return {2560,1440};
+    case 1512: return {2688,1512};
     case 1620: return {2880,1620};
+    case 1728: return {3072,1728};
     case 1800: return {3200,1800};
     case 2160: return {3840,2160};
     default: return {};
@@ -30,7 +32,10 @@ constexpr unsigned affordable(unsigned request,uint64_t heap,uint64_t available,
     if(request<=1440) return request;
     constexpr uint64_t mib=1024ull*1024;
     struct Tier {unsigned height,capacity,free;};
-    for(auto tier:{Tier{2160,10240,6656},Tier{1800,7168,4864},Tier{1620,6144,3840}}) {
+    const bool wide=request==1512 || request==1728;
+    for(auto tier:{Tier{2160,10240,6656},Tier{1800,7168,4864},Tier{1728,7168,4608},
+                   Tier{1620,6144,3840},Tier{1512,6144,3456}}) {
+        if(wide!=(tier.height==1512 || tier.height==1728)) continue;
         const auto e=size(tier.height);
         if(request>=tier.height && heap>=tier.capacity*mib && available>=tier.free*mib &&
            limits.maxImageDimension2D>=e.width && limits.maxFramebufferWidth>=e.width &&

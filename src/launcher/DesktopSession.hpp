@@ -48,7 +48,7 @@ struct Session {
     Report report{};
     std::wstring id;
     std::string status,output;
-    bool error{},launch_pending{},playing{};
+    bool error{},launch_pending{},playing{},hdr_blocked{};
     Preflight checks{};
     Task task{};
     HANDLE process{},reader{};
@@ -77,6 +77,7 @@ struct Session {
         checks={};
         task=Task::Check;
         choice.multiview=false;
+        choice.temporary_sdr=hdr_blocked=false;
         id.clear();
         output.clear();
         profile.load(root,choice,{},install.epic);
@@ -210,7 +211,7 @@ struct Session {
         session_id=pi.dwProcessId;
         task=request;
         process=pi.hProcess;
-        if(!probe) { choice.multiview=false; choice.motion_menu=false; }
+        if(!probe) { choice.multiview=choice.temporary_sdr=false; choice.motion_menu=choice.motion_play=false; }
         note(request==Task::Identify ? "Identifying the selected edition..." :
              request==Task::FlatEpic ? "Checking Epic before starting without VR..." :
              request==Task::EpicInventory ? "Checking Epic files only. No game will start." :
@@ -240,14 +241,29 @@ struct Session {
         CloseHandle(process);
         process=nullptr;
         if(reader) {CloseHandle(reader);reader=nullptr;}
+        if(task==Task::Check || task==Task::Launch) {
+            hdr_blocked=result==hdr_blocked_exit;
+            if(hdr_blocked) {
+                if(task==Task::Launch) ShowWindow(window,SW_RESTORE);
+                note("Detroit HDR is on. Turn it off in-game or select Graphics > Use SDR for this launch.",true);
+                return;
+            }
+        }
         if(task==Task::Launch) {
             report.refresh(root/L"runs",install.epic);
-            if(!result && !report.samples.empty() &&
-                report.log.parent_path().filename().wstring().ends_with(L"-"+std::to_wstring(session_id)))
-                choice.save(last_good());
+            const bool current=report.log.parent_path().filename().wstring().ends_with(L"-"+std::to_wstring(session_id));
             playing=game_open();
             if(!playing) profile.load(root,choice,id,install.epic);
             ShowWindow(window,SW_RESTORE);
+            if(result==restore_failed_exit) {
+                note("Check graphics before playing again. See GraphicOptions.before.json in the session folder.",true);
+                return;
+            }
+            if(current && report.output.packed_10bit()) {
+                note("Detroit ended on unsupported 10-bit output. Check HDR in Detroit and see Diagnostics.",true);
+                return;
+            }
+            if(current && !result && !report.samples.empty()) choice.save(last_good());
             note(result ? "Session stopped with an error. See Diagnostics or run the .cmd." : "Session finished.",result!=0);
             return;
         }

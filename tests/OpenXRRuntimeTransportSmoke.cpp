@@ -82,7 +82,10 @@ struct OpenXRRuntimeTestHarness {
         const bool packed=single_display(stock_display_launch.load());
         const bool mono=stock_mono();
         if(mono!=(mode==L"Mono") || (mono && !r.m_mono_project_ui)) return false;
-        constexpr uint32_t width=640,height=360;
+        const bool g2=resolve && packed && GetEnvironmentVariableW(L"DETROITVR_TEST_G2",nullptr,0);
+        const bool edge=g2 && GetEnvironmentVariableW(L"DETROITVR_RECONSTRUCTION",nullptr,0);
+        const uint32_t width=g2 ? 1280:640,height=g2 ? 1440:360;
+        if(g2) for(auto& sc:r.m_swapchains) if(sc.width!=2472 || sc.height!=2416) return false;
         const VkExtent2D extent{packed ? width*2 : width,height};
         if(!r.create_scene_upload(extent,VK_FORMAT_B8G8R8A8_UNORM)) return false;
         auto& upload=r.m_scene_upload;
@@ -111,15 +114,33 @@ struct OpenXRRuntimeTestHarness {
         controls.enable_render_page(false,true);
         auto input=[&](uint32_t keys) {
             auto update=controls.poll({true,false,false,keys},true);
+            if(update.toggle_dialogue) r.cycle_stock_framing(update.reverse_framing);
             r.update_stock_menu(update);
             return update.page;
         };
         input(0);
+        if(resolve) {
+            // Reproduce two F8 presses before the first pair, then reload the
+            // settings on the same runtime so a stale Wide request is observable.
+            input(LiveControls::Dialogue);
+            input(0);
+            input(LiveControls::Dialogue);
+            if(r.m_stock_camera.load().framing!=StockFraming::Wide) return false;
+            const auto saved=controls.preferences();
+            controls.configure({},true);
+            controls.restore(saved);
+            controls.enable_render_page(false,true);
+            input(0);
+            if(r.m_stock_camera.load().framing!=StockFraming::Full) return false;
+            std::cerr<<"Simulator framing: Wide -> Full lens on reload\n";
+        }
         if(input(LiveControls::RenderingMenu)!=LiveControls::Page::Rendering || r.m_performance_requested) return false;
         input(0);
         if(input(LiveControls::NextPage)!=LiveControls::Page::Headset || !r.m_performance_requested) return false;
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
         unsigned accepted{};
+        unsigned both_hands{};
+        unsigned pointers{};
         while(accepted<60 && r.ready() && std::chrono::steady_clock::now()<deadline) {
             if(!r.poll_events()) return false;
             if(!r.m_session_running) {
@@ -132,6 +153,9 @@ struct OpenXRRuntimeTestHarness {
             if(XR_FAILED(r.m_wait_frame(r.m_session,&wait,&frame)) ||
                XR_FAILED(r.m_begin_frame(r.m_session,&begin))) return false;
             r.observe_display_clock(frame);
+            LiveControls::Input motion{};
+            r.stock_motion_input(motion);
+            if(motion.tracking==3) ++both_hands;
             input(0);
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
             end.displayTime=frame.predictedDisplayTime;
@@ -181,11 +205,11 @@ struct OpenXRRuntimeTestHarness {
             for(unsigned i=0;i<2;++i) {
                 const auto& sc=r.m_swapchains[i];
                 const auto& op=copies[i];
-                const auto offset=mono ? 0 : resolve ? i*upload.byte_size : i*4ull*width*(packed ? 1 : height);
+                const auto offset=mono ? 0 : resolve ? i*r.m_resolve.output_bytes : i*4ull*width*(packed ? 1 : height);
                 matched &= op.offset==offset && op.source==(resolve ? r.m_resolve.result : upload.buffer) &&
                     op.target==sc.images[indices[i]].image && (blitted || op.pitch==(resolve ? 0u : extent.width)) &&
                     written[i].width==int32_t(blitted ? sc.width : expanded) &&
-                    written[i].height==int32_t(blitted ? sc.height : height);
+                    written[i].height==int32_t(blitted || edge ? sc.height : height);
                 XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 if(XR_FAILED(r.m_release_swapchain_image(sc.handle,&release))) return false;
                 auto& view=projections[i];
@@ -208,7 +232,7 @@ struct OpenXRRuntimeTestHarness {
             end.layers=layers;
             XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
             StockMonoUi panel;
-            if(mono && resolve) {
+            if(resolve && (mono || r.m_motion.mode())) {
                 if(!accepted) {
                     r.m_ui_quad_enabled=true;
                     r.m_ui_width=1280;r.m_ui_height=720;
@@ -216,7 +240,16 @@ struct OpenXRRuntimeTestHarness {
                 }
                 const auto menu=r.m_stock_menu.snapshot();
                 if(!menu || !r.upload_ui_overlay(menu) || !r.make_settings_quad(views,quad)) return false;
-                if(accepted>=30) {
+                const auto cursor=r.m_uploaded_reticle;
+                if(cursor.radius) {
+                    if(cursor.x<0 || cursor.y<0 || uint32_t(cursor.x)>=r.m_ui_width ||
+                       uint32_t(cursor.y)>=r.m_ui_height) return false;
+                    const auto at=(size_t(cursor.y)*r.m_ui_width+cursor.x)*4;
+                    const auto* src=static_cast<const uint8_t*>(r.m_ui_upload.mapped);
+                    if(src[at]!=255 || src[at+1]!=255 || src[at+2]!=255 || src[at+3]!=255) return false;
+                    ++pointers;
+                }
+                if(mono && accepted>=30) {
                     if(!panel.project(quad,views,r.m_local_space,r.m_view_space,r.m_ui_width,r.m_ui_height)) return false;
                     layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel.layer);
                 } else layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
@@ -227,10 +260,14 @@ struct OpenXRRuntimeTestHarness {
                 std::cerr<<"Transfer match="<<matched<<" xrEndFrame="<<result<<"\n";
                 return false;
             }
+            if(resolve && r.m_motion.mode()) r.controller_surface(true,end.displayTime,&quad);
             if(resolve) r.m_resolve.history.delivered(sequence,tick,true);
             ++accepted;
         }
         const bool snapshot=bool(r.m_stock_menu.snapshot());
+        if(r.m_motion.mode())
+            std::cerr<<"Controller mode="<<int(r.m_motion.mode())<<" trackedHandPairs="<<both_hands
+                     <<" settingsPointers="<<pointers<<"\n";
         const auto timers=r.m_stock_outcomes.gpu_upload_samples;
         input(LiveControls::Back);
         if(resolve) {
@@ -241,7 +278,11 @@ struct OpenXRRuntimeTestHarness {
                 <<" clarity="<<r.m_resolve.history.layout.clarity<<" motion="<<r.m_resolve.history.layout.motion<<"\n";
             if(r.m_resolve.history.layout.motion!=uint32_t(motion)) return false;
             if(r.m_resolve.history.layout.clarity!=uint32_t(clarity)) return false;
-            if(o.resolved!=accepted || !o.blended || o.wide_tiles!=(packed ? accepted : 0)) return false;
+            if(o.resolved!=accepted || o.wide_tiles!=(packed ? accepted : 0)) return false;
+            // Synthetic host colors deliberately have no certified geometry.
+            if(edge ? (o.edge_pairs!=accepted || o.blended || o.guided_pairs) : !o.blended) return false;
+            if(g2) std::cerr<<"G2 tile=1280x1440 output=2472x"<<(edge ? 2416 : 1440)
+                           <<" edge2D="<<o.edge_pairs<<" guided="<<o.guided_pairs<<"\n";
         }
         std::cerr<<(resolve ? "Simulator stock: " : "SteamVR null: ")
                  <<(mono ? "Mono" : packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted
@@ -334,6 +375,9 @@ struct OpenXRRuntimeTestHarness {
         slot.kind=OpenXRRuntime::StockFrameKind::Panel;
         slot.mapped=pixels.data();
         size_t accepted{};
+        unsigned inputs{},points{},clicks{},overlays{},presses{};
+        LiveControls::Update controls{};
+        controls.foreground=true;
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
         for(;;) {
             // Simulate a completed game copy. Use the same XR worker as
@@ -341,7 +385,19 @@ struct OpenXRRuntimeTestHarness {
             std::unique_lock lock{r.m_frame_call_mutex};
             if(!r.m_stock_worker_active) {
                 if(slot.serial && r.m_ui_image_ready && !r.m_ui_upload_dirty &&
-                    !r.m_stock_panel_pending && r.m_ui_capture_sequence==slot.serial) ++accepted;
+                    !r.m_stock_panel_pending && r.m_ui_capture_sequence==slot.serial) {
+                    ++accepted;
+                    overlays+=r.m_uploaded_reticle.radius>0;
+                    presses+=r.m_uploaded_reticle.pressed;
+                }
+                if(r.m_motion.mode()) {
+                    const auto sample=r.m_motion.take_activity();
+                    inputs+=sample.panels;
+                    points+=sample.moves;
+                    clicks+=sample.clicks;
+                    if(sample.world || sample.blocked) return false;
+                    r.update_stock_menu(controls);
+                }
                 if(!r.ready() || std::chrono::steady_clock::now()>=until) break;
                 slot.queued=std::chrono::steady_clock::now();
                 slot.serial=++r.m_stock_serial;
@@ -352,6 +408,11 @@ struct OpenXRRuntimeTestHarness {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         std::cerr<<"Saved panel "<<path.filename().string()<<" worker uploads="<<accepted<<"\n";
+        if(r.m_motion.mode()==2) {
+            std::cerr<<"Simulated panel inputs="<<inputs<<" moves="<<points<<" clicks="<<clicks
+                     <<" reticles="<<overlays<<" pressed="<<presses<<"\n";
+            if(!inputs || (points && !overlays) || (clicks && !presses)) return false;
+        }
         return accepted>1 && r.m_ui_image_ready && !r.m_ui_upload_dirty &&
             r.m_ui_swapchain.width==extent.width && r.m_ui_swapchain.height==extent.height;
     }

@@ -7,6 +7,7 @@
 #include "layer/StockAtlasPortal.hpp"
 #include "layer/StockMultiview.hpp"
 #include "layer/StockMultiviewGuard.hpp"
+#include "layer/StockGuidePool.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -53,6 +54,8 @@ int main(int argc,char** argv) {
         CHECK(!mv::within_extent(Trial::WmrDesktop,1922,1080) && !mv::within_extent(Trial::WmrDesktop,1920,1081));
         CHECK(!mv::within_extent(Trial::WmrDesktop,1919,1080) && !mv::within_extent(Trial::WmrDesktop,0,1080));
         CHECK(mv::within_extent(Trial::Simulator,2560,1440) && !mv::within_extent(Trial::Simulator,2880,1620));
+        CHECK(mv::within_extent(Trial::Simulator,2688,1512) && mv::within_extent(Trial::Audit,3072,1728));
+        CHECK(!mv::within_extent(Trial::WmrUltra,2688,1512) && !mv::within_extent(Trial::Simulator,3072,1440));
         for(auto tag:{L'Q',L'U'}) {
             const auto high=[&](std::wstring_view k){
                 return k==L"DETROITVR_WMR_MULTIVIEW" || k==L"DETROITVR_NATIVE_OUTPUT" ? tag : wmr(k);
@@ -123,12 +126,18 @@ int main(int argc,char** argv) {
         auto a=reinterpret_cast<VkBuffer>(uintptr_t(1)), b=reinterpret_cast<VkBuffer>(uintptr_t(2));
         CHECK(!inputs.append(a,64,UINT64_MAX-3,1,32));
         CHECK(!inputs.append(a,64,0,0,32));
-        CHECK(!inputs.append(a,64,0,2,20));
+        CHECK(!inputs.append(a,64,0,2,16) && !inputs.append(a,64,0,2,21));
+        CHECK(!inputs.append(a,64,0,2,0xfffffffcu));
         CHECK(!inputs.append(a,63,12,2,32));
         CHECK(inputs.append(a,64,12,2,32));
-        CHECK(!inputs.append(b,64,0,1,32));
         CHECK(inputs.regions.size()==2 && inputs.regions[1].srcOffset==44 &&
               inputs.regions[1].dstOffset==mv::IndirectInputs::base+20);
+        CHECK(inputs.append(b,64,0,1,0) && inputs.append(b,64,24,2,20));
+        CHECK(inputs.used==2 && inputs.repacked && inputs.runs[1].source==b &&
+              inputs.runs[1].first==2 && inputs.runs[1].count==3);
+        for(unsigned k=2;k<32;++k) CHECK(inputs.append((k&1)?b:a,64,0,1,32));
+        CHECK(!inputs.append(a,64,0,1,32) && inputs.used==32 && inputs.regions.size()==35);
+        CHECK(inputs.append(b,64,0,1,32) && inputs.runs[31].count==2);
     }
     if(argc==4 && std::string_view(argv[1])=="--multiview") {
         const auto convert=[](const fs::path& in,const fs::path& output) {
@@ -179,6 +188,10 @@ int main(int argc,char** argv) {
         l.maxViewportDimensions[0]=l.maxViewportDimensions[1]=4096;
         l.maxStorageBufferRange=128*1024*1024;
         CHECK(output::affordable(2160,10240*mib,6656*mib,l)==2160);
+        CHECK(output::size(1512).width==2688 && output::size(1728).width==3072);
+        CHECK(output::affordable(1728,8192*mib,5000*mib,l)==1728);
+        CHECK(output::affordable(1728,8192*mib,3800*mib,l)==1512);
+        CHECK(output::affordable(1512,8192*mib,3000*mib,l)==1440);
         CHECK(output::affordable(2160,8192*mib,7000*mib,l)==1800);
         CHECK(output::affordable(1800,8192*mib,4200*mib,l)==1620);
         CHECK(output::affordable(1620,8192*mib,7000*mib,l)==1620);
@@ -756,6 +769,17 @@ int main(int argc,char** argv) {
     // A command buffer may retire after the user toggles Depth off and
     // back on during the very same shot. Do not reapply the old limit.
     Recorder::publish(1,7,1,53,{1904,1041},&f,{},1);
+    {
+        const auto fresh=Recorder::find(1,7,1,53);
+        CHECK(fresh && !fresh->conflict && !fresh->distinctIblImage && !fresh->unknownIblClip);
+        CHECK(!fresh->depthEye.read().width && !fresh->colorEye.read().height);
+        const auto key=stock_regions::bounds(952,1041,24,13,48,33);
+        fresh->text_clips.add({key,key});
+        fresh->depthEye.observe(VkViewport{0,0,952,1041,0,1});
+        fresh->colorEye.observe(VkViewport{952,0,952,1041,0,1});
+        CHECK(fresh->text_clips.read()[0][1]==key && fresh->depthEye.read().width==952 &&
+              fresh->colorEye.read().height==1041 && !fresh->conflict && !fresh->graphics);
+    }
     auto delayed=Recorder::active.load()->guard;
     CHECK(Recorder::probing && depth_guard.accept(delayed,.04f,Frame::Clock::now()));
     Recorder::publish(2,8,1,54,{1904,1041},&f);
@@ -787,6 +811,76 @@ int main(int argc,char** argv) {
     frame.depth=1;frame.color=1;frame.graphics=1;frame.recorded=2;
     frame.submitted=1;CHECK(!frame.paired());
     frame.submitted=2;CHECK(frame.paired());
+    {
+        frame.worldSign=-1;
+        for(auto* m:{&frame.camera.world_to_clip,&frame.camera.clip_to_world})
+            for(auto& eye:*m) for(int n=0;n<4;++n) eye[n*5]=1.f;
+        auto plane=[](uintptr_t b) {
+            return std::make_shared<reconstruction::Plane>(
+                reconstruction::Plane{reinterpret_cast<VkBuffer>(b),64});
+        };
+        frame.fullDepth=plane(1);frame.velocity=plane(2);
+        frame.depthQueue=2;frame.velocityQueue=1;
+        CHECK(!frame.take_planes(1).depth && !frame.take_planes(2).depth);
+        frame.depthQueue=1;frame.depthConflict=true;
+        CHECK(!frame.take_planes(1).depth);
+        frame.depthConflict=false;
+        auto both=frame.take_planes(1);
+        CHECK(both.matches(64) && both.velocity && both.camera.y_sign==-1 && !both.matches(32));
+        CHECK(!frame.take_planes(1).matches(64));
+        frame.fullDepth=plane(1);frame.velocity=plane(2);frame.velocityQueue=2;
+        auto z=frame.take_planes(1);
+        CHECK(z.matches(64) && !z.velocity);
+        // A hallway cut left one-time command buffers recorded indefinitely.
+        // Only a successful, later fence on the same queue can shorten the pin.
+        reconstruction::Producers producers;
+        const auto writer=[&](int i) {return std::make_shared<reconstruction::Writer>(plane(i));};
+        auto w=writer(12),other=writer(13),later=writer(14),unsubmitted=writer(15);
+        producers.submitted(w,1);producers.submitted(other,2);
+        auto fence=producers.before_submit(1);
+        auto lateFence=producers.before_submit(1);
+        producers.submitted(later,1);
+        auto reader=w->plane.load();
+        CHECK(reader && w->plane.load());
+        fence.complete();
+        CHECK(!w->plane.load() && reader->bytes==64 && other->plane.load() && later->plane.load() && unsubmitted->plane.load());
+        w=writer(12);producers.submitted(w,1);
+        lateFence.complete();
+        CHECK(w->plane.load() && later->plane.load());
+        producers.before_submit(1).complete();
+        CHECK(!w->plane.load() && !later->plane.load() && other->plane.load());
+        for(unsigned pass=0;pass<16;++pass) {
+            std::array<reconstruction::Producer,7> locked;
+            for(auto& item:locked) {item=writer(40);producers.submitted(item,1);}
+            producers.before_submit(1).complete();
+            for(auto& item:locked) CHECK(!item->plane.load());
+        }
+        CHECK(other->plane.load());
+        producers.before_submit(2).complete();
+        CHECK(!other->plane.load() && unsubmitted->plane.load());
+        for(bool depth:{true,false}) {
+            std::vector<VkImageMemoryBarrier> barriers;
+            VkImageLayout layout{};
+            VkBufferImageCopy region{};
+            const auto barrier=[&](VkCommandBuffer,auto,auto,auto,auto,auto,auto,auto,
+                                   unsigned count,const VkImageMemoryBarrier* b) {
+                if(count==1 && b) barriers.push_back(*b);
+            };
+            const auto copy=[&](VkCommandBuffer,VkImage,VkImageLayout l,VkBuffer,
+                                unsigned count,const VkBufferImageCopy* r) {
+                if(barriers.size()==1 && count==1 && r) {layout=l;region=*r;}
+            };
+            struct Api {decltype(barrier) CmdPipelineBarrier;decltype(copy) CmdCopyImageToBuffer;};
+            GuidePool::snapshot(Api{barrier,copy},{},{},{2560,1440},{},depth);
+            CHECK(barriers.size()==2 && region.imageExtent.width==2560 && region.imageExtent.height==1440);
+            CHECK(barriers[0].oldLayout==(depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL));
+            CHECK(layout==(depth ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL));
+            CHECK(barriers[0].newLayout==layout && barriers[1].oldLayout==layout &&
+                  barriers[1].newLayout==barriers[0].oldLayout);
+            CHECK(region.imageSubresource.aspectMask==(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT));
+            for(const auto& b:barriers) CHECK(b.subresourceRange.aspectMask==region.imageSubresource.aspectMask);
+        }
+    }
     frame.submitted=3;CHECK(!frame.paired());
     frame.submitted=2;frame.missed=1;CHECK(!frame.paired());
     frame.lenses[0]={9,0,.60f,.50f,2.4f,2.1f};
@@ -799,6 +893,27 @@ int main(int argc,char** argv) {
         CHECK(m && m->adjusted.x==0);
         m->clip=StockHudDraw::Clip{area,area};
         CHECK(!pack_hud(frame,*m)); // Never duplicate a marker as an ordinary screen draw.
+        std::array<Tile,2> tiles{};
+        for(int i=0;i<2;++i) {
+            tiles[i].viewport={float(i*1280),0,1280,1440,0,1};
+            tiles[i].scissor={{i*1280+200,50},{160,80}};
+        }
+        frame.screen_regions.observe({2560,1440},tiles,true);
+        auto both=frame.screen_regions.read();
+        CHECK(both[0] && both[0]==both[1]);
+        stock_regions::Patches clips;
+        clips.add({0,both[1]});
+        clips.add(both);clips.add(both);
+        CHECK(clips.read()[0]==both && !clips.read()[1][0]);
+        auto exclusion=stock_regions::rect(both[0],1280,1440);
+        CHECK(exclusion.offset.y<=1310 && exclusion.offset.y>1290 && exclusion.offset.y+exclusion.extent.height>=1390);
+        tiles[0].scissor.offset.x=0;
+        tiles[1].scissor.offset.x=12;
+        frame.screen_regions.observe({2560,1440},tiles,true);
+        CHECK(both==frame.screen_regions.read());
+        tiles[1].scissor.offset.x=1280;
+        frame.screen_regions.observe({2560,1440},tiles,true);
+        CHECK(!stock_regions::rect(frame.screen_regions.read()[0],1280,1440).offset.x);
         CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xe7b640a029214777ULL)==StockHudKind::Marker);
         CHECK(stock_hud_kind(0x88f62a3735e712bcULL,0xa811efadd5240e65ULL)==StockHudKind::Marker);
         CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xa811efadd5240e65ULL,true)==StockHudKind::Marker);

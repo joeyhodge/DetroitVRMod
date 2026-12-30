@@ -1,5 +1,7 @@
 #include "runtime/StockEyeResolve.hpp"
 #include "shaders/generated/StockEyeResolveSpirv.hpp"
+#include "shaders/generated/StockReconstructSpirv.hpp"
+#include "shaders/generated/StockFidelityFxSpirv.hpp"
 
 namespace detroitvr::gpu {
 #define DVR_VK(name) auto name=fn<PFN_##name>(#name); if(!name) return false
@@ -62,17 +64,49 @@ bool Resolve::warm(VkDevice d,PFN_vkGetDeviceProcAddr proc) {
 // Descriptor set and compute pipeline belong to the XR device, not
 // a particular Detroit resolution. Only the buffers change on resize.
 bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDeviceMemoryProperties& props,
-                      VkDeviceSize per_eye,bool motion) {
+                      VkDeviceSize per_eye,bool motion,VkDeviceSize requested_output,bool use_fidelity) {
     if(!per_eye || per_eye>64ull*1024*1024 || bytes || (!device && !warm(d,proc))) return false;
     if(!pipeline || d!=device || get!=proc) return false;
+    if(requested_output) {
+        if(requested_output<per_eye || requested_output>64ull*1024*1024 || requested_output%4) return false;
+        write_constants=fn<PFN_vkCmdUpdateBuffer>("vkCmdUpdateBuffer");
+        fx_requested=motion && use_fidelity;
+        if(!reconstruct || (fx_requested && !fidelity)) {
+            DVR_VK(vkCreateShaderModule);
+            DVR_VK(vkDestroyShaderModule);
+            DVR_VK(vkCreateComputePipelines);
+            auto build=[&](const auto& code,VkPipeline& target) {
+                if(target) return true;
+                VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                shader.codeSize=code.size()*sizeof(uint32_t);
+                shader.pCode=code.data();
+                VkShaderModule module{};
+                if(vkCreateShaderModule(device,&shader,nullptr,&module)!=VK_SUCCESS) return false;
+                VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                cp.layout=pipeline_layout;
+                cp.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+                cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+                cp.stage.module=module;cp.stage.pName="main";
+                VkPipeline result_pipeline{};
+                const auto status=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&result_pipeline);
+                vkDestroyShaderModule(device,module,nullptr);
+                if(status!=VK_SUCCESS || !result_pipeline) return false;
+                target=result_pipeline;
+                return true;
+            };
+            if(!build(shaders::kStockReconstructSpirv,reconstruct)) return false;
+            if(fx_requested) build(shaders::kStockFidelityFxSpirv,fidelity);
+        }
+    }
     bytes=per_eye;
+    output_bytes=requested_output ? requested_output : bytes;
     DVR_VK(vkCreateBuffer);
     DVR_VK(vkGetBufferMemoryRequirements);
     DVR_VK(vkAllocateMemory);
     DVR_VK(vkBindBufferMemory);
     const auto create=[&](VkBufferUsageFlags use,VkBuffer& buf,VkDeviceMemory& mem) {
         VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        b.size=2*bytes;
+        b.size=2*(use==VK_BUFFER_USAGE_TRANSFER_DST_BIT ? bytes : output_bytes);
         b.usage=use|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         if(vkCreateBuffer(device,&b,nullptr,&buf)!=VK_SUCCESS) return false;
         VkMemoryRequirements req{};
@@ -99,7 +133,7 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
     // The two output bindings are private and invariant until a resize.
     // Imported input lanes, in contrast, must be rebound on every submit.
     const auto outputs=[&](VkDescriptorSet dst,VkBuffer out,VkBuffer history_buffer) {
-        VkDescriptorBufferInfo info[]{{out,0,2*bytes},{history_buffer,0,2*bytes}};
+        VkDescriptorBufferInfo info[]{{out,0,2*output_bytes},{history_buffer,0,2*output_bytes}};
         VkWriteDescriptorSet writes[2]{};
         for(unsigned i=0;i<2;++i) {
             auto& w=writes[i];
@@ -117,6 +151,8 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
 #undef DVR_VK
 
 void Resolve::release() {
+    if(fidelity) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,fidelity,nullptr);
+    if(reconstruct) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,reconstruct,nullptr);
     if(pipeline) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,pipeline,nullptr);
     if(pipeline_layout) fn<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(device,pipeline_layout,nullptr);
     if(pool) fn<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(device,pool,nullptr);
@@ -132,12 +168,14 @@ void Resolve::release_images() {
     input_mem=output_mem=previous_mem={};
     history={};
     budget={};
-    bytes=0;
+    bytes=output_bytes=0;
+    reconstruction_mode=0;
+    fx_requested=fx_dispatched=false;
     temporal=expand=clarity=false;
 }
 
 void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
-                     const std::array<VkDeviceSize,2>& offsets,bool packed,Shape shape,bool direct,bool mono) {
+                     const std::array<VkDeviceSize,2>& offsets,bool packed,Shape shape,bool direct,bool mono,const HudPlan& hud) {
     const auto order=[&](VkPipelineStageFlags from,VkPipelineStageFlags to,VkAccessFlags before,VkAccessFlags after) {
         VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         b.srcAccessMask=before;b.dstAccessMask=after;
@@ -154,6 +192,16 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     // reset. Update the two input bindings now, never while a pair is pending.
     // Separate views avoid unaligned offsets for odd-sized stereo captures.
     const bool shared=packed || mono;
+    if(shape.guidance && (!direct || !packed || !shape.dst_height || !previous ||
+       bytes<sizeof(reconstruction::Transform) || !write_constants)) {
+        shape.guidance=shape.reuse=0;
+    }
+    if(shape.guidance && shape.reuse) {
+        // Direct input leaves the local staging buffer idle. Reuse it for
+        // both per-eye transforms rather than an additional descriptor set.
+        write_constants(cmd,source,0,sizeof(history.transform),&history.transform);
+        order(transfer,compute,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+    }
     if(!direct) {
         for(unsigned i=0;i<(shared ? 1u : 2u);++i) {
             VkBufferCopy region{offsets[i],i*bytes,bytes};
@@ -171,6 +219,10 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     for(unsigned i=0;i<2;++i) {
         buffers[i]=direct ? VkDescriptorBufferInfo{inputs[shared ? 0u : i],0,bytes} :
                                  VkDescriptorBufferInfo{source,0,2*bytes};
+        if(shape.guidance) {
+            if(!i) buffers[i].range=bytes*(1+shape.guidance);
+            else buffers[i]={source,0,sizeof(history.transform)};
+        }
         auto& w=writes[i];
         w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w.dstSet=set;
@@ -180,10 +232,27 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
         w.pBufferInfo=&buffers[i];
     }
     update(device,2,writes,0,nullptr);
-    bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+    fx_dispatched=fx_requested && fidelity && shape.guidance==2 && shape.reuse &&
+        !mono && !shape.vignette && (shape.dst_width>shape.width || shape.dst_height>shape.height);
+    if(fx_dispatched) for(int i=0;i<4;++i) {
+        const float shift=history.transform.sample_uv[i]*(i%2 ? shape.height:shape.width);
+        if(!(std::abs(shift)<=.501f)) fx_dispatched=false;
+    }
+    bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx_dispatched ? fidelity : shape.dst_height ? reconstruct : pipeline);
     descriptor(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout,0,1,&set,0,nullptr);
     push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);
-    dispatch(cmd,(shape.dst_width+15)/16,(shape.height+7)/8,mono ? 1u : 2u);
+    dispatch(cmd,(shape.dst_width+15)/16,(shape.rows()+7)/8,mono ? 1u : 2u);
+    if(shape.dst_height && shape.full_width && packed && !mono) {
+        // Disjoint output ranges: no cross-dispatch dependency or new image.
+        for(unsigned i=0;i<hud.count;i++) {
+            const auto& patch=hud.patches[i];
+            const auto l=patch.rects[0].extent,r=patch.rects[1].extent;
+            shape.reserved=patch.offset;
+            shape.overlay=patch.masks;
+            push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);
+            dispatch(cmd,(std::max(l.width,r.width)+15)/16,(std::max(l.height,r.height)+7)/8,2);
+        }
+    }
     order(compute,transfer,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
 }
 } // namespace detroitvr::gpu

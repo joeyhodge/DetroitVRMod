@@ -16,7 +16,7 @@ int main() {
     CHECK(rec.args(Task::Launch).find(L" -StartClient")!=std::wstring::npos);
     CHECK(rec.args(Task::Check).find(L"-StartClient")==std::wstring::npos);
     Report exportTest;
-    exportTest.observe_panel("Accepted panel source: lit=100/144 peak=229 widthM=1.4 frame=20");
+    exportTest.observe_session("Accepted panel source: lit=100/144 peak=229 widthM=1.4 frame=20");
     CHECK(exportTest.panelPeak==229);
     auto frame=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=92 expired=1 darkSample=3 longestGapUs=102300 localUseMiB=1200");
     CHECK(frame && frame->vram_mib==1200);
@@ -107,11 +107,41 @@ int main() {
     separate.load(dir,Options{0,1},id,false);
     CHECK(!separate.existed && separate.value.rendering.eye_scale!=110);
     CHECK(fs::remove(dir/headset_filename(id,true)));
+    for(int runtime=0;runtime<4;++runtime) for(int mode=0;mode<int(std::size(modes));++mode) {
+        Options sdr{runtime,mode};
+        CHECK(sdr.args(Task::Launch,id).find(L"-TemporarySdr")==std::wstring::npos);
+        sdr.temporary_sdr=true;
+        CHECK(sdr.args(Task::Check).find(L"-TemporarySdr")!=std::wstring::npos);
+        CHECK(sdr.args(Task::Launch,id).find(L"-TemporarySdr")!=std::wstring::npos);
+        CHECK(sdr.args(Task::Launch,id,Installation{true,{}}).find(L"-TemporarySdr")!=std::wstring::npos);
+        for(auto task:{Task::Detect,Task::Find,Task::EpicInventory,Task::FlatEpic,Task::Identify})
+            CHECK(sdr.args(task,{},Installation{true,dir}).find(L"-TemporarySdr")==std::wstring::npos);
+        CHECK(sdr.save(config) && !Options::read(config).temporary_sdr);
+    }
+    Options wide{2,1,0,8,0,7};
+    wide.budget=1;wide.full_hud=true;
+    CHECK(wide.save(config) && Options::read(config)==wide && !wide.can_multiview());
+    CHECK(wide.args(Task::Check).find(L"-PerformanceProfile Quality -FullHud -NativeOutput 1728")!=std::wstring::npos);
+    wide.select_renderer(0);
+    CHECK(wide.args(Task::Check).find(L"-FullHud")==std::wstring::npos &&
+        wide.args(Task::Check).find(L"-PerformanceProfile")==std::wstring::npos);
+    wide.budget=3;CHECK(!wide.save(config));
+    std::ofstream(config)<<"DetroitVR-Desktop-6 2 1 0 8 0 2 0 0 0 1\n";
+    auto old=Options::read(config);
+    CHECK(old.start_client && old.output==2 && old.resolve==8 && !old.full_hud && !old.budget);
     Options motion{0,1};
     motion.motion_menu=true;
     CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")!=std::wstring::npos);
     CHECK(motion.args(Task::Detect).find(L"-MotionMenu")==std::wstring::npos);
     CHECK(motion.save(config) && !Options::read(config).motion_menu);
+    motion.motion_play=true;
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionPlay")!=std::wstring::npos);
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")==std::wstring::npos);
+    CHECK(motion.args(Task::Check,id).find(L"-MotionPlay")==std::wstring::npos);
+    CHECK(motion.args(Task::Detect,id).find(L"-MotionPlay")==std::wstring::npos);
+    CHECK(motion.save(config) && !Options::read(config).motion_play);
+    motion.motion_menu=false;
+    CHECK(motion.args(Task::Launch,id).find(L"-MotionPlay")==std::wstring::npos);
     Options paired{3,1};
     paired.multiview=true;
     CHECK(paired.save(config) && !Options::read(config).multiview);
@@ -125,6 +155,14 @@ int main() {
     for(int scene=0;scene<int(std::size(sceneScales));++scene)
     for(int output=0;output<int(std::size(nativeOutputs));++output) {
         Options o{runtime,mode,transfer,resolve,scene,output};
+        if(resolve>=7 && mode!=1) {
+            CHECK(!o.valid() && !o.save(config));
+            o.select_renderer(1);
+            CHECK(o.valid() && o.resolve==resolve);
+            o.select_renderer(mode);
+            CHECK(o.valid() && o.resolve==0);
+            continue;
+        }
         CHECK(o.valid() && o.save(config) && Options::read(config)==o);
         CHECK(o.args(Task::Check).ends_with(L"-CheckOnly"));
         const auto path=L" -Store Epic"+browsed.folder_arg();
@@ -144,7 +182,7 @@ int main() {
         CHECK(args.find(L"Multiview")==args.npos);
         auto test=o;
         test.multiview=true;
-        const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2)) ||
+        const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2 || output==6 || output==7)) ||
             (runtime==2 && !transfer && !resolve && ((!output && !scene) || output==1 || output==2)));
         CHECK((test.args(Task::Launch,id).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Check).find(L"-Multiview On")!=args.npos)==eligible);
@@ -154,6 +192,9 @@ int main() {
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
         CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
         CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
+        CHECK((args.find(L"-Resolve Edge")!=args.npos)==(resolve==7));
+        CHECK((args.find(L"-Resolve Reconstruct")!=args.npos)==(resolve==8));
+        CHECK((args.find(L"-Resolve FidelityFX")!=args.npos)==(resolve==9));
         const bool high=mode==1 && output!=0;
         CHECK(o.large_native()==high);
         CHECK((args.find(L"-NativeOutput ")!=args.npos)==high);
@@ -212,6 +253,7 @@ int main() {
     for(auto which:{Preset::Seated,Preset::Standing,Preset::Cinema,Preset::Close}) {
         apply(profile.value.current,which);
         CHECK(profile.value.valid() && profile.value.current.hud==seed.current.hud);
+        CHECK(profile.value.current.framing==StockFraming::Full);
         CHECK(profile.value.current.camera.hud_depth==4 && profile.value.current.detail==seed.current.detail);
     }
     CHECK(profile.dirty() && profile.save() && !profile.dirty());
@@ -225,6 +267,12 @@ int main() {
     CHECK(!profile.writable && !profile.save());
     profile.load(dir,Options{3});
     CHECK(profile.writable && profile.file.filename()==L"Preferences-Simulator.ini");
+    auto edge=Interval::parse("Stock XR interval ms=2001 panels=0 newAfrPairs=90 edge2D=90 depthPairs=87 velocityPairs=74 guidedPairs=64 jitterPairs=7");
+    CHECK(edge && !edge->hud && !edge->composite && !edge->mirror && !edge->restarts);
+    auto regions=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=110 hudExcluded=60 hudComposite=42 mirrorExcluded=5 coldRestarts=1 fxPairs=92 fxFallback=18 hudPatches=77 dialogueHQ=10");
+    CHECK(regions && regions->fx==92 && regions->fx_fallback==18 && regions->patches==77 && regions->reader==10);
+    CHECK(regions && regions->hud==60 && regions->composite==42 && regions->mirror==5 && regions->restarts==1);
+    if(!edge || edge->edge!=90 || edge->depth!=87 || edge->velocity!=74 || edge->guided!=64 || edge->jitter!=7) return 1;
     auto i=Interval::parse("log Stock XR interval ms=2000 panels=0 newAfrPairs=121 longestGapUs=110000 directResolves=110");
     CHECK(i && i->rate()==60.5f && i->gap_us==110000 && i->direct==110);
     i=Interval::parse("Stock XR interval ms=2003 panels=0 deliveryMaxEndUs=928363 newAfrPairs=50 temporalPairs=47 motionPairs=45 contrastPairs=2\r");
@@ -259,10 +307,21 @@ int main() {
     Report report;
     report.refresh(dir);
     CHECK(!report.raster && !report.areaColor);
+    std::ofstream(log)<<"Observed Vulkan swapchain 1024x576 format=44 usage=23\n"
+        <<"Observed Vulkan swapchain 2560x1440 format=64 usage=23\n"
+        <<"OpenXR stereo swapchains created format=50 size=3728x3728\n";
+    report.refresh(dir);
+    CHECK(report.output.packed_10bit() && report.output.color_space==-1);
+    report.observe_session("Observed Vulkan swapchain 2560x1440 format=58 usage=23 colorSpace=1000104008");
+    CHECK(report.output.packed_10bit() && report.output.color_space==1000104008);
+    report.observe_session("Observed Vulkan swapchain 2560x1440 format=44 usage=23 colorSpace=0");
+    report.observe_session("Observed Vulkan swapchain 2560x1440 format=64x usage=23");
+    CHECK(report.output.format==44 && !report.output.packed_10bit() && report.output.color_space==0);
     std::ofstream(log)<<base<<"colorEye=1110x1250\nStock AFR TAA submitted window=3 areaColor=1 schedule=1\n";
     report.refresh(dir);
     CHECK(report.raster && report.raster->width==1110 && report.areaColor);
     std::ofstream(log)<<"Native budget: requested=2160 selected=1800 heapMiB=7987 availableMiB=7219\n"
+        <<"Observed Vulkan swapchain 3200x1800 format=64 usage=23 colorSpace=0\n"
         <<"Texture filter: original=2 maxLod=31 applied=16 bias=-0.25\n"
         <<"Native MV: paired geometry armed\n"
         <<"Native MV batch: opaque cap=0 cacheErrors=0 peakMiB=100 gpuOk=8 gpuFallback=1 poolCap=0\n"
@@ -275,6 +334,7 @@ int main() {
         <<"Stock XR interval ms=2000 panels=0 newAfrPairs=2";
     report.refresh(dir);
     CHECK(report.quality.requested==2160 && report.quality.selected==1800 && report.quality.available_mib==7219);
+    CHECK(report.output.packed_10bit() && report.output.color_space==0);
     CHECK(report.quality.sampler==16 && report.quality.bias==-.25f && !report.quality.fallback);
     CHECK(report.delivered && report.samples.size()==1 && report.samples[0].pairs==75);
     const auto& mv=report.multiview;

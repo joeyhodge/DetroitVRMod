@@ -69,6 +69,52 @@ void reader_shortcut() {
         "stick reader toggles independently of framing");
     require(poll(C::Reader).reader && !c.poll({},true).reader,"clear transient reader on focus loss");
 }
+void startup_framing() {
+    using namespace detroitvr;
+    using C=LiveControls;
+    using F=StockFraming;
+    StockPreferences p;
+    p.current.framing=F::Wide;
+    p.current.hud.subtitle_lift=2;
+    p.shortcuts.tap=StickAction::Framing;
+    p.saved[1]=p.current;
+    p.occupied=2;
+    const auto explicit_wide=preferences::encode(p);
+    require(explicit_wide.starts_with("DetroitVR-11 ") && preferences::decode(explicit_wide)==p,
+        "the desktop launcher can explicitly choose Wide at startup");
+    auto legacy=explicit_wide;
+    legacy.replace(0,12,"DetroitVR-10");
+    p.current.framing=F::Full;
+    require(preferences::decode(legacy)==p,"old F8 state does not letterbox startup or erase camera slots");
+    auto v1=preferences::encode(p);
+    require(v1.starts_with("DetroitVR-1 "),"default framing remains backwards compatible");
+    const auto framing_field=v1.find(" 0 0 2 ",v1.find('\n'));
+    require(framing_field!=v1.npos,"v1 framing field");
+    v1[framing_field+1]='1';
+    require(preferences::decode(v1)==p,"an old Fitted profile opens Full lens");
+    v1[framing_field+1]='9';
+    require(!preferences::decode(v1),"migration must not accept invalid framing");
+    C c;
+    c.configure({},true);
+    c.restore(p);
+    auto poll=[&](uint32_t key=0,uint32_t pad=0){return c.poll({true,false,false,key},true,pad);};
+    require(poll().framing==F::Full,"full lens on first sample");
+    auto first=poll(C::Dialogue);
+    require(first.framing==F::Fitted && !first.save_requested,"F8 is transient");
+    poll();
+    require(poll(C::Dialogue).framing==F::Wide,"F8 still cycles");
+    poll();
+    auto changed=poll(C::Performance);
+    require(changed.save_requested && changed.framing==F::Wide && c.preferences().current.framing==F::Full,
+        "another setting cannot persist the live reading window");
+    C relaunched;
+    relaunched.configure({},true);
+    relaunched.restore(c.preferences());
+    require(relaunched.poll({true},true).framing==F::Full,"restart after F8 and stats opens Full lens");
+    auto tap=poll(0,C::Dialogue);
+    require(tap.framing==F::Full && !tap.save_requested,"controller framing is transient too");
+}
+
 void profiles() {
     using namespace detroitvr;
     using C=LiveControls;
@@ -106,7 +152,9 @@ void profiles() {
         "tap and hold mapping independent");
     require(tap(C::Menu).menu_open && tap(C::Left).page==C::Page::Profiles,"keyboard always opens");
     tap(C::Down);tap(C::Down);
-    require(tap(C::Select).save_requested && c.preferences().occupied==6,"save to slot three");
+    require(tap(C::Select).save_requested && c.preferences().occupied==6 &&
+        c.preferences().saved[2].framing==StockFraming::Full && c.preferences().current.framing==StockFraming::Wide,
+        "slot saves live framing independently of startup choice");
     require(tap(C::NextPage).page==C::Page::Quick && tap(C::Right).page==C::Page::Reading &&
         tap(C::Right).page==C::Page::Camera,"pages wrap");
     tap(C::Down);
@@ -118,7 +166,8 @@ void profiles() {
     tap(C::NextPage);tap(C::Down);tap(C::Down);tap(C::Down);
     auto loaded=tap(C::Select);
     require(loaded.restore_framing && loaded.camera==p.current.camera && loaded.framing==StockFraming::Full &&
-        !loaded.performance && c.preferences().saved[1]==p.saved[1],"load does not overwrite controller or other slots");
+        !loaded.performance && c.preferences().saved[1]==p.saved[1] && c.preferences().current.framing==StockFraming::Wide,
+        "load does not overwrite startup framing, controller or other slots");
     tap(C::Down);tap(C::Down);tap(C::Down);tap(C::Down);
     require(tap(C::Select).shortcuts==StockShortcuts{} && pad(C::Recenter).pad_recenter,"recover shortcut defaults");
 }
@@ -246,7 +295,9 @@ void rendering_controls() {
     for(int i=0;i<4;++i) press(C::Down);
     require(press(C::Right).camera.guard==1 && press(C::Right).camera.guard==2 &&
         press(C::Right).camera.guard==3 && press(C::Select).camera.guard==0,"shot guards can be cleared in the headset");
-    require(press(C::NextPage).page==C::Page::Quick,"rig page wraps to quick");
+    require(press(C::NextPage).page==C::Page::Cinema && press(C::NextPage).page==C::Page::Hands &&
+        press(C::NextPage).page==C::Page::Bindings && press(C::NextPage).page==C::Page::Choices &&
+        press(C::NextPage).page==C::Page::Quick,"motion pages wrap to quick");
     press(C::NextPage);press(C::NextPage);
     for(int i=0;i<5;++i) press(C::Down);
     auto reset=press(C::Select);
@@ -475,6 +526,7 @@ int main() {
     }
     motion_controls();
     reader_shortcut();
+    startup_framing();
     gamepad_shortcuts();
     profiles();
     rendering_controls();

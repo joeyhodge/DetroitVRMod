@@ -35,7 +35,8 @@ constexpr bool within_extent(Trial trial,uint32_t width,uint32_t height) noexcep
     if(trial==Trial::WmrDesktop) return width<=1920 && height<=1080;
     if(trial==Trial::WmrQuality) return width==2304 && height==1296;
     if(trial==Trial::WmrUltra) return width==2560 && height==1440;
-    return (trial==Trial::Simulator || trial==Trial::Audit) && width<=2560 && height<=1440;
+    return (trial==Trial::Simulator || trial==Trial::Audit) &&
+        ((width<=2560 && height<=1440) || (width==2688 && height==1512) || (width==3072 && height==1728));
 }
 // Only the known Detroit device-chain prefix can be extended. Keep the
 // loader links and the tail verbatim and never mutate caller-owned storage.
@@ -105,6 +106,8 @@ struct Program {
     VkPipeline handle{};
     VkPipelineLayout layout{};
     uint32_t vertices{},dynamic{};
+    unsigned colorLocations{};
+    bool writesDepthStencil{};
 };
 Program candidate(const VkGraphicsPipelineCreateInfo&) noexcept;
 // Hand the related pipelines to the driver together, without sharing a

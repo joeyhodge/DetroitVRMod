@@ -5,11 +5,15 @@ param(
     [ValidateSet('Ask','Native','Synced','AFR','Mono')][string]$Stereo='Ask',
     [ValidateSet('Quad','Projection')][string]$MonoUI='Quad',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
-    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity','Reproject')][string]$Resolve='Balanced',
+    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity','Reproject','Edge','Reconstruct','FidelityFX')][string]$Resolve='Balanced',
+    [switch]$SimulatorG2,
     [ValidateSet('Game','AF8','AF16','Fine','FinePlus')][string]$Textures='Game',
     [ValidateSet('Auto','45','60','72','80','90','120')][string]$BudgetHz='Auto',
+    [ValidateSet('Auto','Quality','Performance')][string]$PerformanceProfile='Auto',
+    [switch]$FullHud,
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
-    [ValidateSet('Desktop','1296','1440','1620','1800','2160')][string]$NativeOutput='Desktop',
+    [switch]$TemporarySdr,
+    [ValidateSet('Desktop','1296','1440','1620','1800','2160','1512','1728')][string]$NativeOutput='Desktop',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
@@ -22,6 +26,7 @@ param(
     [switch]$FindGames,
     [switch]$StartClient,
     [switch]$MotionMenu,
+    [switch]$MotionPlay,
     [switch]$InventoryOnly,
     [switch]$FlatOnly,
     [ValidateSet('Steam','Epic')][string]$Store='Steam'
@@ -29,6 +34,10 @@ param(
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+if ($SimulatorG2 -and (!$sim -or $FlatOnly)) {throw 'SimulatorG2 needs the isolated simulator.'}
+if ($Resolve -in 'Edge','Reconstruct','FidelityFX' -and $Stereo -ne 'Native') {throw 'Edge, Reconstruct and FidelityFX require Native.'}
+if ($FullHud -and $Resolve -notin 'Reconstruct','FidelityFX') {throw 'FullHud requires Native Reconstruct or FidelityFX.'}
+if ($PerformanceProfile -ne 'Auto' -and $Resolve -notin 'Adaptive','Reproject','Reconstruct','FidelityFX') {throw 'Select an adaptive resolve for performance profiles.'}
 if ($SimulatorSeconds -and (!$sim -or $FlatOnly -or $SimulatorSeconds -lt 60)) {
     throw 'SimulatorSeconds requires a simulator session and at least 60 seconds.'
 }
@@ -36,7 +45,7 @@ function Test-DetroitMultiview {
     param([string]$render)
     if ($ProbeOnly -or $render -ne 'Native' -or $SceneScale -ne 'Game') {return $false}
     if ($sim) {
-        return ($Mode -eq 'Simulator' -and $Multiview -in 'On','Audit' -and $NativeOutput -in 'Desktop','1296','1440')
+        return ($Mode -eq 'Simulator' -and $Multiview -in 'On','Audit' -and $NativeOutput -in 'Desktop','1296','1440','1512','1728')
     }
     return ($Mode -eq 'WMR' -and $Multiview -eq 'On' -and $NativeOutput -in 'Desktop','1296','1440' -and
         $Resolve -eq 'Balanced' -and $Transfer -eq 'Auto')
@@ -44,7 +53,7 @@ function Test-DetroitMultiview {
 if ($MonoUI -ne 'Quad' -and $Stereo -ne 'Mono') {throw 'Per-eye UI projection needs -Stereo Mono.'}
 if ($SampleAtlas -and (!$sim -or $Stereo -ne 'Native')) {throw 'Use -SampleAtlas only with -Mode Simulator -Stereo Native.'}
 if ($Multiview -ne 'Off' -and !(Test-DetroitMultiview $Stereo)) {
-    throw 'Multiview needs Native through Ultra and Game scene scale. WMR also requires On, Auto transfer and Balanced resolve.'
+    throw 'Multiview needs Native through Ultra and Game scene scale. Simulator also accepts Wide. WMR requires On, Auto transfer and Balanced resolve.'
 }
 if ($NativeOutput -ne 'Desktop' -and ($Stereo -ne 'Native' -or $SceneScale -ne 'Game')) {
     throw 'High resolution Native output needs Native stereo and Scene scale = Game setting.'
@@ -221,9 +230,9 @@ function Get-DetroitEpicInventory {
     return $digest
 }
 
-# Detroit reads this value before creating its world attachments. Preserve
-# every byte outside the one numeric token, including the BOM and line ends.
-function Read-DetroitSceneScale {
+# Detroit reads these fields before creating its world attachments. Keep the
+# original text and source offsets instead of serializing the entire JSON.
+function Read-DetroitGraphics {
     param([string]$path)
     $file=Get-Item -LiteralPath $path
     if ($file.PSIsContainer -or $file.Length -gt 65536 -or
@@ -231,27 +240,75 @@ function Read-DetroitSceneScale {
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $text=$utf8.GetString([IO.File]::ReadAllBytes($file.FullName))
     $settings=ConvertFrom-Json -InputObject $text.TrimStart([char]0xfeff)
-    $scale=$settings.GRAPHIC_OPTIONS.VIDEO_OPTIONS.RESOLUTION_SCALING
+    $video=$settings.GRAPHIC_OPTIONS.VIDEO_OPTIONS
+    if ($video -isnot [pscustomobject]) {throw "Missing VIDEO_OPTIONS in $path"}
+    $tokens=@{}
+    # A non-standard scale must not prevent an independent HDR restore.
+    $scale=$null
+    $value=$video.RESOLUTION_SCALING
     $hits=[regex]::Matches($text,'(?i)"RESOLUTION_SCALING"\s*:\s*(\d+(?:\.\d+)?)\s*(?=[,}])')
-    if ($hits.Count -ne 1 -or $scale -is [string] -or $scale -is [array] -or
-        [regex]::Matches($text,'(?i)"RESOLUTION_SCALING"\s*:').Count -ne 1 -or
-        !($scale -ge 0.7 -and $scale -le 2.0)) {throw "Cannot identify one valid scene scale in $path"}
-    $token=$hits[0].Groups[1]
-    if ([double]::Parse($token.Value,[Globalization.CultureInfo]::InvariantCulture) -ne $scale) {
-        throw "Unexpected scene scale in $path"
+    if ($hits.Count -eq 1 -and $value -is [ValueType] -and $value -isnot [bool] -and
+        [regex]::Matches($text,'(?i)"RESOLUTION_SCALING"\s*:').Count -eq 1 -and
+        $value -ge 0.7 -and $value -le 2.0 -and
+        [double]::Parse($hits[0].Groups[1].Value,[Globalization.CultureInfo]::InvariantCulture) -eq $value) {
+        $tokens.Scale=$hits[0].Groups[1]
+        $scale=[double]$value
     }
-    return @{Path=$file.FullName;Text=$text;Token=$token;Scale=[double]$scale}
+    $keys=[regex]::Matches($text,'(?i)"HDR"\s*:')
+    if ($keys.Count -or $video.PSObject.Properties['HDR']) {
+        $hdr=[regex]::Match($text,'(?i)"HDR"\s*:\s*(true|false)\s*(?=[,}])')
+        if ($keys.Count -ne 1 -or $video.HDR -isnot [bool] -or !$hdr.Success -or
+            ($hdr.Groups[1].Value -eq 'true') -ne $video.HDR) {
+            throw "Cannot identify one boolean VIDEO_OPTIONS.HDR in $path. Set HDR in Detroit first."
+        }
+        $tokens.Hdr=$hdr.Groups[1]
+    }
+    return @{Path=$file.FullName;Text=$text;Tokens=$tokens;Scale=$scale;Hdr=$video.HDR;ReadOnly=$file.IsReadOnly}
 }
 
-function Write-DetroitSceneScale {
-    param($source,[string]$number)
+function Get-DetroitGraphicsPlan {
+    param([string]$path,[string]$choice,[switch]$TemporarySdr)
+    if ($choice -notin 'Game','110','120','125','150') {throw 'Unsupported scene scale'}
+    $plan=@{Edits=@{};Blocked=$false}
+    if (![IO.File]::Exists($path)) {
+        if ($TemporarySdr -or $choice -ne 'Game') {throw "Run Detroit flat and save graphics settings first: $path"}
+        return $plan
+    }
+    $source=Read-DetroitGraphics $path
+    $plan.Source=$source
+    if ($TemporarySdr -and !$source.Tokens.Hdr) {throw "No HDR field in $path. Set HDR in Detroit first."}
+    if ($source.Hdr) {
+        if (!$TemporarySdr) {$plan.Blocked=$true;return $plan}
+        $plan.Edits.Hdr='false'
+    }
+    if ($choice -ne 'Game') {
+        if (!$source.Tokens.Scale) {throw "Cannot identify one valid scene scale in $path"}
+        $requested=[double]$choice/100
+        if ($source.Scale -ne $requested) {
+            $plan.Edits.Scale=$requested.ToString('0.00',[Globalization.CultureInfo]::InvariantCulture)
+        }
+    }
+    if ($plan.Edits.Count -and $source.ReadOnly) {throw "Cannot apply temporary settings to read-only $path"}
+    return $plan
+}
+
+function Write-DetroitGraphics {
+    param($source,[hashtable]$edits)
     $path=$source.Path
-    $token=$source.Token
-    $text=$source.Text.Remove($token.Index,$token.Length).Insert($token.Index,$number)
+    $text=$source.Text
+    # Work backwards: changing a token's length must not shift the other edit.
+    foreach ($key in ($edits.Keys | Sort-Object {$source.Tokens[$_].Index} -Descending)) {
+        $token=$source.Tokens[$key]
+        $text=$text.Remove($token.Index,$token.Length).Insert($token.Index,$edits[$key])
+    }
     $temp="$path.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.File]::WriteAllText($temp,$text,[Text.UTF8Encoding]::new($false,$true))
-        if (![string]::Equals((Read-DetroitSceneScale $path).Text,$source.Text,[StringComparison]::Ordinal)) {
+        $staged=Read-DetroitGraphics $temp
+        foreach ($key in $edits.Keys) {
+            if ($staged.Tokens[$key].Value -cne $edits[$key]) {throw "Could not verify $key in staged graphics"}
+        }
+        if (![string]::Equals((Read-DetroitGraphics $path).Text,$source.Text,[StringComparison]::Ordinal)) {
             throw "Settings changed while preparing $path"
         }
         [IO.File]::Replace($temp,$path,[Management.Automation.Language.NullString]::Value)
@@ -260,31 +317,36 @@ function Write-DetroitSceneScale {
     }
 }
 
-function Start-DetroitSceneScale {
-    param([string]$path,[string]$choice,[string]$directory)
-    if ($choice -eq 'Game') {return}
-    if ($choice -notin '110','120','125','150') {throw 'Unsupported scene scale'}
-    $source=Read-DetroitSceneScale $path
-    $requested=[double]$choice/100
-    if ($source.Scale -eq $requested) {return}
+function Start-DetroitGraphics {
+    param($plan,[string]$directory)
+    if ($plan.Blocked) {throw 'Detroit HDR is on. Use -TemporarySdr or turn HDR off in the game.'}
+    if (!$plan.Edits.Count) {return}
+    $source=$plan.Source
     $backup=Join-Path $directory 'GraphicOptions.before.json'
-    [IO.File]::Copy($path,$backup,$false)
-    $change=@{Path=$source.Path;Original=$source.Token.Value;Requested=$requested;Backup=$backup}
-    Write-Host "Temporary scene scale: $choice%. Keep this console open. Backup: $backup"
-    Write-DetroitSceneScale $source ($requested.ToString('0.00',[Globalization.CultureInfo]::InvariantCulture))
-    return $change
+    [IO.File]::Copy($source.Path,$backup,$false)
+    Write-Host "Temporary graphics settings. Keep the console open until Detroit exits. Backup: $backup"
+    Write-DetroitGraphics $source $plan.Edits
+    return @{Source=$source;Edits=$plan.Edits;Backup=$backup}
 }
 
-function Restore-DetroitSceneScale {
+function Restore-DetroitGraphics {
     param($change)
     if (!$change) {return}
-    $current=Read-DetroitSceneScale $change.Path
-    if ($current.Scale -ne $change.Requested) {
-        Write-Warning "Scene scale changed during play. Keeping it. Original: $($change.Backup)"
-        return
+    $current=Read-DetroitGraphics $change.Source.Path
+    $restore=@{}
+    if ($change.Edits.Scale) {
+        $requested=[double]::Parse($change.Edits.Scale,[Globalization.CultureInfo]::InvariantCulture)
+        if ($current.Scale -eq $requested) {$restore.Scale=$change.Source.Tokens.Scale.Value}
+        else {Write-Warning "Scene scale changed during play. Keeping it. Original: $($change.Backup)"}
     }
-    Write-DetroitSceneScale $current $change.Original
-    Write-Host "Restored Detroit's original scene scale: $($change.Original)"
+    if ($change.Edits.Hdr -and $current.Hdr -is [bool] -and !$current.Hdr) {
+        $restore.Hdr=$change.Source.Tokens.Hdr.Value
+    }
+    if ($restore.Count) {
+        Write-DetroitGraphics $current $restore
+        Write-Host "Restored Detroit settings: $($restore.Keys -join ', ')"
+    }
+    if ($change.Edits.Hdr -and !$current.Tokens.Hdr) {throw 'HDR field disappeared during play. Not recreating it.'}
 }
 
 function New-DetroitChild {
@@ -381,7 +443,6 @@ if (!$ProbeOnly) {
         if (!$FlatOnly -and !(Test-Path -LiteralPath $graphics -PathType Leaf)) {
             throw 'Run the Epic game flat first. Wait for shader compilation, set the graphics options and exit.'
         }
-        if (!$FlatOnly) {$null=Read-DetroitSceneScale $graphics}
         # A manual install may have no client inventory. Check the same
         # packages in either case before accepting an otherwise valid EXE.
         foreach ($part in @('dep') + @(1..26 | ForEach-Object {'d{0:00}' -f $_})) {
@@ -401,6 +462,18 @@ if ($FlatOnly) {
     $game=[Diagnostics.Process]::Start($flat)
     $game.Dispose()
     return
+}
+if (!$ProbeOnly) {
+    # This is also the GUI's read-only preflight. Block before the headset
+    # probe or storefront startup, and never silently change a player's file.
+    $plan=Get-DetroitGraphicsPlan $graphics $SceneScale -TemporarySdr:$TemporarySdr
+    if ($plan.Blocked) {
+        Write-Warning 'Detroit HDR is on. 10-bit game output can leave the headset black. Turn HDR off in Detroit or select Graphics > Use SDR for this launch (-TemporarySdr). No settings changed.'
+        exit 42
+    }
+    if ($plan.Edits.Hdr) {Write-Host 'Detroit HDR: on -> off for one launch. Keep the console open for restoration.'}
+    elseif ($plan.Source.Tokens.Hdr) {Write-Host 'Detroit HDR: off.'}
+    else {Write-Warning 'No saved Detroit HDR setting. Verify HDR is off in the game before playing in VR.'}
 }
 $bin=Join-Path $PSScriptRoot 'layers'
 $profilePath=Join-Path $PSScriptRoot 'detroitvr.toml'
@@ -439,8 +512,7 @@ if (![IO.Path]::IsPathRooted($library)) {$library=Join-Path (Split-Path -Parent 
 if (!(Test-Path -LiteralPath $library -PathType Leaf)) {throw "Missing runtime: $library"}
 Write-Host "OpenXR: $runtime"
 if (!$ProbeOnly -and $SceneScale -ne 'Game') {
-    $before=Read-DetroitSceneScale $graphics
-    Write-Host "Scene scale: $($before.Scale) -> $SceneScale% at launch only"
+    Write-Host "Scene scale: $($plan.Source.Scale) -> $SceneScale% at launch only"
 }
 if (!$CheckOnly -and !$ProbeOnly -and $Stereo -eq 'Ask') {
     Write-Host '1  Native (experimental)   Two tiles in one frame'
@@ -482,7 +554,9 @@ function New-DetroitLaunch {
         $vars['SteamGameId']='1222140'
     }
     $vars['DETROITVR_CONFIG']=$profilePath
-    if ($MotionMenu) {$vars['DETROITVR_MOTION_MENU']='1'}
+    if (!$ProbeOnly -and ($MotionMenu -or $MotionPlay)) {
+        $vars['DETROITVR_MOTION_MENU']=if ($MotionPlay) {'2'} else {'1'}
+    }
     if (Test-DetroitMultiview $render) {
         if ($sim) {$vars['DETROITVR_MULTIVIEW']=if($Multiview -eq 'On'){'2'}else{'1'}}
         else {
@@ -500,11 +574,21 @@ function New-DetroitLaunch {
     if (!$ProbeOnly -and $Textures -and $Textures -ne 'Game') {
         $vars['DETROITVR_TEXTURES']=@{AF8='1';AF16='2';Fine='3';FinePlus='4'}[$Textures]
     }
-    if ($Resolve -in 'Adaptive','Reproject') {
+    if ($Resolve -in 'Adaptive','Reproject','Reconstruct','FidelityFX') {
         $vars['DETROITVR_ADAPTIVE_COLOR']='1'
         if ($BudgetHz -and $BudgetHz -ne 'Auto') {$vars['DETROITVR_BUDGET_HZ']=$BudgetHz}
+        if (!$ProbeOnly -and $PerformanceProfile -and $PerformanceProfile -ne 'Auto') {
+            $vars['DETROITVR_PERF_PROFILE']=$PerformanceProfile
+        }
     }
     if ($Resolve -eq 'Reproject') {$vars['DETROITVR_REPROJECT']='1'}
+    if ($render -eq 'Native' -and $Resolve -in 'Edge','Reconstruct','FidelityFX') {
+        $vars['DETROITVR_EXPAND_TILES']='1'
+        $vars['DETROITVR_RECONSTRUCTION']=if ($Resolve -eq 'Edge') {'1'} else {'2'}
+        if ($Resolve -ne 'Edge') {$vars['DETROITVR_STABLE_COLOR']='1'}
+        if (!$ProbeOnly -and $Resolve -eq 'FidelityFX') {$vars['DETROITVR_FIDELITYFX']='1'}
+        if (!$ProbeOnly -and $Resolve -ne 'Edge' -and $FullHud) {$vars['DETROITVR_FULL_HUD']='1'}
+    }
     if ($Resolve -in 'Clarity','Reproject') {$vars['DETROITVR_CLARITY']='1'}
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal','Reproject') {$vars['DETROITVR_STABLE_COLOR']='1'}
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial','Reproject' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
@@ -583,14 +667,13 @@ foreach ($render in 'Native','Synced','AFR','Mono') {
     Write-Host "DetroitVR / $Mode / $render"
 }
 if ($NativeOutput -ne 'Desktop' -and !$ProbeOnly) {
-    $scale=Read-DetroitSceneScale $graphics
-    if ($scale.Scale -ne 1) {throw 'For high resolution Native output, set the game resolution scaling to 100% first.'}
+    if ($plan.Source.Scale -ne 1) {throw 'For high resolution Native output, set the game resolution scaling to 100% first.'}
     & "$bin\DetroitVRHeadset.exe" --check-native-output
     if ($LASTEXITCODE) {throw 'Vulkan desktop scaling is unavailable. Select Desktop output.'}
     Write-Host "Native render output requested: ${NativeOutput}p. Desktop window and XR targets unchanged."
 }
 if ($Mode -eq 'WMR' -and $Multiview -eq 'On') {
-    if ((Read-DetroitSceneScale $graphics).Scale -ne 1) {
+    if ($plan.Source.Scale -ne 1) {
         throw 'WMR multiview needs 100% resolution scaling in Detroit. Uncheck multiview to keep your current settings.'
     }
     Write-Host "WMR multiview test: $NativeOutput. Ineligible passes keep regular Native."
@@ -642,6 +725,18 @@ function Get-DetroitStockTerminalIssue {
     if ($Line -match 'Private native camera ownership: .*\bquarantined=1\b|Stock eye: .*quarantined|Stock eye probe: (original visibility drained without an applied-eye receipt|fast visibility drained, but that branch has no late-eye receipt)') {
         return 'camera placement disabled; a working panel does not confirm a tracked view'
     }
+}
+
+function Get-DetroitOutputWarning {
+    param([string]$Line,[hashtable]$State)
+    if ($Line -notmatch 'Observed Vulkan swapchain \d+x\d+ format=(\d+)(?:\s|$)') {return}
+    # Only the game format matters, not the format of the OpenXR eye images.
+    # A later swapchain can recover, so this isn't a terminal recorder error.
+    $packed=$Matches[1] -in '58','64'
+    if ($packed -and !$State.PackedOutput) {
+        '10-bit game output cannot be copied to OpenXR. Exit Detroit and turn off game HDR or use -TemporarySdr.'
+    }
+    $State.PackedOutput=$packed
 }
 
 function Get-DetroitStockDeliveryIssue {
@@ -802,20 +897,40 @@ Confirm-DetroitClient
 if ($Store -eq 'Epic') {
     if ((Get-Sha256 $exe) -cne $expectedEpic) {throw 'Epic executable changed. No game started.'}
 } elseif ((Get-Sha256 $exe) -cne $expected) {throw 'Steam executable changed. No game started.'}
-if ($sim) { [IO.Directory]::CreateDirectory($data) | Out-Null }
+if ($sim) {
+    [IO.Directory]::CreateDirectory($data) | Out-Null
+    if ($SimulatorG2) {
+        # Only this launch's simulator data directory. This is a raster test,
+        # not a request to switch OpenXR runtime or emulate WMR optics.
+        $settings=Join-Path $data 'settings.json'
+        if (Test-Path -LiteralPath $settings) {throw 'Expected a new simulator directory.'}
+        [IO.File]::WriteAllText($settings,'{"render_width":2472,"render_height":2416}',[Text.Encoding]::ASCII)
+        Write-Host 'Simulator: G2 comparison, requesting 2472x2416 per eye.'
+    }
+}
 else { [IO.Directory]::CreateDirectory($run) | Out-Null }
 Write-Host "Log: $log"
 if ($sim) { Write-Host 'To finish: press S in THIS console. Wait for the stopped message, then quit Detroit.' }
 $game=$null
 $change=$null
+$restoreFailed=$false
+$sessionError=$null
+# Do not let another launcher adopt the temporary values as its baseline
+# while the first game is starting or the previous one is restoring them.
+$created=$false
+$guard=[Threading.Mutex]::new($false,'Local\DetroitVR-GraphicsSession',[ref]$created)
+if (!$created) {$guard.Dispose();throw 'Another DetroitVR session is active. Wait for its console to close.'}
 try {
-    if ($SceneScale -eq 'Game' -and $native -and [IO.File]::Exists($graphics)) {
-        try {
-            $existing=(Read-DetroitSceneScale $graphics).Scale
-            if ($existing -gt 1) {$vars['DETROITVR_SCENE_PERCENT']=[string][Math]::Round(100*$existing)}
-        } catch {Write-Warning 'Could not read Detroit scene scale. Using standard atlas bounds.'}
+    if (Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue) {throw 'Detroit already started. No second launch.'}
+    $fresh=Get-DetroitGraphicsPlan $graphics $SceneScale -TemporarySdr:$TemporarySdr
+    if ($fresh.Blocked) {Write-Warning 'Detroit HDR was enabled during setup. Check your graphics settings.';exit 42}
+    if (![string]::Equals($plan.Source.Text,$fresh.Source.Text,[StringComparison]::Ordinal)) {
+        throw 'Detroit graphics changed during setup. Check the installation again.'
     }
-    $change=Start-DetroitSceneScale $graphics $SceneScale $run
+    if ($SceneScale -eq 'Game' -and $native -and $fresh.Source.Scale -gt 1) {
+        $vars['DETROITVR_SCENE_PERCENT']=[string][Math]::Round(100*$fresh.Source.Scale)
+    }
+    $change=Start-DetroitGraphics $fresh $run
     $startedUtc=[datetime]::UtcNow
     $game=[Diagnostics.Process]::Start($start)
     $seen=$false; $pair=$false; $taa=$false; $eyes=0; $paced=$false; $notice=$false; $checked=$false; $warnFrame=$false; $offset=0L; $partial=""; $stopping=$false; $stopped=$false; $warned=$false
@@ -855,6 +970,10 @@ try {
         if ($parts.Count -lt 2) {continue}
         $lines=@($parts[0..($parts.Count-2)])
         foreach ($entry in $lines) {
+            if ($entry -match 'Observed Vulkan swapchain ') {
+                $warning=Get-DetroitOutputWarning $entry $deliveryState
+                if ($warning) {Write-Warning $warning}
+            }
             if ($entry -match 'Native budget: requested=(\d+) selected=(\d+) heapMiB=(\d+) availableMiB=(\d+)') {
                 $budget='Native startup: {0}p requested, {1}p selected, {2} MiB available.' -f $Matches[1],$Matches[2],$Matches[4]
                 if ($Matches[1] -ne $Matches[2]) {Write-Warning $budget} else {Write-Host $budget}
@@ -976,10 +1095,26 @@ try {
     if (!$seen) { throw "Detroit exited before a runtime was confirmed. Check $log" }
     $failure=Get-DetroitExitIssue $game.ExitCode ([IO.Path]::GetDirectoryName($exe)) $startedUtc $terminalStereoLoss
     if ($failure) { throw "$failure Check $log" }
+} catch {
+    $sessionError=$_
 } finally {
-    if ($game) {$game.Dispose()}
-    if ($change) {
-        try {Restore-DetroitSceneScale $change}
-        catch {Write-Warning "Could not restore scene scale: $_ Original: $($change.Backup)"}
+    try {
+        if ($change) {
+            if (($game -and !$game.HasExited) -or (Get-Process DetroitBecomeHuman -ErrorAction SilentlyContinue)) {
+                throw 'Detroit is still running. Check settings after closing it.'
+            }
+            Restore-DetroitGraphics $change
+        }
+    } catch {
+        $restoreFailed=$true
+        Write-Warning "Could not restore temporary graphics: $_ Original: $($change.Backup)"
+    } finally {
+        if ($game) {$game.Dispose()}
+        $guard.Dispose()
     }
 }
+if ($restoreFailed) {
+    if ($sessionError) {Write-Warning $sessionError.Exception.Message}
+    exit 43
+}
+if ($sessionError) {throw $sessionError}

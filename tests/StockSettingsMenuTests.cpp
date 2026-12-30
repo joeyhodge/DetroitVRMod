@@ -212,11 +212,33 @@ int main(int argc, char** argv) {
     panel.update(input,StockFraming::Full);
     const auto rig=wait_image(panel,quality);
     require(panel.paint(rig,stereo,2,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),"rig options");
+    auto latest=rig;
+    input.controllers=2;
+    input.camera.cinema=3;
+    input.camera.pitch=-6;
+    for(auto page:{LiveControls::Page::Cinema,LiveControls::Page::Hands,LiveControls::Page::Bindings,LiveControls::Page::Choices}) {
+        input.page=page;
+        input.row=LiveControls::first_row(page);
+        input.pointer={int8_t(page),0,1};
+        panel.update(input,StockFraming::Full);
+        latest=wait_image(panel,latest);
+        require(panel.page(latest)==page && panel.paint(latest,stereo,2,VK_FORMAT_R8G8B8A8_UNORM,extent,scene),
+            "controller pages carry the matching pointer page in both eyes");
+        const auto mark=extent.width*(80+LiveControls::row_top+LiveControls::row_pitch-7)+128+620;
+        require(eyes[mark]==0xff379bff && eyes[n+mark]==eyes[mark],"right pointer region highlighted on both eyes");
+        if(argc==3 && std::string_view(argv[1])==(page==LiveControls::Page::Cinema ? "--cinema-preview" :
+            page==LiveControls::Page::Hands ? "--hands-preview" :
+            page==LiveControls::Page::Choices ? "--choices-preview" : "--bindings-preview")) {
+            require(panel.paint(latest,mono,1,VK_FORMAT_B8G8R8A8_UNORM,extent,scene),"motion preview");
+            preview(argv[2]);
+        }
+    }
+    input.pointer={};
     input.page=LiveControls::Page::Rendering;
     input.row=LiveControls::Row::RouteInfo;
     input.depth_option=true;
     input.requested={true,true,true};
-    auto prior=rig;
+    auto prior=latest;
     for(uint8_t route=0;route<3;++route) {
         stock_display_launch.store(route==2 ? StockDisplayLaunch::NativeHeadset :
             route==1 ? StockDisplayLaunch::Headset : StockDisplayLaunch::Off);

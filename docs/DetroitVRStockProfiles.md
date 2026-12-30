@@ -1,6 +1,7 @@
 # DetroitVR: settings and test controls
 
-The same Windows x64 package supports the verified Steam and Epic releases.
+We recommend Steam and a standard gamepad. The same Windows x64 package
+supports the tested Steam and Epic releases. Epic support is experimental.
 Both target your active PC OpenXR headset, SteamVR through OpenXR,
 a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
 Leave the headset off if the launcher reports delivery problems.
@@ -105,6 +106,26 @@ It cannot replace missing geometry. Cuts, pose jumps and misses still reset
 both eyes. If extra history allocation fails it uses the single-buffer
 path. Disable history on the Detail page if you see trails.
 
+For **Native** with Auto transfer, **Edge** uses a two-axis spatial
+filter independently inside each eye tile. **Reconstruct** also uses
+the same eye's previous frame when the camera, depth and GPU transfer
+match. Detroit's velocity pass can veto a history sample. A cut, missing
+depth or incompatible guide drops history; the spatial pass does not
+need a previous frame. These modes do not add render samples or raise
+Detroit's source resolution. Try Ultra (1440p), Game scene scale and
+100% XR scale with multiview off. Compare Edge first, then Reconstruct.
+If moving objects leave trails, use Edge. Return to Balanced if the
+extra GPU work affects delivery. WMR multiview still requires Balanced.
+Reconstruct slows recovery after a sustained GPU overrun. It can reduce
+the expansion above tile size to half, then a quarter, then zero before
+pausing history. This does not resize the game or change your field of view.
+
+For simulator comparisons only, `-SimulatorG2` requests 2472x2416 per
+eye in the isolated simulator settings. It does not emulate WMR optics,
+head tracking or controller hardware. Check the actual resolved size
+and `guidedPairs` in the session log rather than assuming every pair
+used history.
+
 **Distance detail** defaults to `Game`. `-Textures AF8` and `AF16` raise
 anisotropy up to the supported limit for repeating, linearly filtered
 mip chains that already use at least 2x anisotropy and have a bounded
@@ -159,7 +180,9 @@ swapchain resolution. Native still divides the width between two eyes.
 | Balanced (default) | `Desktop` | Desktop client size | Half the active scene width |
 | Quality | `1296` | 2304x1296 | 1152x1296 |
 | Ultra | `1440` | 2560x1440 | 1280x1440 |
+| Wide | `1512` | 2688x1512 | 1344x1512 |
 | Detail | `1620` | 2880x1620 | 1440x1620 |
+| Wide+ | `1728` | 3072x1728 | 1536x1728 |
 | Ultra+ | `1800` | 3200x1800 | 1600x1800 |
 | 4K test | `2160` | 3840x2160 | 1920x2160 |
 
@@ -178,7 +201,7 @@ For a 1920x1080 source, Quality shades about 44% more pixels and Ultra
 about 78% more. The cost depends on the scene and hardware. Step down if
 motion is less smooth. Keep headset scale fixed for comparisons.
 
-The last three tiers require device-local capacity / available budget of
+Detail, Ultra+ and 4K require device-local capacity / available budget of
 at least 6 GiB / 3840 MiB, 7 GiB / 4864 MiB or 10 GiB / 6656 MiB,
 respectively. DetroitVR selects a tier once at device creation. Check
 `Native budget:` for the result. Missing budget data caps these requests
@@ -186,8 +209,39 @@ at Ultra. This is headroom, not protection against later streaming loads.
 Ultra+ processes 56% more scene pixels than Ultra. Try Detail if camera
 motion or frame delivery suffers. Textures and resolve are independent.
 
+Wide requires 6 GiB / 3456 MiB; Wide+ requires 7 GiB / 4608 MiB.
+These two follow a separate ladder (Wide+ to Wide to Ultra), not the
+Ultra+ ladder. They preserve the aspect ratio and lens projection. With
+Reconstruct or FidelityFX, Wide keeps extra horizontal samples when the GPU
+budget requires reducing the resolved image. Wide multiview is simulator-only.
+Above Wide+ (3072x1728), the snapshot pool does not capture depth and
+velocity; use a smaller tier to test history.
+
+**GPU budget** is the share of a display period targeted for XR upload,
+not a limit on total game frame time. Start with Auto (18%). Quality
+(23%) spends more time on the resolve, and Performance (14%) starts
+Reconstruct or FidelityFX at a reduced size. These profiles require Adaptive,
+Reproject, Reconstruct or FidelityFX.
+
+**FidelityFX** is an experimental Native color resolve. Compare with
+Reconstruct first. Keep Auto transfer and disable the comfort vignette.
+It uses AMD FSR2 upsampling and accumulation with DetroitVR depth,
+velocity checks and per-eye history. It is not the full FSR2 SDK pipeline.
+See `fxPairs` for dispatched pairs and `fxFallback` for regular resolves
+when the inputs, budget or history are unsuitable. Camera cuts, moving
+edges and transparent effects can reject history. This is not frame generation.
+
+**Full-resolution HUD regions** is optional with Native Reconstruct or
+FidelityFX. It can replace up to four separate paired regions from the
+original eye tiles when the world resolve steps down. F6 reader mode
+prioritizes current-frame resolution during recognized marker draws
+if the GPU budget permits. Look for `hudComposite`, `hudPatches` and
+`dialogueHQ` in the log;
+zero is normal if already at full resolution or out of budget. This
+does not increase the source font resolution. To compare on WMR:
+
 ```powershell
-.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput 1440 -Textures AF16 -Resolve Reproject
+.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput 1512 -Textures Game -Resolve Reconstruct -PerformanceProfile Auto -FullHud
 ```
 
 The launcher checks for Vulkan surface scaling support. If preflight
@@ -208,10 +262,37 @@ The launcher chart includes up to 90 world intervals, not menus or pauses.
 Max XR handoff includes time spent handing the frame to the runtime after
 upload, not just GPU copy time.
 
+## Game HDR
+
+Use SDR in Detroit for Native, Synced, AFR and Mono. A detected headset
+and even a working desktop do not mean the game image can be copied.
+The VR path currently reads four 8-bit channels. Packed 10-bit game
+output (Vulkan format 58 or 64) is unsupported, even on an HDR monitor.
+**Diagnostics** shows the last observed game format and, on new logs,
+its color space separately. This is not the OpenXR eye format.
+
+**Check installation** and VR launch read the selected installation's
+`GRAPHIC_OPTIONS.VIDEO_OPTIONS.HDR` in `GraphicOptions.JSON`. If it is on,
+the launcher stops before starting Detroit. Turn HDR off in Detroit and
+save, or check **Graphics > Use SDR for this launch** and launch again.
+From PowerShell, for example:
+
+```powershell
+.\Launch.ps1 -Mode SteamVR -Stereo Synced -TemporarySdr -CheckOnly
+.\Launch.ps1 -Mode SteamVR -Stereo Synced -TemporarySdr
+```
+
+The checkbox is not saved. It changes only the game's HDR flag, only if
+on, and only for that run. It does not change Windows HDR, the driver or
+the headset, or convert HDR pixels. Check-only, detection and flat launch
+do not apply the override. If the flag is missing, save the game's graphics
+options in a flat run first. **Keep the console open until the game exits.**
+See restoration below, including recovery after a forced close.
+
 ## Scene scale
 
 Choose **Graphics > Scene scale** before launch or pass `-SceneScale` to
-`Launch.ps1`. **Game setting** (`Game`, the default) leaves Detroit's file
+`Launch.ps1`. **Game setting** (`Game`, the default) leaves the scale
 alone. The optional values are `110`, `120`, `125` and `150` (percent per
 axis). They apply to the next launch, not to a headset profile. The desktop
 launcher remembers the choice across renderers. Use **Game setting** to
@@ -234,15 +315,15 @@ In the log, compare `depthEye` and `colorEye` on `Native atlas base` lines.
 A positive `areaColor` in a submitted TAA window means the current-frame
 area program was submitted; shader creation alone is not sufficient.
 
-**Restoration:** An override backs up the selected installation's game settings in
-`runs/<session>/GraphicOptions.before.json` before changing only the numeric
-`GRAPHIC_OPTIONS.VIDEO_OPTIONS.RESOLUTION_SCALING` field. Leave the launch
-console open until Detroit exits. On normal exit the launcher puts the
-original number back unless you changed the scale during play. It preserves
-other settings. A forced launcher exit or power loss may prevent cleanup.
-If that happens, close Detroit, compare the backup with `GraphicOptions.JSON`
-in the game folder and restore just that number, not the whole file. A
-file check or headset probe never writes graphics settings.
+**Restoration:** Temporary SDR and scene scale share one backup in
+`runs/<session>/GraphicOptions.before.json`. Only the requested
+`HDR` and/or `RESOLUTION_SCALING` values under `GRAPHIC_OPTIONS.VIDEO_OPTIONS`
+are replaced. The console restores them after the game exits or if startup
+fails. It preserves unrelated changes and does not overwrite a scale you
+changed during play. A forced console close, power loss or unreadable
+settings file can prevent cleanup. Close Detroit, compare the backup with
+`GraphicOptions.JSON` in the selected game folder and restore just the
+affected settings, not the whole file.
 
 For local comparisons only, `-Mode Simulator -Stereo Native -SampleAtlas`
 requests up to five raw packed image samples in the run's simulator
@@ -259,6 +340,7 @@ the game, so adjust settings somewhere safe, such as the pause screen.
 | Action | Default |
 | --- | --- |
 | Open or close settings | Insert / tap both sticks together |
+| Toggle authored-camera leveling | F5 |
 | Toggle dialogue size for supported world prompts | F6 |
 | Open Rendering directly, or close it | F7 |
 | Open Headset from Rendering | F10 |
@@ -280,13 +362,113 @@ size (160% initially) on the Detail page. It affects all recognized prompt
 parts, not just text, until toggled off or Detroit loses focus. It does not
 recognize the start/end of a conversation. Inspection takes priority.
 
-**OpenXR controllers for settings (test)** is opt-in under Graphics, for one
-launch (`-MotionMenu`). Let both controllers return to neutral after startup
-or a focus change. Right stick click toggles settings, left click recenters.
-Use the right stick to navigate and right/left triggers for select/back. A
-supported right controller can pulse on menu input. These are settings
-controls, not game input or hand tracking. If the runtime does not supply
-actions, use the usual keyboard or gamepad shortcuts.
+## Tracked controllers
+
+Motion controller support is experimental. Both permissions are off by
+default and apply to one launch only. To start, open
+**Graphics** and check **OpenXR controllers for settings** (`-MotionMenu`).
+Leave **Also control Detroit** off to test just the menu. Connect and wake
+the controllers and release all buttons. Click the right stick to open
+or close DetroitVR settings; click the left stick to recenter.
+
+**Controllers on but not tracking?** Pause with the gamepad, release all
+inputs and refocus Detroit. Wake both controllers and give the OpenXR
+runtime a few seconds. Hands shows missing controllers or inactive poses.
+DetroitVR retries missing aim/grip spaces and clears pending controls on
+profile changes. If tracking is still missing, turn both controllers off
+and on once while Detroit stays open. Wait for PC VR tracking, refocus
+Detroit, then click the right stick to test settings. Keep a gamepad
+available. Check both opt-ins again next launch.
+
+Aim at a row on the settings quad. The dot marks the end of the ray.
+The orange underline indicates the
+target. On the left or right end of a row, pull the trigger to decrease or
+increase; in the middle, pull to activate or reset. Use the first row ends
+to change pages. The other trigger goes back. Use the right stick to move
+or edit, even if the menu ray is unavailable. **Hands > Menu ray** selects
+right (default), left, or stick only. With stick only, right trigger selects.
+The pointer targets the DetroitVR settings layer, not desktop windows.
+If settings are drawn directly on a scene with no quad, use stick navigation.
+
+**Also control Detroit** (`-MotionPlay`, includes settings) enables
+experimental keyboard/mouse input while Detroit is in the foreground.
+With DetroitVR settings closed, use these controls on Detroit's own
+main, Chapters and pause panels:
+
+- Move **either stick** to show and steer the cursor. Small tilts give
+  fine control. After five seconds of inactivity, move again before clicking.
+- Or hold the **right grip** and point at the panel. The dot tracks the
+  aiming direction; off-panel rays cannot click. Release to resume sticks.
+- **Right trigger** clicks at the dot. Hold and move to drag. **Left
+  trigger** sends Back (Esc). The dot turns orange during a click.
+- These are the defaults. **Hands > Menu ray > Left** swaps the pointing
+  grip and the two menu triggers. **Stick only** disables grip aiming.
+  Gameplay bindings do not change menu bindings.
+
+Keep the game window visible and unobstructed. Release controls when
+switching between menus and gameplay, after a recenter or when returning
+to the game. The dot is drawn on the XR panel, not added to the monitor.
+Some loading screens and videos also use a panel; avoid pressing triggers
+there unless you intend to send a click or Esc. Keep the keyboard or
+gamepad handy. Avoid using the same control on two devices at once.
+
+Live **3D gameplay** requires both tracked controllers and the game's
+standard keyboard/mouse bindings.
+
+| Physical control | Default in a live 3D scene |
+| --- | --- |
+| Left stick | Walk using eight WASD directions |
+| Right stick | Look using relative mouse movement |
+| Left trigger | Switch camera (Ctrl) |
+| Right trigger | Hold left mouse; move the hand in the direction of the prompt, then release |
+| Left grip | Shift |
+| Right grip | Hold right mouse to investigate. Rotate the controller from the starting direction to move the cursor |
+| X / Y / B / A | Dialogue 1 / 2 / 3 / 4 respectively (top keyboard number row) |
+| Frame left D-pad left / right / up / down | Q / E / F / Space, with the Valve Frame profile |
+| Frame left View | Tab (exit context), with the Valve Frame profile |
+
+For **Quest Touch, Touch Plus and Touch Pro**, X/Y are on the left and
+A/B are on the right. **Steam Frame** has all four on the right. Index
+uses left A/B in place of X/Y. These are OpenXR suggested bindings, not
+gamepad emulation. The game shows keyboard prompts. If SteamVR is using
+a compatibility profile, check its controller layout. Profiles that do
+not expose spare buttons can use the stick option below.
+
+Open **Choices** in the headset settings to remap X/Y/A/B independently
+to a number, Q/E, WASD, F, Tab, Space or Off. **S** is also left stick
+back with the default walking hand. For a Q + S prompt, for example,
+assign Q to a grip and pull the walk stick back while holding that grip.
+To keep all four dialogue numbers without face buttons, assign **Choices**
+to a grip or trigger on **Bindings**. Hold it with the look stick centred,
+then tilt left/up/right/down for X/Y/B/A. Centre the stick before changing
+choices or looking again. A held choice sends one key down until release,
+not a stream of taps. The mapping is shared with the face buttons.
+
+An investigation movement is **relative**, not an absolute hit test against
+game objects. While holding the right grip, pull the trigger to use/drag.
+Releasing the trigger re-anchors the pointing direction. The game decides
+whether the interaction succeeded. No virtual gamepad, visible in-world
+hands, automatic QTEs or changes to game files are involved.
+
+On **Hands**, change the walking hand, deadzone, look speed, vertical
+inversion and vibration. On **Bindings**, each trigger and grip can be
+Off, Use/drag, Inspect, Camera, Shift, a keyboard binding or Choices.
+Setting a gesture gain to
+zero leaves its button active. Feedback marks menu actions, button presses
+and crossing the gesture threshold, **not** an in-game success report.
+Zero vibration disables it. Choices persist per profile without turning
+on controller permissions at the next launch. Keep older packages separate:
+custom bindings and cinematic adjustments use a newer profile format.
+
+If a hand loses tracking, Detroit loses focus, settings open, or fresh
+game images stop arriving, release both hands' controls before resuming.
+If controllers are not available, keyboard and gamepad shortcuts still work.
+Suggested profiles include Microsoft motion controllers, HP when the runtime
+offers the extension, Oculus Touch, optional Touch Plus, Touch Pro and
+Valve Frame when advertised by the PC OpenXR runtime, Index, Vive wands (menu and trackpad)
+and Khronos Simple (menu and select only). Availability and haptics depend
+on the active PC runtime. These are tracked controller poses, not optical
+finger tracking.
 
 ## Pages
 
@@ -324,7 +506,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
   Shortcuts and stats are shared between the three slots, not between runtimes.
 - **Rendering:** Hold F7 briefly with Detroit
-  focused. Or from the first row of Quick settings press Left five times, or press F10
+  focused. Or from Quick settings press F10
   four times. The Route status row lets you inspect AFR, synchronized
   sequential and native status. It does **not** change rendering method.
   Desktop (in AFR: left eye or alternating engine
@@ -334,7 +516,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   These options are shared by all three slots in the profile. Pair stats changes immediately.
   This page requires the stock AFR profile with safe defaults and a writable
   preference path. A preference cannot enable an unavailable shader option.
-- **Headset:** From Rendering press F10, or go left four times from the first Quick row.
+- **Headset:** From Rendering press F10.
   Shows runtime, headset, Vulkan binding, channel order, allocated targets
   and profile. Display Hz comes from the runtime if available; otherwise XR
   cadence uses the predicted display period. Neither is the game's frame rate.
@@ -344,12 +526,13 @@ actions, use the usual keyboard or gamepad shortcuts.
   Detroit's render resolution or menus. A non-default setting uses an extra
   blit, so smaller is not necessarily faster. The runtime's maximum sizes
   still apply. Try 100% first.
-- **Motion / inset:** From Headset press F10, or go left three times from the first
-  Quick row. Start with all controls off. Horizon assist reduces small authored
+- **Motion / inset:** From Headset press F10. Start with all controls off.
+  Horizon assist reduces small authored
   banks about the chosen up axis (Y or Z); leave it off if the shot tilts the
   wrong way. Damping reduces small game-camera movements, tapering out by
   6 cm or 3 degrees. It does not smooth your tracked head pose. Vignette
-  dims the edges only with Balanced, Clarity, Adaptive, Reproject or Temporal resolve. In Full lens,
+  dims the edges with Balanced, Clarity, Adaptive, Reproject, Temporal,
+  Edge, Reconstruct or FidelityFX. Leave it off for guided history. In Full lens,
   try one step of HUD or subtitle inset if the outer edges are hard to see.
   Each step shrinks that screen-space group by 5% of its starting width;
   it does not move world markers or affect the game controls.
@@ -359,7 +542,7 @@ actions, use the usual keyboard or gamepad shortcuts.
   in both views. Extra inspection zoom increases recognized prompts while
   holding LB or right-click, capped at 200% including the reading zoom.
   HUD plane adjusts the Full lens reading plane from 180 to 300 cm.
-- **Rig:** From Detail press F10, or go left once from Quick. Side and
+- **Rig:** From Detail press F10. Side and
   dolly offsets add to the normal camera controls. These can clip into
   scenery or the player model; they are not a first-person head attachment.
   Yaw assist adds or subtracts a small angle near center. The bump filter
@@ -374,13 +557,23 @@ actions, use the usual keyboard or gamepad shortcuts.
   or guarantee clearance for each eye. All modes keep head rotation and
   eye separation. Set Off to restore unrestricted lean. The limits also
   apply to manual position offsets.
-  Press F10 again for Quick.
+- **Cinema:** F5 toggles leveling (starts at 2/3). The effect reduces
+  game-camera roll and pitch and softens brief pans. Steep overhead views
+  fade out of leveling. It operates on the authored rig, not the physical
+  head pose. It does not detect cutscenes; toggle it off when the shot ends.
+  Pitch trim is independent (+ looks up, 2 degrees per step). The height,
+  side, forward and guard controls edit the same values as Camera and Rig.
+  These offsets apply to all 3D scenes until reset; try 1 cm at a time.
+  Reset these controls does not change Dolly, Horizon assist or world scale.
+- **Hands / Bindings / Choices:** From Cinema press F10 once, twice or three
+  times. See [Tracked controllers](#tracked-controllers). F10 from Choices returns
+  to Quick.
 
 ## Desktop profiles
 
 **Camera** includes Seated, Standing, Cinema and Close-up starting points.
-These change camera and framing without resetting your text adjustments.
-Cinema uses Fitted, damping and a light vignette. Close-up moves forward
+These change the camera without resetting your framing or text adjustments.
+Cinema uses damping and a light vignette. Close-up moves forward
 10 cm; it does not follow a character's head. Apply presets manually, not
 automatically at a cut. **HUD & text** previews a reference lens, not an
 exact reproduction of your headset optics.
@@ -391,6 +584,8 @@ The launcher refuses to replace changed or unreadable headset preferences.
 `Desktop.ini` (Steam) and `Desktop-Epic.ini` store launch choices only.
 `Installation.ini` stores the edition and optional manual path. The shortcuts
 ignore those files. Keep the previous build and preferences together.
+Custom face buttons and extended bindings use version 12. r178 can read
+older preferences; do not copy version 12 preferences back to r173.
 r163 reads prior headset preferences. It writes version 9 for Shot guard,
 8 for a custom dialogue size or dialogue shortcut, and 7 for Native HUD
 plane prompts, including saved slots. Keep newer preferences in this
@@ -423,14 +618,22 @@ it cannot prove a particular word was visible in both eyes.
 
 ## Persistence and diagnostics
 
-The launchers opt in through `DETROITVR_PREFERENCES`. Changes to current values
-are automatically saved even without saving a preset. Look beside `Launch.ps1`
+**3D starts in Full lens.** F8, in-game framing changes and loading a
+slot in VR affect only that session. Saving a slot still captures the live
+view. To start letterboxed intentionally, select **HUD & text > Startup
+3D framing** in the desktop launcher, or load a saved slot there. The
+Launch page offers **Use Full lens** to switch back. Older profiles
+start Full lens regardless of their last F8 state; their slots are kept.
+This does not change panels for menus or prerecorded video.
+
+The launchers opt in through `DETROITVR_PREFERENCES`. Other persistent
+settings are automatically saved even without saving a preset. Look beside `Launch.ps1`
 for `Preferences-XR-<model ID>.ini`, `Preferences-WMR.ini` or `Preferences-Simulator.ini`.
 Epic uses `Preferences-Epic-` instead of `Preferences-` and logs in `runs\Epic-*`.
 The model ID groups runtime name, vendor and model, not hardware serial numbers.
 OpenXR and SteamVR launchers share a profile if they reach the same runtime
 and model. A new profile can inherit the old `Preferences-OpenXR.ini` on first use.
-`Start-WMR` and `Start-Simulator` keep their existing files and skip preflight.
+`Start-WMR` and `Start-Simulator` keep their existing files and skip the headset probe.
 These are separate, versioned files, not overrides of `detroitvr.toml` or game
 settings. A malformed file is ignored and not overwritten. To reset everything
 for one profile, exit Detroit and rename just its preferences file.

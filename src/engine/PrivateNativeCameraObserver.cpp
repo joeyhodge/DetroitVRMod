@@ -550,6 +550,7 @@ bool display_frame(uint64_t frontend, uint32_t& cpu_frame) {
 // multisample resolve also call parts of this path, but are not eye pairs.
 thread_local uint64_t display_manager{};
 uint64_t display_update(uint64_t manager) {
+    DVR_ZONE("Detroit display update");
     auto& o=*active.load(std::memory_order_acquire);
     struct Restore {
         uint64_t previous;
@@ -625,6 +626,7 @@ uint64_t repeat_display(Observer& o,uint64_t base,uint64_t frontend,uint64_t set
 }
 
 uint64_t display_views(uint64_t frontend,uint64_t settings) {
+    DVR_ZONE("Detroit display views");
     auto& o=*active.load(std::memory_order_acquire);
     const auto caller=reinterpret_cast<uint64_t>(_ReturnAddress());
     const auto base=reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));

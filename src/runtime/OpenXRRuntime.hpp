@@ -116,7 +116,7 @@ public:
         mark.subtitle.store(pair,std::memory_order_release);
     }
     // The held input never selects a camera or a layer.
-    uint32_t stock_motion_keys() const noexcept override { return m_motion.controls(); }
+    void stock_motion_input(LiveControls::Input& input) const noexcept override {m_motion.read(input);}
     void stock_inspection_input(bool held) noexcept override {
         m_stock_rmb.store(held,std::memory_order_relaxed);
     }
@@ -135,6 +135,7 @@ public:
         } while(requested!=old && !m_stock_camera.compare_exchange_weak(old,requested));
         if(input.hud_controls)
             m_stock_hud_tuning.store(input.effective_hud(),std::memory_order_relaxed);
+        m_dialogue_reader.store(input.reader && !input.inspect,std::memory_order_relaxed);
         if(input.detail.valid()) m_detail.store(input.detail,std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
         const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
@@ -146,6 +147,7 @@ public:
             if(input.menu_open) m_stock_menu_opens.fetch_add(1,std::memory_order_relaxed);
             m_settings_open_serial.fetch_add(1,std::memory_order_relaxed);
         }
+        m_motion.configure(input,m_settings_open_serial.load(std::memory_order_relaxed));
         StockPerformance values{};
         HeadsetInfo device{};
         if(measure || (input.menu_open && input.page==LiveControls::Page::Rendering)) {
@@ -242,6 +244,8 @@ private:
         std::vector<XrSwapchainImageVulkan2KHR> images{};
     };
     struct StockReadback {
+        reconstruction::Inputs guides;
+        reconstruction::FenceBatch producers;
         std::shared_ptr<gpu::Lane> lane;
         std::array<std::shared_ptr<gpu::Lane>,2> spares;
         bool gpu_copy{},export_atlas{};
@@ -422,7 +426,24 @@ private:
     XrSession m_session{XR_NULL_HANDLE};
     XrSpace m_local_space{XR_NULL_HANDLE};
     XrSpace m_view_space{XR_NULL_HANDLE};
+#ifdef DETROITVR_TESTING
+    // Exercise controller routing in the isolated simulator without ever
+    // handing a keyboard/mouse event to the actual desktop.
+    struct TestOutput {
+        static HWND foreground() noexcept {return HWND_MESSAGE;}
+        bool start() noexcept {return true;}
+        void stop() noexcept {}
+        bool post(motion::Command cmd,HWND target) noexcept {return !cmd.active() || target==foreground();}
+    };
+    SessionActions<TestOutput> m_motion{};
+#else
     StockXrActions m_motion{};
+#endif
+    bool m_hp_controller{};
+    ExtraControllerProfiles m_controller_profiles{};
+    void sample_controllers(const XrFrameState&) noexcept;
+    motion::Content controller_content() const noexcept;
+    void controller_surface(bool world,XrTime time,const XrCompositionLayerQuad* quad) noexcept;
     XrSessionState m_session_state{XR_SESSION_STATE_UNKNOWN};
     XrEnvironmentBlendMode m_environment_blend_mode{
         XR_ENVIRONMENT_BLEND_MODE_OPAQUE};
@@ -603,6 +624,7 @@ private:
     bool stock_world_active(const ScheduledCameraFrame&) const noexcept;
     bool defer_stock_deadline_locked();
     bool renew_idle_stock_tick(std::chrono::steady_clock::time_point now) noexcept;
+    bool restart_stock_tick_locked(std::chrono::steady_clock::time_point now) noexcept;
     void observe_display_clock(const XrFrameState&) noexcept;
     XrTime stock_tracking_time(std::chrono::steady_clock::time_point) const noexcept;
     bool reserve_stock_render_locked(ScheduledCameraFrame&) noexcept;
@@ -635,6 +657,7 @@ private:
     std::atomic<CameraRequest> m_stock_camera{};
     std::atomic<StockDetail> m_detail{};
     std::atomic<StockHudTuning> m_stock_hud_tuning{};
+    std::atomic_bool m_dialogue_reader{};
     std::atomic_bool m_stock_rmb{};
     std::atomic_bool m_stock_menu_requested{};
     std::atomic_bool m_performance_requested{},m_last_settings_visible{};
@@ -685,6 +708,7 @@ private:
         std::chrono::steady_clock::time_point now) const noexcept;
     StockSettingsMenu m_stock_menu;
     StockSettingsMenu::Snapshot m_uploaded_menu;
+    motion::Reticle m_uploaded_reticle{};
     bool m_uploaded_settings_only{};
     std::atomic_uint64_t m_settings_open_serial{};
     uint64_t m_settings_anchor_serial{},m_settings_anchor_epoch{};
@@ -757,6 +781,7 @@ private:
         PFN_vkEndCommandBuffer end_command_buffer{};
         PFN_vkCmdPipelineBarrier cmd_pipeline_barrier{};
         PFN_vkCmdCopyImageToBuffer cmd_copy_image_to_buffer{};
+        PFN_vkCmdCopyBuffer cmd_copy_buffer{};
         PFN_vkCmdCopyBufferToImage cmd_copy_buffer_to_image{};
         PFN_vkQueueSubmit queue_submit{};
         PFN_vkQueueWaitIdle queue_wait_idle{};
@@ -902,8 +927,10 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
+        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{};
+        uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
-        uint64_t idle_renewals{},gpu_naps{},gpu_hits{};
+        uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};
         uint64_t delivery_no_render{},delivery_bad_clock{},delivery_pose_old{},delivery_pose_ahead{},delivery_wall_expired{};
@@ -958,12 +985,17 @@ private:
         // These stamps belong to the allocation, not just an image index.
         // A resize or a different XR reservation must invalidate either eye.
         struct StagedEye {
+            reconstruction::Camera camera{};
+            uint32_t guidance{};
             std::shared_ptr<gpu::Lane> lane;
             gpu::Shot shot{};
             uint64_t schedule{}, pair{};
             VkRect2D scene{};
             VkExtent2D world_depth{},world_color{};
             StockEyeContinuity::Lighting lighting{};
+            stock_regions::Pair hud{},mirror{};
+            stock_regions::Clips clips{};
+            bool dialogue{};
             StockEyeContinuity::Grid sample{};
             size_t sampled{};
             bool menu_painted{};

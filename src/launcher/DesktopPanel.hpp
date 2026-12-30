@@ -108,6 +108,15 @@ struct Panel {
             at(24,height/u-40);label(DETROITVR_SERIES "   /   WINDOWS X64",12);
         }
     }
+    void sdr_option() {
+        if(app.hdr_blocked) label("DETROIT HDR DETECTED",14,gold);
+        ui::Checkbox("Use SDR for this launch",&app.choice.temporary_sdr);
+        if(app.choice.temporary_sdr)
+            hint("Temporarily turns off HDR in Detroit only. Keep the console open until the game exits to restore it.");
+        else if(app.hdr_blocked)
+            hint("10-bit game output can leave the headset black. Turn HDR off in Detroit or use SDR once.");
+        else ui::SetItemTooltip("For games with HDR enabled. Windows HDR and your headset settings stay unchanged.");
+    }
     void launch() {
         auto& c=app.choice;
         const float select_w=available()-166*u;
@@ -133,6 +142,7 @@ struct Panel {
         ui::SetItemTooltip("Open Steam or Epic if needed. You handle sign-in. No client starts during checks.");
         ui::EndDisabled();
         if(app.select_required) {hint("Select a store above or browse to the original executable.");return;}
+        if(app.hdr_blocked || c.temporary_sdr) sdr_option();
         if(!app.install.dir.empty()) {
             const auto dir=app.install.dir.u8string();
             hint(reinterpret_cast<const char*>(dir.c_str()));
@@ -174,7 +184,7 @@ struct Panel {
             if(i) ui::SameLine();
             auto p=ui::GetCursorScreenPos();
             const ImVec2 end{p.x+w,p.y+118*u};
-            if(ui::InvisibleButton(names[i],{w,118*u},ImGuiButtonFlags_EnableNav)) c.stereo=i;
+            if(ui::InvisibleButton(names[i],{w,118*u},ImGuiButtonFlags_EnableNav)) c.select_renderer(i);
             bool on=c.stereo==i;
             const ImU32 ink=on ? sea : muted;
             dl->AddRectFilled(p,end,on ? selected : ui::IsItemHovered() ? hover : tile,8*u);
@@ -198,6 +208,14 @@ struct Panel {
             "One eye per update. Moving subjects can differ slightly between eyes.");
         space(3);ui::Separator();space(0);
         label("OUTPUT");
+        auto& framing=app.profile.value.current.framing;
+        if(app.profile.writable && framing!=StockFraming::Full) {
+            ui::AlignTextToFramePadding();
+            ui::TextColored(ui::ColorConvertU32ToFloat4(gold),"3D starts letterboxed: %s",
+                framing==StockFraming::Fitted ? "Fitted" : "Wide");
+            ui::SameLine();
+            if(ui::Button("Use Full lens")) framing=StockFraming::Full;
+        }
         ui::Text("%s transfer     /     %s resolve     /     %u%% XR scale",transfers[c.transfer],resolves[c.resolve],
             unsigned(app.profile.value.rendering.eye_scale));
         if(c.large_native()) ui::Text("Native output request: %sp   /   %s per eye",nativeOutputs[c.output],
@@ -256,6 +274,7 @@ struct Panel {
             ui::SetNextItemWidth(260*u);ui::Combo("Mono UI",&c.mono_ui,compositions,2);
             hint("Menus and settings only. Subtitles and prompts stay in the centered game view.");
         }
+        sdr_option();
         scene_resolution();
         transfer_and_quality();
     }
@@ -263,11 +282,13 @@ struct Panel {
         auto& c=app.choice;
         if(c.stereo==1) {
             constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440",
-                "Detail  /  2880 x 1620","Ultra+  /  3200 x 1800","4K test  /  3840 x 2160"};
+                "Detail  /  2880 x 1620","Ultra+  /  3200 x 1800","4K test  /  3840 x 2160",
+                "Wide  /  2688 x 1512","Wide+  /  3072 x 1728"};
             static_assert(std::size(outputs)==std::size(nativeOutputs));
             ui::SetNextItemWidth(260*u);ui::Combo("Native output",&c.output,outputs,int(std::size(outputs)));
             if(c.large_native()) {
                 ui::Text("Requested per eye: %s",perEye[c.output]);
+                if(c.output>=6) hint("Wide prioritizes horizontal detail under adaptive load. Use Reconstruct or FidelityFX. Camera FOV stays unchanged.");
                 if(c.output>2) hint("Experimental. The startup memory check may select a lower tier. Return to Ultra if motion stutters.");
                 hint("Needs 100% resolution scaling in Detroit. Desktop size stays the same. Check Diagnostics for actual resolution.");
             }
@@ -280,16 +301,21 @@ struct Panel {
         ui::EndDisabled();
         if(!c.large_native()) hint(c.scene ? "Renders more samples before downscaling. Temporarily edits GraphicOptions.JSON. Keep the console open until Detroit exits to restore the scale." :
             "Uses Detroit's own render resolution. Try 110% or 120% to reduce shimmer on distant edges at higher GPU cost.");
-        ui::Checkbox("OpenXR controllers for settings (test)",&c.motion_menu);
-        if(c.motion_menu) hint("One launch. Stick clicks: left recenter, right menu. Right stick to navigate; triggers: right select, left back. No game input.");
+        ui::Checkbox("OpenXR controllers for settings",&c.motion_menu);
+        if(c.motion_menu) {
+            ui::Checkbox("Also control Detroit (experimental)",&c.motion_play);
+            hint(c.motion_play ?
+                "One launch. Sends keys and mouse to focused Detroit. Game menus: move a stick or hold right grip to aim. Right trigger clicks, left goes back. Right stick click opens settings." :
+                "DetroitVR settings only. Click right stick to open, left to recenter. Aim and trigger to select. No game input.");
+        } else c.motion_play=false;
         if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
-            ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview);
+            ui::Checkbox("Native 2.1  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
             if(c.runtime==2) hint(c.can_multiview() ?
                 "One WMR launch. Use 100% game scaling. Quality and Ultra require an exact target match; other passes stay Native." :
                 "WMR needs Desktop through Ultra, Game setting, Auto transfer and Balanced color resolve.");
-            else hint(!c.can_multiview() ? "Use Game setting and Balanced, Quality or Ultra." :
+            else hint(!c.can_multiview() ? "Use Game setting with Desktop through Ultra, or a Native Wide profile." :
                 "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
         }
     }
@@ -298,8 +324,13 @@ struct Panel {
         space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
-        ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,int(std::size(resolves)));
-        if(c.resolve==4 || c.resolve==6) {
+        ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,c.stereo==1 ? int(std::size(resolves)) : 7);
+        if(c.resolve==4 || c.resolve==6 || c.resolve>=8) {
+            ui::SetNextItemWidth(200*u);ui::Combo("GPU budget",&c.budget,budgets,int(std::size(budgets)));
+            if(c.resolve>=8) {
+                ui::Checkbox("Full-resolution HUD regions",&c.full_hud);
+                if(c.full_hud) hint("Uses extra GPU time for current-frame text on reduced world frames. Requires compatible eye buffers.");
+            }
             ui::SetNextItemWidth(200*u);ui::Combo("Budget reference (Hz)",&c.rate,rates,int(std::size(rates)));
             hint("Controls GPU time available for filtering. Does not change the headset refresh rate.");
         }
@@ -309,7 +340,10 @@ struct Panel {
         if(c.texture) hint("Only bounded repeat samplers already using AF. Leave at Game filters if the panel darkens.");
         hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
             "Prefers shared GPU buffers with automatic fallback to host memory.");
-        hint(c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
+        hint(c.resolve==9 ? "Experimental: AMD FSR2 kernels with DetroitVR history. Needs Auto transfer, motion and depth. Otherwise uses Reconstruct." :
+            c.resolve==7 ? "Native: reconstruct both dimensions with edge-aware filtering. No history." :
+            c.resolve==8 ? "Native test: depth-guided reconstruction on direct GPU transfers. Falls back to spatial filtering." :
+            c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
             c.resolve==1 ? "Native width reconstruction only. No effect on other modes." :
             c.resolve==2 ? "Same-eye stabilization only. History resets at camera cuts." :
             c.resolve==4 ? "Adaptive sheds history under sustained XR upload pressure." :
@@ -335,7 +369,7 @@ struct Panel {
         ui::Checkbox("Show pair statistics in headset",&p.performance);
         hint("XR scale leaves desktop resolution alone. 100% avoids an extra resize where supported. F7, then F10 shows live timing in VR.");
         auto& d=p.current.detail;
-        ui::BeginDisabled(c.resolve==1 || c.resolve==3);
+        ui::BeginDisabled(c.resolve==1 || c.resolve==3 || c.resolve==7);
         int sharp=d.sharp, history=d.stability;
         ui::SetNextItemWidth(205*u);
         if(ui::Combo("Sharpening",&sharp,"Use preset\0Off\0Mild\0Clarity\0Strong\0")) d.sharp=int8_t(sharp);
@@ -361,7 +395,7 @@ struct Panel {
             if(i) ui::SameLine();
             if(ui::Button(presets[i])) apply(p,Preset(i));
         }
-        hint("Cinema uses a fitted window. Close-up moves the camera 10 cm forward; it is not character head tracking.");
+        hint("Cinema adds damping and a light vignette without changing framing. Close-up moves the camera 10 cm forward.");
         slider("World scale",cam.world,-4,5,100,5,"%d%%%%");
         slider("Head translation",cam.travel,-5,2,100,10,"%d%%%%");
         slider("Vertical offset",cam.height,-10,10,0,1,"%+d cm");
@@ -379,6 +413,9 @@ struct Panel {
         int axis=cam.horizon;
         ui::SetNextItemWidth(260*u);
         if(ui::Combo("Horizon assist",&axis,"Off\0Y up\0Z up\0Cinema Y\0")) cam.horizon=int8_t(axis);
+        slider("Cinematic leveling (F5)",cam.cinema,0,3);
+        slider("Pitch trim",cam.pitch,-6,6,0,2,"%+d deg");
+        hint("F5 reduces authored roll and pitch until toggled off. Pitch trim and offsets apply to all 3D shots, not headset tracking.");
         slider("Game camera damping",cam.damping,0,3);
         slider("Vignette",cam.vignette,0,3);
         hint("Yaw assist adds a small turn near center. Damping and bump filtering affect the game rig, not head tracking. Vignette needs a temporal preset.");
@@ -391,8 +428,9 @@ struct Panel {
         label("READING & INVESTIGATION");
         int framing=int(p.framing);
         ui::SetNextItemWidth(260*u);
-        if(ui::Combo("3D framing",&framing,"Full lens\0Fitted\0Wide\0")) p.framing=StockFraming(framing);
-        if(framing) hint("HUD adjustments below affect Full lens only.");
+        if(ui::Combo("Startup 3D framing",&framing,"Full lens\0Fitted\0Wide\0")) p.framing=StockFraming(framing);
+        hint(framing ? "Starts letterboxed. HUD adjustments below affect Full lens only." :
+            "Full lens fills the headset in 3D. F8 only changes the current session.");
         if(available()>=690*u) {
             const auto origin=ui::GetCursorScreenPos();
             const float side=185*u;
@@ -504,6 +542,16 @@ struct Panel {
             const auto file=report.log.parent_path().filename().u8string();
             hint(reinterpret_cast<const char*>(file.c_str()));
         }
+        if(report.output.format>0) {
+            ui::Text("Last game output: Vulkan format %d",report.output.format);
+            if(report.output.color_space>=0) {
+                ui::SameLine();ui::Text(" /  Color space %d",report.output.color_space);
+            }
+            if(report.output.packed_10bit()) {
+                label("UNSUPPORTED 10-BIT GAME OUTPUT",14,gold);
+                hint("Disable HDR in Detroit or select Graphics > Use SDR for this launch. Headset detection alone does not test image delivery.");
+            }
+        }
         if(report.panelCount) {
             ui::Text("Menu: %d source checks   /   peak channel %d of 255",report.panelCount,report.panelPeak);
             if(report.panelPeak<=12) hint("Only dark panel samples. A loading fade can do this; check again at the menu.");
@@ -561,6 +609,15 @@ struct Panel {
             if(s.vram_mib) ui::Text("Device-local usage %d MiB",s.vram_mib);
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
+            if(s.edge) {
+                ui::Text("Edge %d     Depth %d     Velocity %d     History %d",s.edge,s.depth,s.velocity,s.guided);
+                ui::Text("HUD %d     Composited %d     Reader %d     Mirrors %d",s.hud,s.composite,s.reader,s.mirror);
+                if(s.patches) ui::Text("Full-resolution HUD patches per eye: %d",s.patches);
+                if(s.fx || s.fx_fallback)
+                    ui::Text("FidelityFX pairs %d     Fallback %d",s.fx,s.fx_fallback);
+                hint("Last 3D sample. History may be rejected on individual pixels, camera cuts or missing depth.");
+            }
+            if(s.restarts) ui::Text("Fresh camera reservations after an idle gap: %d",s.restarts);
             if(s.targets) {
                 ui::Text("Pose target lag p50: %d ms before / %d ms after    Adjusted %d of %d",
                     s.base_ms,s.lag_ms,s.advanced,s.targets);

@@ -1,5 +1,7 @@
 #pragma once
 #include "runtime/StockFraming.hpp"
+#include "common/StockReconstruction.hpp"
+#include "common/StockRegions.hpp"
 #include <vulkan/vulkan.h>
 #include <algorithm>
 #include <array>
@@ -13,7 +15,7 @@ struct EyePose {
     std::array<float,3> position{};
     std::array<float,4> orientation{0,0,0,1};
     bool operator==(const EyePose&) const = default;
-    bool near_pose(const EyePose& old) const noexcept {
+    bool near_pose(const EyePose& old,bool guided=false) const noexcept {
         float distance{},a{},b{},dot{};
         for(size_t i=0;i<position.size();++i) {
             const float d=position[i]-old.position[i];
@@ -24,8 +26,8 @@ struct EyePose {
             a+=q*q;b+=p*p;dot+=q*p;
         }
         // 5 mm / 0.5 degrees. q and -q describe the same orientation.
-        return distance<=0.005f*0.005f && std::abs(a-1.f)<0.002f && std::abs(b-1.f)<0.002f &&
-            dot*dot>=0.99998096f*a*b;
+        return distance<=(guided ? .08f*.08f : .005f*.005f) && std::abs(a-1.f)<0.002f && std::abs(b-1.f)<0.002f &&
+            dot*dot>=(guided ? .99240388f : .99998096f)*a*b;
     }
 };
 
@@ -36,14 +38,14 @@ struct Shot {
     std::array<float,8> fov{};
     std::array<EyePose,2> eyes{};
     bool operator==(const Shot&) const = default;
-    bool follows(const Shot& old) const noexcept {
+    bool follows(const Shot& old,bool guided=false) const noexcept {
         if(!session || !space || !camera || !generation || !cut || !swapchain || !schedule || !first ||
            last<first || last-first>1 || old.last<old.first || last-first!=old.last-old.first ||
            schedule<=old.schedule || schedule-old.schedule!=1 || first<=old.last || first-old.last!=1 ||
            old.display<=0 || display<=old.display || display-old.display>65'000'000) return false;
         return session==old.session && space==old.space && camera==old.camera && generation==old.generation &&
             cut==old.cut && swapchain==old.swapchain && tuning==old.tuning && fov==old.fov &&
-            eyes[0].near_pose(old.eyes[0]) && eyes[1].near_pose(old.eyes[1]);
+            eyes[0].near_pose(old.eyes[0],guided) && eyes[1].near_pose(old.eyes[1],guided);
     }
 };
 
@@ -52,6 +54,20 @@ struct Shape {
     uint32_t vignette{},clarity{};
     uint32_t motion{},weight{},contrast{},strip[2]{};
     uint32_t native_light{};
+    uint32_t dst_height{},out_stride{},guidance{},reserved{};
+    stock_regions::Pair hud{},mirror{},prior_hud{},prior_mirror{};
+    uint32_t full_width{},full_height{};
+    stock_regions::Pair overlay{};
+    uint32_t rows() const noexcept {return dst_height ? dst_height : height;}
+    uint32_t spacing() const noexcept {return dst_height ? out_stride : stride;}
+    bool extend(uint32_t limit,VkDeviceSize capacity,bool depth) noexcept {
+        if(!width || !height || !stride || dst_width<width || !pitch || !limit || capacity%4 ||
+           capacity>64ull*1024*1024) return false;
+        const auto y=std::max(height,std::min(limit,height*2));
+        if(uint64_t(y)*dst_width+(depth ? stride/2u : 0u)>capacity/4) return false;
+        dst_height=y; out_stride=uint32_t(capacity/4);
+        return true;
+    }
     bool operator==(const Shape&) const = default;
     void subtitles(uint32_t left,uint32_t right,uint32_t level) noexcept {
         contrast=strip[0]=strip[1]=0;
@@ -82,13 +98,76 @@ struct Shape {
     }
 };
 
-static_assert(sizeof(Shape)==64);
+static_assert(sizeof(Shape)==128);
+struct HudPlan {
+    struct Patch {
+        stock_regions::Pair masks{};
+        VkRect2D rects[2]{};
+        uint32_t offset{};
+    };
+    std::array<Patch,4> patches{};
+    unsigned count{};
+    // Keep separate hints, prompts and subtitles separate in both images.
+    // An identical relative offset in both eye buffers avoids asymmetric
+    // allocation failure. Never let a patch reach the depth history tail.
+    bool make(Shape& s,uint32_t w,uint32_t h,const stock_regions::Clips& clips={}) noexcept {
+        count=0;
+        s.full_width=s.full_height=0;
+        if(!s.dst_height || !s.out_stride || !w || !h || w>16384 || h>16384 ||
+           w<s.dst_width || h<s.dst_height || (w==s.dst_width && h==s.dst_height)) return false;
+        const uint64_t world=uint64_t(s.dst_width)*s.dst_height;
+        uint32_t used=0;
+        auto add=[&](stock_regions::Pair masks) {
+            if(count==patches.size()) return;
+            Patch p{masks};
+            uint32_t area{};
+            for(int i=0;i<2;i++) {
+                auto& a=p.rects[i];
+                a=stock_regions::rect(masks[i],w,h);
+                if(!a.extent.width || !a.extent.height) return;
+                area=std::max(area,a.extent.width*a.extent.height);
+                for(unsigned j=0;j<count;j++) {
+                    const auto& b=patches[j].rects[i];
+                    if(a.offset.x<b.offset.x+int(b.extent.width) && b.offset.x<a.offset.x+int(a.extent.width) &&
+                       a.offset.y<b.offset.y+int(b.extent.height) && b.offset.y<a.offset.y+int(a.extent.height)) return;
+                }
+            }
+            if(used+area>w*h/4 || world+used+area+s.stride/2>s.out_stride) return;
+            p.offset=uint32_t(world)+used;
+            patches[count++]=p;
+            used+=area;
+        };
+        stock_regions::Pair band{};
+        for(unsigned i=0;i<2;i++)
+            band[i]=stock_regions::bounds(s.width,s.height,0,s.strip[i]&65535,s.width,s.strip[i]>>16);
+        add(band);
+        for(auto pair:clips) add(pair);
+        add(s.hud);
+        if(count) {s.full_width=w;s.full_height=h;}
+        return count!=0;
+    }
+};
+
 struct History {
     Shot last{};
     Shape layout{};
     bool accepted{};
-    bool begin(Shot next,Shape shape) noexcept {
-        const bool reuse=accepted && shape==layout && next.follows(last);
+    reconstruction::Camera camera{};
+    reconstruction::Transform transform{};
+    bool begin(Shot next,Shape shape,const reconstruction::Camera* view=nullptr,Shape* dispatch=nullptr) noexcept {
+        // Changes to masks invalidate the covered pixels, not the entire scene.
+        // Also reject a reprojected tap inside the last delivered footprint.
+        Shape check=layout;
+        if(dispatch && shape.dst_height) {
+            dispatch->prior_hud=layout.hud;
+            dispatch->prior_mirror=layout.mirror;
+            check.hud=shape.hud; check.mirror=shape.mirror;
+            check.overlay=shape.overlay;
+            check.full_width=shape.full_width;check.full_height=shape.full_height;
+        }
+        const bool reuse=accepted && shape==check && next.follows(last,shape.guidance!=0) &&
+            (!shape.guidance || (view && transform.make(*view,camera)));
+        camera=view ? *view : reconstruction::Camera{};
         accepted=false;
         last=next;
         layout=shape;
@@ -102,35 +181,78 @@ struct History {
 // Adapt only post-render work. Never resize Detroit or change its lenses
 // during a shot. Reduce Native reconstruction in steps, not below source.
 struct ResolveBudget {
+    enum class Profile {Auto,Quality,Performance};
     bool adaptive{},paused{};
     uint32_t expensive{},light{};
     uint32_t reference_hz{},step{};
     uint32_t rebounds{},probation{};
-    void limit(Shape& s) const noexcept {
-        if(adaptive && step && s.dst_width>s.width)
-            s.dst_width=s.width+(s.dst_width-s.width)*(2-std::min(2u,step))/2;
+    Profile profile{};
+    bool wide{};
+    uint32_t pressure{};
+    void configure(Profile selected,bool horizontal,bool guided) noexcept {
+        paused=false;
+        profile=selected; wide=horizontal;
+        expensive=light=rebounds=probation=pressure=0;
+        step=adaptive && guided && profile==Profile::Performance ? 1u:0u;
     }
-    void sample(double ms,uint32_t hz_x10) noexcept {
+    void limit(Shape& s) const noexcept {
+        if(!adaptive || !step) return;
+        // A one-to-one 2D resolve skips the reconstruction kernel. Preserve
+        // a quarter-size increment before that discontinuity. The original
+        // width-only filter keeps its existing two steps.
+        const auto part=step==1 ? 2u : step==2 && s.dst_height ? 1u : 0u;
+        // A packed eye is short of horizontal samples. Trade part of the
+        // vertical expansion for width without growing the total pixel budget.
+        const uint32_t old_w=s.dst_width,old_h=s.dst_height;
+        if(old_h>s.height) s.dst_height=s.height+(old_h-s.height)*part/4;
+        if(old_w>s.width) s.dst_width=s.width+(old_w-s.width)*part/4;
+        if(wide && part && old_h>s.height && old_w>s.width) {
+            const uint64_t pixels=uint64_t(s.dst_width)*s.dst_height;
+            const auto more=s.dst_width+(old_w-s.width)/8;
+            s.dst_width=uint32_t(std::min<uint64_t>(more,pixels/s.height));
+            s.dst_height=uint32_t(pixels/s.dst_width);
+        }
+    }
+    void sample(double ms,uint32_t hz_x10,bool guided_output=false) noexcept {
         if(!adaptive) return;
-        if(!(ms>0 && ms<1000)) {expensive=light=0;return;}
+        if(!(ms>0 && ms<1000)) {expensive=light=pressure=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
-        const auto threshold=hz_x10>=450 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
+        const double share=profile==Profile::Quality ? .23 : profile==Profile::Performance ? .14 : .18;
+        const auto threshold=10000.*share/(hz_x10>=450 && hz_x10<=1440 ? hz_x10 : 900);
         expensive=ms>threshold ? expensive+1 : 0;
-        light=ms<.62*threshold ? light+1 : 0;
+        // Also catch repeated two-slow/one-fast GPU bursts. A single loading
+        // spike costs just one vote regardless of its duration.
+        pressure=ms>threshold ? pressure+1 : pressure ? pressure-1 : 0;
+        // At source size, a fast sample says little about the cost of
+        // restoring twelve taps. Require extra headroom for that jump.
+        const double headroom=guided_output && step==3 && !paused ? .40 : .62;
+        light=ms<headroom*threshold ? light+1 : 0;
         // When a restored level immediately overruns the GPU again, increase
         // the evidence required for the next promotion instead of pulsing.
         if(probation && !--probation) rebounds=0;
-        if(expensive>=(paused ? 24u : 8u)) {
+        // A full-height resolve can exceed the temporal budget even with
+        // history disabled. Reduce its output first; otherwise a costly
+        // opening leaves us stuck in a spatial-only state indefinitely.
+        const auto votes=(paused || (guided_output && step)) ? 24u : 8u;
+        if(expensive>=votes || pressure>=votes*2) {
             if(probation) {rebounds=std::min(rebounds+1,2u);probation=0;}
-            if(paused) step=std::min(2u,step+1);
-            paused=true; expensive=0;
-        } else if(paused && light>=(180u<<rebounds)) {
-            if(step) --step;
+            if(guided_output && !paused && step<3) ++step;
+            else {
+                if(paused && step<2) ++step;
+                paused=true;
+            }
+            expensive=pressure=0;
+        } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
+            if(guided_output && paused) paused=false;
+            else if(step) --step;
             else paused=false;
-            probation=60;
-            light=0;
+            // The hallway could sustain an enlarged resolve for several
+            // seconds before falling back. Don't forget a recent rebound
+            // after just one second of valid measurements.
+            probation=guided_output ? 1800u : 60u;
+            light=pressure=0;
         }
-        light=std::min(light,720u);
+        light=std::min(light,guided_output ? 1440u : 720u);
     }
 };
 
@@ -140,6 +262,9 @@ struct Resolve {
     VkDevice device{};
     PFN_vkGetDeviceProcAddr get{};
     VkDeviceSize bytes{};
+    VkDeviceSize output_bytes{};
+    unsigned reconstruction_mode{};
+    bool full_hud{};
     VkBuffer source{},result{},previous{};
     VkDeviceMemory input_mem{},output_mem{},previous_mem{};
     VkDescriptorPool pool{};
@@ -147,6 +272,10 @@ struct Resolve {
     VkDescriptorSet set{},alternate{};
     VkPipelineLayout pipeline_layout{};
     VkPipeline pipeline{};
+    VkPipeline reconstruct{};
+    VkPipeline fidelity{};
+    bool fx_requested{},fx_dispatched{};
+    PFN_vkCmdUpdateBuffer write_constants{};
     PFN_vkUpdateDescriptorSets update{};
     PFN_vkCmdCopyBuffer copy{};
     PFN_vkCmdBindPipeline bind{};
@@ -161,9 +290,10 @@ struct Resolve {
     template<class T> T fn(const char* name) const {return reinterpret_cast<T>(get(device,name));}
     bool warm(VkDevice,PFN_vkGetDeviceProcAddr);
     void release_images();
-    bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize,bool motion=false);
+    bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize,bool motion=false,
+                 VkDeviceSize requested_output=0,bool use_fidelity=false);
     void release();
     void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,
-                bool direct=false,bool mono=false);
+                bool direct=false,bool mono=false,const HudPlan& hud={});
 };
 } // namespace detroitvr::gpu

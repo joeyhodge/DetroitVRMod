@@ -1,9 +1,14 @@
 # DetroitVRMod
 
 Play **Detroit: Become Human** in head-tracked stereo on Windows x64.
-On the verified Steam and [Epic Games](docs/StorefrontCheck.md) releases,
-the same Vulkan and OpenXR build lets you choose **Native**, **Synced
+**Steam and a gamepad are recommended.** [Epic Games](docs/StorefrontCheck.md)
+and OpenXR motion controllers are experimental. The same Vulkan and OpenXR
+build lets you choose **Native**, **Synced
 Sequential**, **AFR** or experimental **[tracked Mono](docs/DetroitVRStockProfiles.md#tracked-mono)** at launch. Mono follows your head without binocular scene depth.
+
+**[Illustrated quick start](docs/QuickStart.md)** &middot; If you have the compiled
+ZIP, extract it and open `QuickStart.html` offline. Run Detroit normally without
+VR first, wait for shader compilation to finish, then quit at the main menu.
 
 [Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
 [In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset) &middot;
@@ -110,6 +115,13 @@ Start with Synced, Auto transfer, Balanced resolve and 100% scale. Select
 **Detect headset** on OpenXR or SteamVR to edit that headset's settings,
 then **Launch VR**. Quit Detroit before switching renderers.
 
+**Keep HDR off in Detroit.** The game can switch to a 10-bit image even
+after a successful headset check. If HDR is on, the launcher stops before
+starting Detroit. Either turn it off in the game, or select **Graphics >
+Use SDR for this launch** and leave the console open until Detroit exits.
+This one-launch override temporarily edits only the game's setting, not
+Windows HDR. See [HDR and recovery](docs/DetroitVRStockProfiles.md#game-hdr).
+
 [![DetroitVR desktop launcher with OpenXR and Synced selected](docs/screenshots/desktop-launcher.png)](docs/screenshots/desktop-launcher.png)
 
 The launcher remembers the runtime, renderer, transfer, resolve, scene scale and the Native output or Mono UI setting in
@@ -162,9 +174,21 @@ The panel appears in the headset, not on the desktop mirror. The current
 </p>
 
 - **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
+- **F5** toggles cinematic leveling. Use **Cinema** to trim the angle,
+  adjust offsets, or limit lean. It never turns off physical head tracking.
+- **Graphics > OpenXR controllers for settings** enables the menu ray for
+  one launch. **Also control Detroit** is a separate, experimental opt-in
+  for the game's menus and 3D play. In a game menu, move either stick or
+  hold right grip to aim. Right trigger clicks; left trigger goes back.
+  In a 3D scene, X/Y/B/A send dialogue 1/2/3/4. Remap these in **Choices**.
+  If controllers were already on but aren't tracking, pause and try turning
+  both off and back on once with Detroit still running.
+  [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
-- **F8** cycles through Full lens, Fitted and Wide.
+- **F8** cycles through Full lens, Fitted and Wide for this session.
+  3D gameplay starts in **Full lens** unless you explicitly choose another
+  view in **HUD & text > Startup 3D framing**. Menus and videos stay on a panel.
 - **F7** opens Rendering. Press **F10** there for the headset model, timing,
   per-eye targets and next-launch scale. Press **F10** again for comfort
   controls and separate HUD and subtitle insets.
@@ -174,10 +198,11 @@ See [controls, profiles and performance](docs/DetroitVRStockProfiles.md),
 and [r166 tracking, delivery and Native checks](docs/Native-r166.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
-[Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.
+[Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
 Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. Use
-Desktop, Quality or Ultra output with **Game setting** scene scale. For WMR
+check **Native 2.1 / Vulkan multiview (test)** under **Graphics**. Use
+Desktop, Quality or Ultra output with **Game setting** scene scale.
+The simulator also accepts Wide and Wide+. For WMR
 keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
 Quality and Ultra are experimental. Only compatible geometry batches use multiview.
 It does not increase per-eye resolution. Leave it unchecked for regular Native.
@@ -219,6 +244,17 @@ accepts two independent, process-local switches, for example:
   reduce reconstruction when XR uploads consistently take too long.
   `Reproject` adds local image-motion estimation and Clarity to that
   budget. This experimental filter does not generate intermediate frames.
+- Native only: `-Resolve Edge` reconstructs both axes per eye. `-Resolve Reconstruct`
+  adds budgeted history with depth and motion checks on supported GPU transfers.
+  Both are opt-in. See [r178 setup and limitations](docs/Native-r178.md).
+- **Native Wide** and **Wide+** prioritize horizontal detail without changing
+  the camera. With Reconstruct, try the optional full-resolution HUD regions
+  and the Auto, Quality or Performance GPU budget. See [r182 comparisons,
+  restrictions and counters](docs/Native-r182.md).
+- **FidelityFX** is an opt-in Native experiment using AMD FSR2 shader kernels
+  with DetroitVR's existing eye histories, not a drop-in FSR2 SDK backend.
+  Select Auto transfer, Game filters and leave multiview off for a headset
+  comparison. See [r186 controls, fallbacks and validation](docs/Native-r186.md).
 - **Graphics > Distance detail** or `-Textures AF16` requests up to 16x
   anisotropy on eligible repeating materials. Try this without a negative
   mip bias first. It cannot move mesh LOD transitions or change draw distance.
@@ -261,8 +297,9 @@ accepts two independent, process-local switches, for example:
 ## Which headset?
 
 The headset is the display for the **Windows PC** game. This is not an
-Android, SteamOS or standalone headset port. Keep using Detroit's gamepad
-or keyboard/mouse controls; OpenXR head tracking does not map motion controllers.
+Android, SteamOS or standalone headset port. Detroit's gamepad or keyboard
+and mouse are still the default. Keep them nearby for menus and prompts
+not covered by the optional motion bindings.
 
 - **Original WMR / Reverb G2:** keep the working Mixed Reality Portal and
   [OpenXR-Vk-D3D12 interop layer](https://github.com/mbucchia/OpenXR-Vk-D3D12)
@@ -273,12 +310,13 @@ or keyboard/mouse controls; OpenXR head tracking does not map motion controllers
   can also be tried with `Start-OpenXR.cmd` if it exposes a Vulkan binding.
 - **[Steam Frame](https://store.steampowered.com/hardware/steamframe):**
   use PC streaming with SteamVR, then start `Start-SteamVR.cmd` on the
-  Windows host. Do not copy the Windows mod to the headset.
+  Windows host. A tester reported Mono working with Detroit's HDR off.
+  Do not copy the Windows mod to the headset.
 - **Other PC headsets:** select the connected HMD's 64-bit runtime in the
   vendor application. The launcher follows that choice and does not write
   the Windows OpenXR registry or change your default runtime.
 
-Quest and Frame are **compatibility targets, not hardware-tested claims**.
+Results on Quest and Steam Frame can vary by runtime and renderer.
 OpenXR alone does not guarantee Vulkan support. The bridge uses the runtime's
 GPU, stereo view sizes, poses and FOVs and requires a two-view primary
 stereo HMD, LOCAL and VIEW spaces, and single-sample RGBA8 or BGRA8

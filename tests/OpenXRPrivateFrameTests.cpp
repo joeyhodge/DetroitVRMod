@@ -1115,6 +1115,22 @@ struct OpenXRRuntimeTestHarness {
             !r.sample_private_camera_pose(stale) && !f.locates && !f.waits && !f.begins && !f.ends &&
             r.m_stock_outcomes.tick_gaps==1,
             "keep only a new, pose-free reservation through the 158 ms tick gap");
+        auto parked=std::move(r.m_private_schedule);
+        r.m_private_schedule.reset();
+        const auto observed=r.m_display_observed,interest=r.m_stock_pose_interest_until;
+        r.m_display_observed=now-milliseconds(3357);
+        r.m_stock_pose_interest_until=now-milliseconds(3207);
+        r.m_stock_panel_pending=true;
+        require(!r.restart_stock_tick_locked(now),"a panel owns the return from a long camera stall");
+        r.m_stock_panel_pending=false;
+        require(r.m_stock_worker_active && r.restart_stock_tick_locked(now) && r.m_private_schedule->stock_tick_gap &&
+            !r.m_private_schedule->pose.sequence && r.m_private_schedule->pose.schedule>parked->pose.schedule &&
+            r.m_private_schedule->stock_expiry>now && !r.restart_stock_tick_locked(now) &&
+            !f.locates && !f.waits && !f.begins && !f.ends,
+            "first returning Native tick reserves once without reusing a pre-cut image or pose");
+        r.m_private_schedule=std::move(parked);
+        r.m_display_observed=observed;
+        r.m_stock_pose_interest_until=interest;
     }
     static void wmr_rescan(OpenXRRuntime& r) {
         using namespace std::chrono;
@@ -1487,6 +1503,35 @@ struct OpenXRRuntimeTestHarness {
         r.m_ui_width=1920;r.m_ui_height=1080;r.m_ui_rgba={1,2,3,255};
         r.m_ui_image_ready=true;r.m_ui_upload_dirty=false;
         r.m_ui_swapchain.handle=h<XrSwapchain>(60);r.m_ui_swapchain.width=1920;r.m_ui_swapchain.height=1080;
+    }
+    static void controller_routes(OpenXRRuntime& r) {
+        using Kind=OpenXRRuntime::StockFrameKind;
+        using motion::Content;
+        require(r.controller_content()==Content::None,"no game controls before first panel");
+        r.m_stock_display_kind=Kind::Panel;
+        r.m_ui_composed_menu=true;
+        r.m_stock_display_serial=r.m_ui_capture_sequence=77;
+        r.m_stock_panel_time=std::chrono::steady_clock::now();
+        require(r.controller_content()==Content::Panel,"controller may target the current game panel");
+        r.m_last_settings_visible=true;
+        require(r.controller_content()==Content::None,"settings block cursor commands to Detroit");
+        r.m_last_settings_visible=false;
+        r.m_uploaded_settings_only=true;
+        require(r.controller_content()==Content::None,"an old settings-only quad cannot drive Detroit");
+        r.m_uploaded_settings_only=false;
+        r.m_stock_display_kind=Kind::Recovery;
+        require(r.controller_content()==Content::None,"never treat a recovery frame as a game menu");
+        r.m_stock_display_kind=Kind::Panel;
+        r.m_stock_panel_time-=std::chrono::milliseconds(130);
+        require(r.controller_content()==Content::None,"ignore stale game panels");
+        r.m_stock_panel_time=std::chrono::steady_clock::now();
+        ++r.m_stock_display_serial;
+        require(r.controller_content()==Content::None,"an eye queued over a panel blocks menu input");
+        r.m_stock_display_kind=Kind::World;
+        r.m_stock_world_visible=true;
+        require(r.controller_content()==Content::World,"live gameplay controls");
+        r.m_stock_panel_pending=true;
+        require(r.controller_content()==Content::None,"stop world controls before the panel arrives");
     }
     static void settings_quad_tests(OpenXRRuntime& r) {
         completed_ui(r);
@@ -3977,6 +4022,10 @@ int main() {
     for(bool cut:{false,true}) for(bool upload:{false,true}) native_late_monitor(cut,upload);
     stock_wake_handoff();
     stock_rotated_window();
+    {
+        detroitvr::OpenXRRuntime routes;
+        detroitvr::OpenXRRuntimeTestHarness::controller_routes(routes);
+    }
     {
         detroitvr::OpenXRRuntime settings;
         detroitvr::OpenXRRuntimeTestHarness::setup(settings);

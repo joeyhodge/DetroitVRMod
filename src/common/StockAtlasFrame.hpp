@@ -1,5 +1,7 @@
 #pragma once
 #include "common/StockAtlasPlan.hpp"
+#include "common/StockReconstruction.hpp"
+#include "common/StockRegions.hpp"
 #include "common/StockDepthGuard.hpp"
 #include "engine/StockHud.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
@@ -21,6 +23,22 @@ struct Frame {
     ClipRows rows{},probe{};
     std::array<ClipRows,2> particles{};
     std::array<stereo::Matrix4,2> clipDelta{};
+    reconstruction::Camera camera;
+    std::atomic<reconstruction::Pin> fullDepth,velocity;
+    std::atomic_uint32_t depthCopies{},velocityCopies{},guideBusy{},guideUnsupported{};
+    std::atomic_uintptr_t depthQueue{},velocityQueue{};
+    std::atomic_bool depthConflict{},velocityConflict{};
+    std::atomic_int worldSign{};
+    reconstruction::Inputs take_planes(uintptr_t queue) noexcept {
+        reconstruction::Inputs planes;
+        if(!queue || queue!=graphics || !paired() || queue!=depthQueue || depthConflict) return planes;
+        planes.depth=fullDepth.exchange({});
+        planes.camera=camera;
+        // The blit's full-screen viewport is not the game's world viewport.
+        planes.camera.y_sign=worldSign.load();
+        if(velocityQueue==queue && !velocityConflict) planes.velocity=velocity.exchange({});
+        return planes;
+    }
     std::atomic_uint64_t apertureDepth{};
     // Only used by the portal pass. Several worker recordings can contribute
     // to one ticket; unrelated apertures must not inherit each other's bounds.
@@ -84,6 +102,8 @@ struct Frame {
     Clock::time_point until{};
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
+    stock_regions::Coverage screen_regions,reflection_regions;
+    stock_regions::Patches text_clips;
     std::atomic_uint32_t portalWorld{},portalMatched{};
     std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
     // A second lighting draw can target the same attachment. Do not infer
@@ -206,11 +226,15 @@ inline std::optional<PairedHud> pack_hud(const Frame& f,const StockHudDraw& left
 
 // Only the accepted base camera supplies geometry. The adjacent reference
 // tick is an independent control, never a source of right-hand atlas pixels.
-struct Recorder {
-    static inline std::atomic<Ticket> active;
-    static inline std::mutex lock;
-    static inline Ticket slots[8];
-    static inline std::atomic_bool probing{};
+// The camera allocates frames, the Vulkan recorder fills them and OpenXR
+// consumes them. Bind all three translation units to the same layout: an
+// incremental build using a stale frame size must fail at link time.
+template<size_t Bytes,size_t Alignment>
+struct FrameRecorder {
+    static std::atomic<Ticket> active;
+    static std::mutex lock;
+    static Ticket slots[8];
+    static std::atomic_bool probing;
     static void publish(uint64_t schedule,uint64_t pair,uint64_t cut,uint64_t tick,
                         VkExtent2D size,const stereo::PrivateCameraFamily* family,
                         std::array<StockHudLens,2> lenses={},float metresScale=0) noexcept try {
@@ -224,6 +248,11 @@ struct Recorder {
         f->probe=probe_rows(*family,*rows);
         f->particles=billboard_rows(*family,*rows);
         f->clipDelta={family->eyes[0].clip_delta,family->eyes[1].clip_delta};
+        for(unsigned eye=0;eye<2;eye++) {
+            f->camera.world_to_clip[eye]=family->eyes[eye].view_projection;
+            f->camera.clip_to_world[eye]=family->eyes[eye].inverse_view_projection;
+        }
+        f->camera.jitter=family->authored.jitter_ndc;
         const auto& p=family->eyes[0].projection;
         f->maxInvW=inverse_near(p);
         if(metresScale>0 && std::isfinite(metresScale)) {
@@ -236,6 +265,13 @@ struct Recorder {
         std::scoped_lock guard(lock);
         if(probing.exchange(f->guard.cut!=0,std::memory_order_relaxed) && !f->guard.cut)
             depth_guard.reset();
+        // The old ticket can no longer be found for a new copy. A recorder
+        // may still retain the frame for accounting, not for its snapshots.
+        // The writer and any already queued transfer stay pinned separately.
+        if(auto& prior=slots[pair%8]) {
+            prior->fullDepth.store({});
+            prior->velocity.store({});
+        }
         slots[pair%8]=f;
         active.store(f);
     } catch(...) {active.store({});}
@@ -251,4 +287,5 @@ struct Recorder {
         return f && f->schedule==schedule && f->pair==pair && f->cut==cut && f->tick==tick ? f : nullptr;
     }
 };
+using Recorder=FrameRecorder<sizeof(Frame),alignof(Frame)>;
 } // namespace detroitvr::atlas

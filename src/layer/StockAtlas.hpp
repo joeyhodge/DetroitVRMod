@@ -16,6 +16,7 @@ void released(VkDevice,VkCommandPool,std::span<const VkCommandBuffer>) noexcept;
 void reset_pool(VkDevice,VkCommandPool,bool destroy) noexcept;
 void reset(VkCommandBuffer) noexcept;
 void sample_depth(VkCommandBuffer) noexcept;
+void motion_triangle(VkCommandBuffer) noexcept;
 void begin(VkCommandBuffer,VkCommandBufferUsageFlags) noexcept;
 void bind(VkCommandBuffer,VkPipeline) noexcept;
 void reserve_vertex_input(VkCommandBuffer,uint32_t first,uint32_t count) noexcept;

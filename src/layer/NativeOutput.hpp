@@ -16,7 +16,9 @@ inline unsigned request() noexcept {
     const std::wstring_view mode(value);
     if(mode==L"2160") return 2160;
     if(mode==L"1800") return 1800;
+    if(mode==L"1728") return 1728;
     if(mode==L"1620") return 1620;
+    if(mode==L"1512") return 1512;
     if(mode==L"1440") return 1440;
     if(mode==L"1296") return 1296;
     return 0;

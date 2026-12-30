@@ -85,15 +85,35 @@ struct StockNativeRenderView {
             // Never extrapolate across a cut or a large camera turn.
             const float bump=.16f*tuning.bump*(1.f-glm::smoothstep(.04f,.12f,displacement))*
                 glm::smoothstep(.9996573f,.999962f,std::abs(glm::dot(q,p)));
-            if(weight>0 || bump>0) {
+            // One preceding, continuous game tick only. The cinematic
+            // filter takes the edge off short pans without moving the pivot.
+            const float pan=.14f*tuning.cinema*(1.f-glm::smoothstep(.025f,.085f,displacement))*
+                glm::smoothstep(.9961947f,.9993908f,std::abs(glm::dot(q,p)));
+            if(weight>0 || bump>0 || pan>0) {
                 // A guarded shot must never drag the midpoint from the last shot.
                 const auto pos=tuning.guard ? now[3] : glm::mix(now[3],old[3],std::max(weight,bump));
-                now=glm::mat4_cast(glm::slerp(q,p,weight));
+                now=glm::mat4_cast(glm::slerp(q,p,std::max(weight,pan)));
                 now[3]=pos;
                 view=glm::inverse(now);
             }
         }
-        if(tuning.horizon) {
+        if(tuning.cinema) {
+            // The authored up-vector lives in camera coordinates. Level
+            // around the optical centre, not the world origin. Fade out
+            // before the pole where roll cannot be determined reliably.
+            const glm::vec3 up=view[tuning.horizon==2 ? 2 : 1];
+            const float weight=glm::smoothstep(.28f,.70f,up.y);
+            if(weight>0) {
+                const float bank=std::atan2(up.x,up.y);
+                const float pitch=std::asin(glm::clamp(up.z,-1.f,1.f));
+                const float strength=tuning.cinema/3.f;
+                const float roll=weight*glm::clamp(bank,-.65f,.65f)*
+                    (tuning.horizon ? 1.f : strength);
+                const float level=weight*strength*glm::clamp(-pitch,-.26f,.26f);
+                view=glm::rotate(glm::mat4{1.f},level,glm::vec3{1,0,0})*
+                     glm::rotate(glm::mat4{1.f},roll,glm::vec3{0,0,1})*view;
+            }
+        } else if(tuning.horizon) {
             // Cancel small authored rolls only. Ignore overhead shots,
             // inverted views and large cinematic banks, with a soft boundary.
             // The extended cinematic setting uses Detroit's Y-up basis;
@@ -105,6 +125,8 @@ struct StockNativeRenderView {
                 (1.f-glm::smoothstep(cinema ? .28f : .14f,cinema ? .52f : .28f,std::abs(roll)));
             if(assist>0) view=glm::rotate(glm::mat4{1.f},roll*assist,glm::vec3{0,0,1})*view;
         }
+        if(tuning.pitch)
+            view=glm::rotate(glm::mat4{1.f},glm::radians(-2.f*tuning.pitch),glm::vec3{1,0,0})*view;
         return view;
     }
 
@@ -129,7 +151,7 @@ struct StockNativeRenderView {
         local[3]=glm::vec4{p.position.x*units_per_meter,p.position.y*units_per_meter,p.position.z*units_per_meter,1.f};
         const auto result=glm::inverse(local)*v;
         StockNativeRenderView out{view,{},eye,units_per_meter,origin,reference,prior};
-        if(prior || pose.calibration.horizon) {
+        if(prior || pose.calibration.horizon || pose.calibration.cinema || pose.calibration.pitch) {
             out.comfort_origin.emplace();
             std::memcpy(out.comfort_origin->data(),glm::value_ptr(v),sizeof(view));
         }

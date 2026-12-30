@@ -19,6 +19,7 @@ public:
     void update(const LiveControls::Update& input, StockFraming framing, StockPerformance metrics={},
         const HeadsetInfo& headset={}) noexcept;
     static bool compact(const Snapshot&) noexcept;
+    static LiveControls::Page page(const Snapshot&) noexcept;
     Snapshot snapshot() const noexcept;
     static VkRect2D bounds(VkRect2D scene, bool compact=false) noexcept;
     static bool paint(const Snapshot& menu, std::span<std::byte> staging, unsigned layers,

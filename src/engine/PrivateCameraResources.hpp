@@ -636,6 +636,7 @@ public:
     };
     StockColorTarget stock_color_target(VkCommandBuffer cb) const noexcept;
     std::optional<Attachment> stock_guard_depth(VkCommandBuffer cb,VkExtent2D extent) const noexcept;
+    std::optional<Attachment> stock_motion_target(VkCommandBuffer cb,VkExtent2D extent,bool raw_depth) const noexcept;
     // Owned creation data for the simple single-subpass MRTs. A template
     // passed to vkCreateGraphicsPipelines need not be the active render pass.
     struct PlainGraphicsPass {

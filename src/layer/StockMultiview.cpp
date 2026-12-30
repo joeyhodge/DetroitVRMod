@@ -199,9 +199,15 @@ struct Draw {
             for(unsigned face=0;face<2;++face)
                 if(!prev || stencils[i][face]!=prev->stencils[i][face]) set(cmd,1u<<face,stencils[i][face]);
         }
-        for(unsigned b=0;b<Slots;++b)
-            if((program.vertices&(1u<<b)) && (!prev || vertex[b]!=prev->vertex[b] || offsets[b]!=prev->offsets[b]))
-                a.CmdBindVertexBuffers(cmd,b,1,vertex+b,offsets+b);
+        const auto changed=[&](unsigned b) {
+            return (program.vertices&(1u<<b)) && (!prev || vertex[b]!=prev->vertex[b] || offsets[b]!=prev->offsets[b]);
+        };
+        for(unsigned b=0;b<Slots;) {
+            if(!changed(b)) {++b;continue;}
+            const unsigned first=b++;
+            while(b<Slots && changed(b)) ++b;
+            a.CmdBindVertexBuffers(cmd,first,b-first,vertex+first,offsets+first);
+        }
         if(!prev || stream!=prev->stream || row!=prev->row) a.CmdBindVertexBuffers(cmd,15,1,&stream,&row);
         if(!prev || setCount!=prev->setCount || dynamicCount!=prev->dynamicCount ||
            !std::equal(descriptors,descriptors+setCount,prev->descriptors) ||
@@ -255,8 +261,11 @@ struct State {
     std::unordered_map<VkBuffer,VkDeviceSize> readable;
     uint32_t passed{},rerouted{};
     uint32_t maxInstance{},accepted{},refused{},notes{};
+    uint64_t savedAttachments{},wideBatches{};
+    uint64_t multiSource{},repacked{};
     unsigned samples{};
     TargetCache cache;
+    ColorPressure pressure;
     std::vector<CachedPass> privatePasses;
     std::chrono::steady_clock::time_point retry{};
     uint32_t maxAttachUs{},maxRecordUs{};
@@ -327,7 +336,7 @@ GuardBuffer* guard_for(VkCommandBuffer cb) noexcept {
 bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffer& f,const Pass& p,Pending& pending) {
     if(!p.eligible() || b.pNext || b.renderArea.offset.x || b.renderArea.offset.y ||
        !within_extent(state.scope,f.width,f.height) || f.width!=b.renderArea.extent.width || f.height!=b.renderArea.extent.height ||
-       f.count!=p.count || p.colors>2 || p.depth.layout!=VK_IMAGE_LAYOUT_GENERAL) return false;
+       f.count!=p.count || p.depth.layout!=VK_IMAGE_LAYOUT_GENERAL) return false;
     pending.framebuffer=b.framebuffer;pending.pass=p;pending.original=b.renderPass;
     auto& t=pending.targets;
     t.pass=p;t.size=b.renderArea.extent;
@@ -360,6 +369,9 @@ void note(const char* event,unsigned draws=0) noexcept try {
     std::ostringstream msg;
     msg<<"Native MV batch: "<<event<<" draws="<<draws<<" cacheMiB="<<(s.cache.used>>20)
        <<" accepted="<<s.accepted<<" refused="<<s.refused<<" cap="<<s.cache.pressure
+       <<" keptPacked="<<s.savedAttachments<<" wideBatches="<<s.wideBatches
+       <<" multiSource="<<s.multiSource<<" repacked="<<s.repacked
+       <<" stablePacked="<<s.pressure.bypasses
        <<" hits="<<s.cache.hits<<" allocations="<<s.cache.allocations<<" evictions="<<s.cache.evictions
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
        <<" maxAttachUs="<<s.maxAttachUs<<" maxRecordUs="<<s.maxRecordUs
@@ -519,12 +531,25 @@ Program candidate(const VkGraphicsPipelineCreateInfo& p) noexcept try {
     }
     std::scoped_lock lock(gate);
     const auto i=state.passes.find(p.renderPass);
-    if(i==state.passes.end() || !i->second.eligible() || i->second.colors>2) return {};
+    if(i==state.passes.end() || !i->second.eligible()) return {};
+    // A capacity-limited pass cannot use another two-view clone. Don't
+    // compile one on the streaming thread just to reject it at submission.
+    // Already-created pairs stay valid; the packed pipeline is always built.
+    if(state.pressure.saturated(i->second)) return {};
+    const auto& ds=*p.pDepthStencilState;
+    const auto writes=[](const VkStencilOpState& face) {
+        return face.failOp!=VK_STENCIL_OP_KEEP || face.depthFailOp!=VK_STENCIL_OP_KEEP ||
+               face.passOp!=VK_STENCIL_OP_KEEP;
+    };
+    out.writesDepthStencil=ds.depthWriteEnable || (ds.stencilTestEnable && (writes(ds.front)||writes(ds.back)));
     if(i->second.colors) {
         if(!p.pColorBlendState || p.pColorBlendState->attachmentCount!=i->second.colors ||
            !p.pColorBlendState->pAttachments) return {};
-        for(unsigned j=0;j<i->second.colors;++j)
-            if(p.pColorBlendState->pAttachments[j].blendEnable) return {};
+        for(unsigned j=0;j<i->second.colors;++j) {
+            const auto& target=p.pColorBlendState->pAttachments[j];
+            if(target.blendEnable) return {};
+            if(target.colorWriteMask) out.colorLocations|=1u<<j;
+        }
     }
     out.pass=get_pass(i->second);
     return out;
@@ -535,7 +560,7 @@ bool inherit(const VkCommandBufferBeginInfo& info) noexcept {
        !info.pInheritanceInfo || info.pInheritanceInfo->pNext || info.pInheritanceInfo->subpass) return false;
     std::scoped_lock lock(gate);
     auto i=state.passes.find(info.pInheritanceInfo->renderPass);
-    return state.indirect && i!=state.passes.end() && i->second.eligible() && i->second.colors<=2;
+    return state.indirect && i!=state.passes.end() && i->second.eligible();
 }
 void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditional) noexcept try {
     std::scoped_lock lock(gate);
@@ -558,7 +583,7 @@ void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditio
     // which are active. An actual query disqualifies the recording in reject().
     auto p=state.passes.find(inherit->renderPass);
     if(p==state.passes.end()) return skip("unknown inherited pass");
-    if(!p->second.eligible() || p->second.colors>2) return skip("unsupported inherited pass");
+    if(!p->second.eligible()) return skip("unsupported inherited pass");
     auto tape=std::make_shared<Tape>();
     tape->conditional=conditional;
     tape->shape=p->second;tape->framebuffer=inherit->framebuffer;
@@ -694,6 +719,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         uint64_t schedule{};
         bool conditional=true;
         auto& target=batch.targets;
+        target.dirty=0;
         target.renderPass=get_pass(batch.pass);
         for(auto child:children) {
             auto r=s.tapes.find(child);
@@ -711,6 +737,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
             if(schedule && schedule!=t.schedule) return fallback("mixed schedule");
             schedule=t.schedule;
             for(auto& draw:t.draws) {
+                target.include(draw.program.colorLocations,draw.program.writesDepthStencil);
                 auto& args=draw.args;
                 if(args.indirect) {
                     auto src=s.readable.find(args.indirect);
@@ -727,20 +754,23 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         }
         // Moving packed attachments is not worthwhile for tiny overlay passes.
         if(count<12 || count>maxDraws) return fallback("draw budget");
+        if(s.pressure.blocked(target)) return fallback("steady packed color");
         const auto start=std::chrono::steady_clock::now();
         if(start<s.retry) return fallback("allocation cooldown");
-        if(batch.input.source) {
+        if(batch.input.used) {
             if(!conditional || !s.indirect) return fallback("guard unsupported");
             batch.guard=guard_for(cb);
             if(!batch.guard || !batch.guard->available()) return fallback("guard slots");
         }
         batch.commands.reserve(children.size());
         const auto errors=s.cache.failures;
+        const auto pressure=s.cache.pressure;
         const bool attached=s.cache.attach(s.api,s.device,s.props,cb,target);
         const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count();
         s.maxAttachUs=std::max(s.maxAttachUs,uint32_t(us));
         if(!attached) {
+            if(s.cache.pressure!=pressure) s.pressure.missed(target,schedule);
             if(errors!=s.cache.failures)
                 s.retry=std::chrono::steady_clock::now()+std::chrono::seconds(1);
             return fallback("target");
@@ -790,6 +820,11 @@ Count end(VkCommandBuffer cb) noexcept {
         const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count();
         state.maxRecordUs=std::max(state.maxRecordUs,uint32_t(us));
+        for(unsigned k=0;k<batch.pass.count;++k)
+            state.savedAttachments+=!batch.targets.save(k);
+        state.wideBatches+=batch.pass.colors>2;
+        state.multiSource+=batch.input.used>1;
+        state.repacked+=batch.input.repacked;
         ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);
     }
     return {1,batch.pass.colors?0u:count,batch.pass.colors?count:0u};

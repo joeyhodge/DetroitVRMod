@@ -15,6 +15,25 @@ function Get-PackageHash([string]$File) {
         finally {$inputFile.Dispose()}
     } finally {$sha.Dispose()}
 }
+function Get-OfflineGuide {
+    # Use the GitHub guide as the single source. Embed only the reviewed screenshots.
+    $docs=Join-Path $PSScriptRoot '..\docs'
+    $page=Get-Content -LiteralPath "$docs\QuickStart.html.in" -Raw -Encoding UTF8
+    $body=Get-Content -LiteralPath "$docs\QuickStart.md" -Raw -Encoding UTF8
+    $body=$body.Replace('href="DetroitVRStockProfiles.md"','href="Controls.md"')
+    foreach ($shot in 'desktop-launcher.png','desktop-graphics.png','quick-settings.png','the-hostage-native.jpg') {
+        $ref='src="screenshots/'+$shot+'"'
+        $image=Get-Item -LiteralPath "$docs\screenshots\$shot"
+        if (!$body.Contains($ref) -or !$image.Length -or ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Invalid quick start screenshot: $shot"
+        }
+        $type=if ($image.Extension -eq '.jpg') {'jpeg'} else {'png'}
+        $data=[Convert]::ToBase64String([IO.File]::ReadAllBytes($image.FullName))
+        $body=$body.Replace($ref,'src="data:image/'+$type+';base64,'+$data+'"')
+    }
+    if (!$page.Contains('@GUIDE@') -or $body.Contains('src="screenshots/')) {throw 'Incomplete offline guide'}
+    return $page.Replace('@GUIDE@',$body)
+}
 if (!$Revision) {
     $Revision = git -C $PSScriptRoot rev-parse HEAD
     if ($LASTEXITCODE -or $Revision -notmatch '^([0-9a-f]{40}|[0-9a-f]{64})$') {throw 'Supply a source revision.'}
@@ -26,7 +45,7 @@ $files=@(
     'layers/DetroitVRHeadset.exe','layers/ImGui-LICENSE.txt','layers/OpenXR-LICENSE.txt'
 )
 foreach ($mode in 'OpenXR','SteamVR','WMR','Simulator','Native','Synced','AFR','Mono') {$files+="Start-$mode.cmd"}
-foreach ($name in 'DetroitVR','OpenVR','SafetyHook','SPIRV-Reflect','Vulkan-Headers','GLM','VMA','Zycore','Zydis','JsonCpp') {
+foreach ($name in 'DetroitVR','OpenVR','SafetyHook','SPIRV-Reflect','Vulkan-Headers','GLM','VMA','FidelityFX','Zycore','Zydis','JsonCpp') {
     $files+="licenses/$name.txt"
 }
 if (Test-Path -LiteralPath "$root\licenses\Tracy.txt") {$files+='licenses/Tracy.txt'}
@@ -46,6 +65,7 @@ $name="DetroitVR-$series-win64-"+$Revision.Substring(0,12)+'.zip'
 $target=Join-Path $dest $name
 $temp="$target.$([Guid]::NewGuid().ToString('N')).tmp"
 $metadata=[ordered]@{series=$series;revision=$Revision;platform='windows-x64';configuration='Release';vulkanSDK=$SdkVersion;profileSHA256=$profile}
+$generated=[ordered]@{'Build.json'=($metadata | ConvertTo-Json);'QuickStart.html'=(Get-OfflineGuide)}
 try {
     $zip=[IO.Compression.ZipFile]::Open($temp,'Create')
     try {
@@ -58,14 +78,21 @@ try {
                 try {$source.CopyTo($stream)} finally {$source.Dispose()}
             } finally {$stream.Dispose()}
         }
-        $meta=$zip.CreateEntry('Build.json')
-        $meta.LastWriteTime=[DateTimeOffset]::Parse('2000-01-01T00:00:00Z')
-        $writer=[IO.StreamWriter]::new($meta.Open())
-        try {$writer.Write(($metadata | ConvertTo-Json))} finally {$writer.Dispose()}
+        foreach ($doc in $generated.GetEnumerator()) {
+            $member=$zip.CreateEntry($doc.Key)
+            $member.LastWriteTime=[DateTimeOffset]::Parse('2000-01-01T00:00:00Z')
+            $writer=[IO.StreamWriter]::new($member.Open())
+            try {$writer.Write($doc.Value)} finally {$writer.Dispose()}
+        }
     } finally {$zip.Dispose()}
     $zip=[IO.Compression.ZipFile]::OpenRead($temp)
     try {
-        if ($zip.Entries.Count -ne $files.Count+1) {throw 'Unexpected archive contents'}
+        if ($zip.Entries.Count -ne $files.Count+$generated.Count) {throw 'Unexpected archive contents'}
+        foreach ($doc in $generated.GetEnumerator()) {
+            if ($zip.GetEntry($doc.Key).Length -ne [Text.Encoding]::UTF8.GetByteCount($doc.Value)) {
+                throw "Incomplete entry $($doc.Key)"
+            }
+        }
         foreach ($file in $files) {
             $member=$zip.GetEntry($file)
             if (!$member -or $member.Length -ne (Get-Item -LiteralPath (Join-Path $root $file)).Length) {throw "Incomplete entry $file"}

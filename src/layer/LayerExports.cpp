@@ -791,6 +791,8 @@ void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources
                     draw();
                 }
                 ++f->hud;
+                if(hud->kind==detroitvr::StockHudKind::Screen)
+                    f->text_clips.add(f->screen_regions.observe(f->size,packed->tiles,true));
                 if(sample.pair) sample_graded_hud(sample,indexed,count,true,subrange);
                 clip(cb,0,1,&hud->clip->original);
                 set(cb,0,1,&hud->original);
@@ -2029,8 +2031,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, const VkSwa
         }
         std::ostringstream stream;
         stream << "Observed Vulkan swapchain " << create_info->imageExtent.width << 'x' << create_info->imageExtent.height
-               << " format=" << create_info->imageFormat << " usage=" << create_info->imageUsage;
+               << " format=" << create_info->imageFormat << " usage=" << create_info->imageUsage
+               << " colorSpace=" << create_info->imageColorSpace;
         detroitvr::log::write(detroitvr::log::Level::Info, stream.str());
+        if (create_info->imageFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+            create_info->imageFormat == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
+            detroitvr::log::write(detroitvr::log::Level::Warning,
+                "10-bit game output cannot be copied to OpenXR. Disable HDR in Detroit or launch with -TemporarySdr.");
+        }
     }
     return result;
 }
@@ -2095,6 +2103,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchai
             ? dispatch.function(device, swapchain, timeout, semaphore, fence, image_index)
             : VK_ERROR_INITIALIZATION_FAILED;
     }
+    DVR_ZONE("Detroit acquire image");
     detroitvr::flat_recorder::Scope acquire_timer(detroitvr::flat_recorder::Phase::Acquire);
     if(fence && g_upload_fences.active(device)) g_upload_fences.forget(device,fence);
     if (auto* resources = private_resource_observer(device)) resources->forget_semaphore(semaphore);
@@ -2163,6 +2172,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice device,VkFence fence) {
 
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device,uint32_t count,const VkFence* fences,
     VkBool32 wait_all,uint64_t timeout) {
+    DVR_ZONE("Detroit wait fences");
     detroitvr::flat_recorder::Scope wait_timer(detroitvr::flat_recorder::Phase::WaitFences);
     bool observe=g_upload_fences.active(device) && !detroitvr::PrivateCommandForward<vkWaitForFences>::active;
     detroitvr::StockTextureUploadFences::Observations observed;
@@ -2645,6 +2655,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
     VkPipeline* pipelines) {
     auto* private_resources = private_resource_observer(device);
     const auto observe=[&](PFN_vkCreateGraphicsPipelines fn,bool metadata_only) -> VkResult {
+        DVR_ZONE("Detroit graphics pipelines");
         // A new stock pipeline isn't visible to other game threads until we
         // return. Serialize publication, not the driver's shader compilation.
         const bool stock=private_resources && LayerState::instance().config().uses_stock_stereo();
@@ -4124,6 +4135,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(
                 draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,
                     false,vertex_count,draw,batch,batch);
             else draw();
+            if(!metadata_only && vertex_count==3 && instance_count==1 && !first_vertex && !first_instance)
+                atlas::motion_triangle(command_buffer);
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::Draw,vertex_count && instance_count,
                 detroitvr::PrivateCameraResources::RecordedCameraCommand::DrawArguments{
