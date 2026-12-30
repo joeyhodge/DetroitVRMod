@@ -792,7 +792,7 @@ void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources
                 }
                 ++f->hud;
                 if(hud->kind==detroitvr::StockHudKind::Screen)
-                    f->screen_regions.observe(f->size,packed->tiles,true);
+                    f->text_clips.add(f->screen_regions.observe(f->size,packed->tiles,true));
                 if(sample.pair) sample_graded_hud(sample,indexed,count,true,subrange);
                 clip(cb,0,1,&hud->clip->original);
                 set(cb,0,1,&hud->original);

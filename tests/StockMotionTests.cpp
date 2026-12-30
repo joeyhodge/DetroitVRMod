@@ -314,6 +314,7 @@ struct Fake {
     static inline std::map<std::string,XrAction> actions;
     static inline unsigned profiles{},created{},destroyed{},located{},pulses{},stops{};
     static inline bool tracking=true,fail_space{};
+    static inline XrPath current=1;
     static inline XrTime now{};
     static inline float trigger{},back{},amplitude{},offset{};
     static inline XrVector2f sticks[2]{};
@@ -395,6 +396,12 @@ struct Fake {
             [](XrSpace space) {CHECK(space!=XR_NULL_HANDLE);++destroyed;return XR_SUCCESS;}});
         if(id=="xrSyncActions") return bind(PFN_xrSyncActions{
             [](XrSession,const XrActionsSyncInfo*) {return XR_SUCCESS;}});
+        if(id=="xrGetCurrentInteractionProfile") return bind(PFN_xrGetCurrentInteractionProfile{
+            [](XrSession,XrPath path,XrInteractionProfileState* s) {
+                CHECK(path && s->type==XR_TYPE_INTERACTION_PROFILE_STATE);
+                s->interactionProfile=current;
+                return XR_SUCCESS;
+            }});
         if(id=="xrGetActionStateBoolean") return bind(PFN_xrGetActionStateBoolean{
             [](XrSession,const XrActionStateGetInfo* i,XrActionStateBoolean* b) {
                 if(i->action==actions.at("menu")) b->currentState=bool(clicks&2);
@@ -528,6 +535,48 @@ struct Recorder {
     bool start(){return true;}
     void stop(){command={};}
 };
+
+void reconnect() {
+    Fake::actions.clear();
+    Fake::created=Fake::destroyed=0;
+    Fake::fail_space=true;
+    Fake::trigger=Fake::offset=0;
+    auto session=handle<XrSession>(2);
+    SessionActions<Recorder> actions;
+    CHECK(actions.setup(Fake::get,handle<XrInstance>(1),session,true,true));
+    CHECK(actions.mode()==1 && Fake::destroyed==2);
+    C::Update u;
+    u.menu_open=u.foreground=true;
+    const auto tick=[&](int ms=12) {
+        Fake::now+=ms*1'000'000LL;
+        actions.configure(u,9);
+        actions.presented(Content::World,Fake::now-11'000'000,panel(),9);
+        actions.sample(session,true,Fake::now,handle<XrSpace>(22));
+        C::Input in{};actions.read(in);return in;
+    };
+    CHECK(tick().tracking==4);
+    Fake::fail_space=false;
+    CHECK(tick().controllers==1 && tick(2010).controllers==2);
+    CHECK(tick().tracking==3);
+    Fake::trigger=1;
+    CHECK(tick().keys==C::PointClick);
+    actions.profile_changed(session);
+    CHECK(!tick().keys && !tick().keys && !Recorder::command.active());
+    Fake::trigger=0;tick();
+    Fake::trigger=1;
+    CHECK(tick().keys==C::PointClick);
+    Fake::current=2; // profile change without a notification
+    CHECK(!tick(1010).keys && !tick().keys);
+    Fake::trigger=0;Fake::tracking=false;
+    for(int i=0;i<60;i++) tick(110);
+    auto activity=actions.take_activity();
+    CHECK(activity.profile_changes==2 && activity.repairs==3 && activity.repair_failures==1);
+    CHECK(activity.bound==3 && activity.poses==3);
+    Fake::tracking=true;
+    CHECK(tick().tracking==3 && actions.take_activity().recoveries==2);
+    actions.detach(session);actions.release();
+    CHECK(Fake::destroyed==Fake::created);
+}
 
 void panel_session() {
     Fake::actions.clear();
@@ -765,5 +814,5 @@ void game_session(bool frame) {
 }
 
 int main() {
-    pointers();reticles();play();release_keys();profiles();xr();panel_session();game_session(false);game_session(true);
+    pointers();reticles();play();release_keys();profiles();xr();reconnect();panel_session();game_session(false);game_session(true);
 }

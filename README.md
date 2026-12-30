@@ -198,10 +198,11 @@ See [controls, profiles and performance](docs/DetroitVRStockProfiles.md),
 and [r166 tracking, delivery and Native checks](docs/Native-r166.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
-[Native 2.0 Vulkan multiview](docs/Native-r145.md) is a one-launch test.
+[Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
 Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.0 / Vulkan multiview (test)** under **Graphics**. Use
-Desktop, Quality or Ultra output with **Game setting** scene scale. For WMR
+check **Native 2.1 / Vulkan multiview (test)** under **Graphics**. Use
+Desktop, Quality or Ultra output with **Game setting** scene scale.
+The simulator also accepts Wide and Wide+. For WMR
 keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
 Quality and Ultra are experimental. Only compatible geometry batches use multiview.
 It does not increase per-eye resolution. Leave it unchecked for regular Native.
@@ -250,6 +251,10 @@ accepts two independent, process-local switches, for example:
   the camera. With Reconstruct, try the optional full-resolution HUD regions
   and the Auto, Quality or Performance GPU budget. See [r182 comparisons,
   restrictions and counters](docs/Native-r182.md).
+- **FidelityFX** is an opt-in Native experiment using AMD FSR2 shader kernels
+  with DetroitVR's existing eye histories, not a drop-in FSR2 SDK backend.
+  Select Auto transfer, Game filters and leave multiview off for a headset
+  comparison. See [r186 controls, fallbacks and validation](docs/Native-r186.md).
 - **Graphics > Distance detail** or `-Textures AF16` requests up to 16x
   anisotropy on eligible repeating materials. Try this without a negative
   mip bias first. It cannot move mesh LOD transitions or change draw distance.

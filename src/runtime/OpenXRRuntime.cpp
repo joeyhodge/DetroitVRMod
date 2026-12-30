@@ -930,6 +930,9 @@ bool OpenXRRuntime::poll_events() {
             const auto hz=reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&event)->toDisplayRefreshRate;
             if(hz>=1 && hz<=1000) m_refresh_hz.store(uint32_t(hz*10+0.5f),std::memory_order_relaxed);
         }
+        if(event.type==XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED &&
+           reinterpret_cast<const XrEventDataInteractionProfileChanged*>(&event)->session==m_session)
+            m_motion.profile_changed(m_session);
         if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             const auto* changed = reinterpret_cast<const XrEventDataSessionStateChanged*>(&event);
             if (changed->session != m_session) {
@@ -1322,7 +1325,8 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
         const auto output_bytes=std::max<VkDeviceSize>(byte_size,4ull*target_width*target_height)+
             (mode==2 ? byte_size/2 : 0);
         bool prepared=m_resolve.prepare(m_vk_device,m_vk_get_device_proc_addr,properties,byte_size,motion,
-                                        mode ? output_bytes : 0);
+                                        mode ? output_bytes : 0,
+                                        mode==2 && GetEnvironmentVariableW(L"DETROITVR_FIDELITYFX",nullptr,0)!=0);
         if(mode && !prepared) {
             m_resolve.release_images();
             log::write(log::Level::Warning,"Native reconstruction unavailable; using legacy width filter");
@@ -1356,7 +1360,8 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
                 std::ostringstream status;
                 status<<"Native reconstruction: mode="<<mode<<" target="<<target_width<<'x'<<target_height
                       <<" outputBytes="<<m_resolve.output_bytes<<" history="<<bool(m_resolve.previous)
-                      <<" wide="<<wide<<" profile="<<int(profile)<<" fullHud="<<m_resolve.full_hud;
+                      <<" wide="<<wide<<" profile="<<int(profile)<<" fullHud="<<m_resolve.full_hud
+                      <<" fxRequested="<<m_resolve.fx_requested<<" fxReady="<<bool(m_resolve.fidelity);
                 log::write(log::Level::Info,status.str());
             }
             if(motion && !mode) log::write(m_resolve.previous ? log::Level::Info : log::Level::Warning,m_resolve.previous ?
@@ -4249,6 +4254,8 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                         eye.world_depth=f->depthEye.read();
                         eye.world_color=f->colorEye.read();
                         eye.hud=f->screen_regions.read();
+                        eye.clips=f->text_clips.read();
+                        eye.dialogue=f->markers && m_dialogue_reader.load(std::memory_order_relaxed);
                         eye.mirror=f->reflection_regions.read();
                         if(slot.guides.depth && eye.lane && eye.lane->guides && eye.world_depth.width*2==r.width &&
                            eye.world_depth.height==r.height && eye.world_color.width*2==r.width &&
@@ -4609,7 +4616,10 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
            <<" xrSettingsRay="<<a.ray<<" xrSettingsSteps="<<a.nav
            <<" xrPanelInput="<<a.panels<<" xrGrip="<<a.grip<<" xrPanelRay="<<a.aimed
            <<" xrCursor="<<a.moves<<" xrClick="<<a.clicks
-           <<" xrBack="<<a.backs<<" xrPlay="<<a.world<<" xrBlocked="<<a.blocked;
+           <<" xrBack="<<a.backs<<" xrPlay="<<a.world<<" xrBlocked="<<a.blocked
+           <<" xrBound="<<a.bound<<" xrPoses="<<a.poses<<" xrProfileChanges="<<a.profile_changes
+           <<" xrRepairs="<<a.repairs<<" xrRepairFailures="<<a.repair_failures
+           <<" xrRecovered="<<a.recoveries<<" xrSyncErrors="<<a.sync_errors;
     }
     out<<" selectedR="<<o.selected_right<<" selectUs="<<o.select_us
        <<" noR="<<o.no_right<<" noApplyR="<<o.before_apply<<" noUploadR="<<o.before_upload
@@ -4624,7 +4634,9 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
         <<" coldRestarts="<<o.cold_restarts
        <<" edge2D="<<o.edge_pairs<<" depthPairs="<<o.depth_pairs<<" velocityPairs="<<o.velocity_pairs
        <<" guidedPairs="<<o.guided_pairs<<" jitterPairs="<<o.jitter_pairs
+       <<" fxPairs="<<o.fx_pairs<<" fxFallback="<<o.fx_fallback
        <<" hudExcluded="<<o.hud_exclusions<<" hudComposite="<<o.hud_composites
+       <<" hudPatches="<<o.hud_regions<<" dialogueHQ="<<o.dialogue_pairs
        <<" mirrorExcluded="<<o.mirror_exclusions
        <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits
        <<" motionPairs="<<o.motion_pairs<<" contrastPairs="<<o.contrast_pairs;
@@ -5228,10 +5240,19 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
         const auto max_height=std::min(m_swapchains[0].height,m_swapchains[1].height);
         shape.extend(max_height,m_resolve.output_bytes,m_resolve.reconstruction_mode==2);
     }
+    const auto uncapped=shape;
     m_resolve.budget.limit(shape);
+    gpu::HudPlan hud;
+    // F6 is explicit. A prompt stencil can cover a whole eye: in that
+    // case no guessed crop is safe. Use the current frame at the original
+    // target, without temporal blending, while the reader is active.
+    const bool reading=paired_atlas && shape.dst_height && m_resolve.full_hud &&
+        !m_resolve.budget.paused && m_resolve.budget.step<3 && m_scene_upload.stock[0].dialogue &&
+        !m_scene_upload.stock[0].menu_painted && !m_scene_upload.stock[1].menu_painted;
+    if(reading) shape=uncapped;
     const auto detail=m_detail.load(std::memory_order_relaxed);
     const bool filtered=m_resolve.temporal && !m_resolve.budget.paused;
-    const bool temporal=filtered && detail.stability!=1;
+    const bool temporal=filtered && detail.stability!=1 && !reading;
     constexpr uint32_t strength[]{0,0,2,1,3};
     if(filtered) shape.clarity=detail.sharp ? strength[detail.sharp] : uint32_t(m_resolve.clarity);
     shape.motion=temporal && m_resolve.previous;
@@ -5263,11 +5284,14 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
        shape.height==source.height && !m_scene_upload.stock[0].menu_painted) {
         shape.hud=m_scene_upload.stock[0].hud;
         shape.mirror=m_scene_upload.stock[0].mirror;
+        const auto& clips=m_scene_upload.stock[0].clips;
+        for(auto pair:clips) for(unsigned i=0;i<2;i++)
+            shape.hud[i]=stock_regions::unite(shape.hud[i],pair[i]);
         const auto& l=m_swapchains[0];const auto& r=m_swapchains[1];
         if(m_resolve.full_hud && !m_resolve.budget.paused && m_resolve.budget.step<3 &&
            l.width==r.width && l.height==r.height &&
            xr_vk::transfer_format(m_scene_upload.format,m_color_format)==m_color_format)
-            shape.plan_hud(l.width,l.height);
+            hud.make(shape,l.width,l.height,clips);
     }
     const bool direct=stock && m_pair_pacing && m_headset.scale==100 && !shape.full_width &&
         xr_vk::transfer_format(m_scene_upload.format,m_color_format)==m_color_format &&
@@ -5331,7 +5355,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             inputs[i]=lane ? lane->xr.buffer : m_scene_upload.buffer;
             offsets[i]=lane || shared ? 0 : i*m_scene_upload.byte_size;
         }
-        m_resolve.record(m_command_buffer,inputs,offsets,paired_atlas,shape,direct_resolve,mono);
+        m_resolve.record(m_command_buffer,inputs,offsets,paired_atlas,shape,direct_resolve,mono,hud);
     }
     // The intermediate image is reused only after the previous eye's blit
     // has finished reading it. Both eye swapchains remain acquired throughout.
@@ -5419,17 +5443,21 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             if(shape.full_width) {
                 // The world blit already contains the original HUD. Replace
                 // that area, never alpha-blend the same text over itself.
-                const auto rect=shape.overlay_rect(eye);
-                auto overlay=upload_region;
-                overlay.bufferOffset+=4ull*shape.dst_width*shape.dst_height;
-                overlay.imageOffset={rect.offset.x,rect.offset.y,0};
-                overlay.imageExtent={rect.extent.width,rect.extent.height,1};
+                std::array<VkBufferImageCopy,4> overlays{};
+                for(unsigned i=0;i<hud.count;i++) {
+                    const auto rect=hud.patches[i].rects[eye];
+                    auto& overlay=overlays[i];
+                    overlay=upload_region;
+                    overlay.bufferOffset+=4ull*hud.patches[i].offset;
+                    overlay.imageOffset={rect.offset.x,rect.offset.y,0};
+                    overlay.imageExtent={rect.extent.width,rect.extent.height,1};
+                }
                 auto after=eye_to_destination;
                 after.oldLayout=after.newLayout;
                 after.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
                 m_vk_cmd_pipeline_barrier(m_command_buffer,VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&after);
-                m_vk_cmd_copy_buffer_to_image(m_command_buffer,m_resolve.result,after.image,after.newLayout,1,&overlay);
+                m_vk_cmd_copy_buffer_to_image(m_command_buffer,m_resolve.result,after.image,after.newLayout,hud.count,overlays.data());
             }
         }
 
@@ -5470,10 +5498,14 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             stats.edge_pairs+=shape.dst_height!=0;
             stats.hud_exclusions+=bool(shape.hud[0] || shape.strip[0]);
             stats.hud_composites+=shape.full_width!=0;
+            stats.hud_regions+=hud.count;
+            stats.dialogue_pairs+=reading;
             stats.mirror_exclusions+=shape.mirror[0]!=0;
             stats.depth_pairs+=shape.guidance>0;
             stats.velocity_pairs+=shape.guidance==2;
             stats.guided_pairs+=shape.guidance && shape.reuse;
+            stats.fx_pairs+=m_resolve.fx_dispatched;
+            stats.fx_fallback+=m_resolve.fx_requested && !m_resolve.fx_dispatched;
             if(shape.guidance) {
                 const auto& j=m_scene_upload.stock[0].camera.jitter;
                 stats.jitter_pairs+=j[0]!=0 || j[1]!=0;

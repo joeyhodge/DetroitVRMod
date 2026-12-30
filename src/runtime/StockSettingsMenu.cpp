@@ -409,7 +409,9 @@ void draw_panel(const Model& model) {
     if(model.page==Page::Choices) help=model.controllers==2 ? "Face buttons or Choices + look stick." :
         "Enable controller play at launch.";
     if(model.page==Page::Hands || model.page==Page::Bindings)
-        help=model.controllers==2 ? (model.tracking==3 ? "Game menus: stick or hold grip to aim." :
+        help=model.tracking==4 ? "Reconnecting tracking spaces..." :
+            model.tracking==5 ? "No active poses. Wake controllers." :
+            model.controllers==2 ? (model.tracking==3 ? "Game menus: stick or hold grip to aim." :
             model.tracking==1 ? "Waiting for right controller tracking." :
             model.tracking==2 ? "Waiting for left controller tracking." : "Waiting for both tracked controllers.") :
             model.controllers ? "Menu only. Enable play at launch." : "Enable controllers in launcher Graphics.";
@@ -566,7 +568,8 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         input.page,input.read_boost,input.performance,input.menu_open && input.page==Page::Reading && input.inspect,
         input.camera,input.shortcuts,input.selected,input.occupied,
         input.running,input.requested,input.depth_option,input.route_info,headset,input.detail,input.reader,input.dialogue_zoom,
-        input.motion,input.pointer,input.controllers,input.page==Page::Hands ? input.tracking : uint8_t{}};
+        input.motion,input.pointer,input.controllers,
+        input.page==Page::Hands || input.page==Page::Bindings ? input.tracking : uint8_t{}};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);

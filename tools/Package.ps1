@@ -45,7 +45,7 @@ $files=@(
     'layers/DetroitVRHeadset.exe','layers/ImGui-LICENSE.txt','layers/OpenXR-LICENSE.txt'
 )
 foreach ($mode in 'OpenXR','SteamVR','WMR','Simulator','Native','Synced','AFR','Mono') {$files+="Start-$mode.cmd"}
-foreach ($name in 'DetroitVR','OpenVR','SafetyHook','SPIRV-Reflect','Vulkan-Headers','GLM','VMA','Zycore','Zydis','JsonCpp') {
+foreach ($name in 'DetroitVR','OpenVR','SafetyHook','SPIRV-Reflect','Vulkan-Headers','GLM','VMA','FidelityFX','Zycore','Zydis','JsonCpp') {
     $files+="licenses/$name.txt"
 }
 if (Test-Path -LiteralPath "$root\licenses\Tracy.txt") {$files+='licenses/Tracy.txt'}

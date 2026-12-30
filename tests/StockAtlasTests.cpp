@@ -54,6 +54,8 @@ int main(int argc,char** argv) {
         CHECK(!mv::within_extent(Trial::WmrDesktop,1922,1080) && !mv::within_extent(Trial::WmrDesktop,1920,1081));
         CHECK(!mv::within_extent(Trial::WmrDesktop,1919,1080) && !mv::within_extent(Trial::WmrDesktop,0,1080));
         CHECK(mv::within_extent(Trial::Simulator,2560,1440) && !mv::within_extent(Trial::Simulator,2880,1620));
+        CHECK(mv::within_extent(Trial::Simulator,2688,1512) && mv::within_extent(Trial::Audit,3072,1728));
+        CHECK(!mv::within_extent(Trial::WmrUltra,2688,1512) && !mv::within_extent(Trial::Simulator,3072,1440));
         for(auto tag:{L'Q',L'U'}) {
             const auto high=[&](std::wstring_view k){
                 return k==L"DETROITVR_WMR_MULTIVIEW" || k==L"DETROITVR_NATIVE_OUTPUT" ? tag : wmr(k);
@@ -124,12 +126,18 @@ int main(int argc,char** argv) {
         auto a=reinterpret_cast<VkBuffer>(uintptr_t(1)), b=reinterpret_cast<VkBuffer>(uintptr_t(2));
         CHECK(!inputs.append(a,64,UINT64_MAX-3,1,32));
         CHECK(!inputs.append(a,64,0,0,32));
-        CHECK(!inputs.append(a,64,0,2,20));
+        CHECK(!inputs.append(a,64,0,2,16) && !inputs.append(a,64,0,2,21));
+        CHECK(!inputs.append(a,64,0,2,0xfffffffcu));
         CHECK(!inputs.append(a,63,12,2,32));
         CHECK(inputs.append(a,64,12,2,32));
-        CHECK(!inputs.append(b,64,0,1,32));
         CHECK(inputs.regions.size()==2 && inputs.regions[1].srcOffset==44 &&
               inputs.regions[1].dstOffset==mv::IndirectInputs::base+20);
+        CHECK(inputs.append(b,64,0,1,0) && inputs.append(b,64,24,2,20));
+        CHECK(inputs.used==2 && inputs.repacked && inputs.runs[1].source==b &&
+              inputs.runs[1].first==2 && inputs.runs[1].count==3);
+        for(unsigned k=2;k<32;++k) CHECK(inputs.append((k&1)?b:a,64,0,1,32));
+        CHECK(!inputs.append(a,64,0,1,32) && inputs.used==32 && inputs.regions.size()==35);
+        CHECK(inputs.append(b,64,0,1,32) && inputs.runs[31].count==2);
     }
     if(argc==4 && std::string_view(argv[1])=="--multiview") {
         const auto convert=[](const fs::path& in,const fs::path& output) {
@@ -761,6 +769,17 @@ int main(int argc,char** argv) {
     // A command buffer may retire after the user toggles Depth off and
     // back on during the very same shot. Do not reapply the old limit.
     Recorder::publish(1,7,1,53,{1904,1041},&f,{},1);
+    {
+        const auto fresh=Recorder::find(1,7,1,53);
+        CHECK(fresh && !fresh->conflict && !fresh->distinctIblImage && !fresh->unknownIblClip);
+        CHECK(!fresh->depthEye.read().width && !fresh->colorEye.read().height);
+        const auto key=stock_regions::bounds(952,1041,24,13,48,33);
+        fresh->text_clips.add({key,key});
+        fresh->depthEye.observe(VkViewport{0,0,952,1041,0,1});
+        fresh->colorEye.observe(VkViewport{952,0,952,1041,0,1});
+        CHECK(fresh->text_clips.read()[0][1]==key && fresh->depthEye.read().width==952 &&
+              fresh->colorEye.read().height==1041 && !fresh->conflict && !fresh->graphics);
+    }
     auto delayed=Recorder::active.load()->guard;
     CHECK(Recorder::probing && depth_guard.accept(delayed,.04f,Frame::Clock::now()));
     Recorder::publish(2,8,1,54,{1904,1041},&f);
@@ -882,6 +901,10 @@ int main(int argc,char** argv) {
         frame.screen_regions.observe({2560,1440},tiles,true);
         auto both=frame.screen_regions.read();
         CHECK(both[0] && both[0]==both[1]);
+        stock_regions::Patches clips;
+        clips.add({0,both[1]});
+        clips.add(both);clips.add(both);
+        CHECK(clips.read()[0]==both && !clips.read()[1][0]);
         auto exclusion=stock_regions::rect(both[0],1280,1440);
         CHECK(exclusion.offset.y<=1310 && exclusion.offset.y>1290 && exclusion.offset.y+exclusion.extent.height>=1390);
         tiles[0].scissor.offset.x=0;

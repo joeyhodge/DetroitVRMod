@@ -212,20 +212,31 @@ motion or frame delivery suffers. Textures and resolve are independent.
 Wide requires 6 GiB / 3456 MiB; Wide+ requires 7 GiB / 4608 MiB.
 These two follow a separate ladder (Wide+ to Wide to Ultra), not the
 Ultra+ ladder. They preserve the aspect ratio and lens projection. With
-Reconstruct, Wide keeps extra horizontal samples when the GPU budget
-requires reducing the resolved image. Neither Wide tier uses multiview.
+Reconstruct or FidelityFX, Wide keeps extra horizontal samples when the GPU
+budget requires reducing the resolved image. Wide multiview is simulator-only.
 Above Wide+ (3072x1728), the snapshot pool does not capture depth and
 velocity; use a smaller tier to test history.
 
 **GPU budget** is the share of a display period targeted for XR upload,
 not a limit on total game frame time. Start with Auto (18%). Quality
 (23%) spends more time on the resolve, and Performance (14%) starts
-Reconstruct at a reduced size. These profiles require Adaptive,
-Reproject or Reconstruct.
+Reconstruct or FidelityFX at a reduced size. These profiles require Adaptive,
+Reproject, Reconstruct or FidelityFX.
 
-**Full-resolution HUD regions** is optional with Native Reconstruct.
-It replaces eligible text regions directly from that eye's source
-when the world resolve steps down. Look for `hudComposite` in the log;
+**FidelityFX** is an experimental Native color resolve. Compare with
+Reconstruct first. Keep Auto transfer and disable the comfort vignette.
+It uses AMD FSR2 upsampling and accumulation with DetroitVR depth,
+velocity checks and per-eye history. It is not the full FSR2 SDK pipeline.
+See `fxPairs` for dispatched pairs and `fxFallback` for regular resolves
+when the inputs, budget or history are unsuitable. Camera cuts, moving
+edges and transparent effects can reject history. This is not frame generation.
+
+**Full-resolution HUD regions** is optional with Native Reconstruct or
+FidelityFX. It can replace up to four separate paired regions from the
+original eye tiles when the world resolve steps down. F6 reader mode
+prioritizes current-frame resolution during recognized marker draws
+if the GPU budget permits. Look for `hudComposite`, `hudPatches` and
+`dialogueHQ` in the log;
 zero is normal if already at full resolution or out of budget. This
 does not increase the source font resolution. To compare on WMR:
 
@@ -360,12 +371,14 @@ Leave **Also control Detroit** off to test just the menu. Connect and wake
 the controllers and release all buttons. Click the right stick to open
 or close DetroitVR settings; click the left stick to recenter.
 
-**Controllers on but not tracking?** In one headset test, the controllers
-were already on at launch and needed a restart. Pause with the gamepad,
-release all inputs, and turn both motion controllers off and on once while
-Detroit stays open. Wait for the PC runtime to track both, refocus Detroit,
-then click the right stick to test settings. If tracking is still missing,
-use the gamepad. Check both opt-ins again next launch.
+**Controllers on but not tracking?** Pause with the gamepad, release all
+inputs and refocus Detroit. Wake both controllers and give the OpenXR
+runtime a few seconds. Hands shows missing controllers or inactive poses.
+DetroitVR retries missing aim/grip spaces and clears pending controls on
+profile changes. If tracking is still missing, turn both controllers off
+and on once while Detroit stays open. Wait for PC VR tracking, refocus
+Detroit, then click the right stick to test settings. Keep a gamepad
+available. Check both opt-ins again next launch.
 
 Aim at a row on the settings quad. The dot marks the end of the ray.
 The orange underline indicates the
@@ -519,7 +532,7 @@ finger tracking.
   wrong way. Damping reduces small game-camera movements, tapering out by
   6 cm or 3 degrees. It does not smooth your tracked head pose. Vignette
   dims the edges with Balanced, Clarity, Adaptive, Reproject, Temporal,
-  Edge or Reconstruct. Leave it off to use Reconstruct history. In Full lens,
+  Edge, Reconstruct or FidelityFX. Leave it off for guided history. In Full lens,
   try one step of HUD or subtitle inset if the outer edges are hard to see.
   Each step shrinks that screen-space group by 5% of its starting width;
   it does not move world markers or affect the game controls.

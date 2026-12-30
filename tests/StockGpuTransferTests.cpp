@@ -523,7 +523,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     auto g2=gpu::Shape::make({2560,1440},{{},{2560,1440}},true,2472,true);
     CHECK(g2.extend(2416,4ull*(2472*2416+1280*1440),true));
     CHECK(g2.rows()==2416 && g2.dst_width==2472);
-    CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,count*4,true,outPixels*4));
+    CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,count*4,true,outPixels*4,true));
+    CHECK(resolve.fidelity && resolve.fx_requested);
     CHECK(resolve.reconstruct && resolve.previous && resolve.write_constants);
     reconstruction::Camera cam;
     cam.y_sign=-1;
@@ -537,6 +538,12 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     moved.clip_to_world[1][13]=-.05f;
     CHECK(tr.make(moved,cam) && tr.previous[1][13]==.05f && tr.previous[0][13]==0.f);
     CHECK(tr.make(cam,moved) && tr.previous[1][13]==-.05f);
+    moved.jitter={.001f,-.002f};
+    CHECK(tr.make(cam,moved) && tr.sample_uv[2]==.0005f && tr.sample_uv[3]==.001f);
+    std::array<uint32_t,2*nx> spatial{};
+    for(bool fx:{false,true}) {
+    resolve.fx_requested=fx;
+    resolve.history={};
     stamp=gpu::Shot{1,1,1,1,1,1,1,1,1,10'000'000};
     for(unsigned pass=0;pass<8;++pass) {
         auto job=grid;
@@ -551,10 +558,15 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         if(pass==1) stamp.eyes[0].position[0]=.02f;
         if(pass==0) job.hud[0]=stock_regions::bounds(nx/2,ny,3,14,7,18);
         if(pass==1) job.mirror[1]=stock_regions::bounds(nx/2,ny,20,14,25,18);
+        gpu::HudPlan hud;
         if(pass==5) {
             job.dst_width=48;job.dst_height=40;
-            CHECK(!job.plan_hud(48,40) && !job.plan_hud(8192,8192));
-            CHECK(job.plan_hud(nx,ny*2));
+            CHECK(!hud.make(job,48,40) && !hud.make(job,8192,8192));
+            stock_regions::Patches clips;
+            const auto key=stock_regions::bounds(nx/2,ny,1,1,3,3);
+            clips.add({key,key});clips.add({key,key});clips.add({key,0});
+            clips.add({key,stock_regions::bounds(nx/2,ny,20,10,22,12)});
+            CHECK(hud.make(job,nx,ny*2,clips.read()) && hud.count==2);
         }
         job.reuse=job.guidance && resolve.history.begin(stamp,job,&cam,&job);
         CHECK(bool(job.reuse)==(pass==1 || pass==2 || pass==3));
@@ -569,6 +581,9 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             if(k/nx>=24 && k/nx<28) planes[k]=pass ? 0x80707070u : 0xff606060u;
             planes[count+k]=pass==2 && left ? 0x3e800000u:0x3f000000u;
             if(pass==3 && !left) planes[2*count+k]=0x3c00u;
+            if(!pass && k==15*nx+15) planes[count+k]=0x3e800000u;
+            if(k/nx==30 && k%4==1) planes[k]+=0x00202020u;
+            if(pass==1 && k/nx==30 && k%nx==nx/2+5) planes[2*count+k]=0x7e00u;
         }
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         VK(vkBeginCommandBuffer(xr.cb,&begin));
@@ -576,7 +591,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
-        resolve.record(xr.cb,{host,{}},{},true,job,direct);
+        resolve.record(xr.cb,{host,{}},{},true,job,direct,false,hud);
+        CHECK(resolve.fx_dispatched==(fx && job.reuse));
         VkBufferCopy copy{0,0,8*outPixels};
         vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&copy);
         bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -590,17 +606,25 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             const auto now=planes[eye*nx/2];
             const auto mid=samples[job.rows()/2*job.dst_width+job.dst_width/2];
             CHECK(samples[job.rows()*job.dst_width-1]==now);
-            CHECK(samples[0]==mid);
+            if(pass==1 && !eye) CHECK(samples[0]<now && samples[0]>=now-3);
+            else CHECK(samples[0]==mid);
             if(pass==5) {
-                const auto area=job.overlay_rect(eye);
+                const auto area=hud.patches[0].rects[eye];
                 const auto count=area.extent.width*area.extent.height;
                 const auto offset=job.rows()*job.dst_width;
                 CHECK(count && offset+count<=2*ny*nx);
+                CHECK(hud.patches[0].offset==offset && hud.patches[1].offset==offset+count);
+                CHECK(samples[hud.patches[1].offset]==now);
                 CHECK(samples[offset+count/2]==(eye ? 0xff505050u : 0xff707070u));
             }
-            if(pass==1 || (pass==2 && eye)) CHECK(mid<now && mid>=now-3);
+            if(pass==1 && !eye) CHECK(mid==now); // one footprint tap across a depth edge
+            else if(pass==1 || (pass==2 && eye)) CHECK(mid<now && mid>=now-3);
             else CHECK(mid==now);
             if(pass==1) {
+                const auto* detail=samples+60*nx;
+                auto* ref=spatial.data()+eye*nx;
+                if(!fx) std::copy_n(detail,nx,ref);
+                else CHECK(!std::equal(detail,detail+nx,ref));
                 const auto pulse=samples[10*nx+nx/2];
                 CHECK(samples[ny*nx+(eye ? 45:10)]==now); // current mirror or departed UI
                 CHECK(eye ? pulse==0xff545454u : pulse==0xff6c6c6cu);
@@ -613,7 +637,9 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         resolve.history.delivered(stamp.schedule,stamp.first,pass!=4);
         ++stamp.first;++stamp.last;++stamp.schedule;stamp.display+=16'000'000;
     }
+    }
     resolve.release();
+    std::puts("Native FidelityFX: per-eye accumulation, footprint rejection and fallback passed");
     std::puts("Native 2D: independent edges, guide depth, motion mismatch, camera cut and failed delivery passed");
     std::puts("Reproject: ping-pong, independent occlusion rejection, subtitle contrast and cut reset passed");
     std::puts("Mono: full-width direct and staged single-view resolves passed");

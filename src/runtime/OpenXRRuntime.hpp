@@ -135,6 +135,7 @@ public:
         } while(requested!=old && !m_stock_camera.compare_exchange_weak(old,requested));
         if(input.hud_controls)
             m_stock_hud_tuning.store(input.effective_hud(),std::memory_order_relaxed);
+        m_dialogue_reader.store(input.reader && !input.inspect,std::memory_order_relaxed);
         if(input.detail.valid()) m_detail.store(input.detail,std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
         const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
@@ -656,6 +657,7 @@ private:
     std::atomic<CameraRequest> m_stock_camera{};
     std::atomic<StockDetail> m_detail{};
     std::atomic<StockHudTuning> m_stock_hud_tuning{};
+    std::atomic_bool m_dialogue_reader{};
     std::atomic_bool m_stock_rmb{};
     std::atomic_bool m_stock_menu_requested{};
     std::atomic_bool m_performance_requested{},m_last_settings_visible{};
@@ -925,8 +927,8 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
-        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{};
-        uint64_t hud_exclusions{},hud_composites{},mirror_exclusions{};
+        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{};
+        uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
@@ -992,6 +994,8 @@ private:
             VkExtent2D world_depth{},world_color{};
             StockEyeContinuity::Lighting lighting{};
             stock_regions::Pair hud{},mirror{};
+            stock_regions::Clips clips{};
+            bool dialogue{};
             StockEyeContinuity::Grid sample{};
             size_t sampled{};
             bool menu_painted{};

@@ -103,6 +103,7 @@ struct Frame {
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
     stock_regions::Coverage screen_regions,reflection_regions;
+    stock_regions::Patches text_clips;
     std::atomic_uint32_t portalWorld{},portalMatched{};
     std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
     // A second lighting draw can target the same attachment. Do not infer
@@ -225,11 +226,15 @@ inline std::optional<PairedHud> pack_hud(const Frame& f,const StockHudDraw& left
 
 // Only the accepted base camera supplies geometry. The adjacent reference
 // tick is an independent control, never a source of right-hand atlas pixels.
-struct Recorder {
-    static inline std::atomic<Ticket> active;
-    static inline std::mutex lock;
-    static inline Ticket slots[8];
-    static inline std::atomic_bool probing{};
+// The camera allocates frames, the Vulkan recorder fills them and OpenXR
+// consumes them. Bind all three translation units to the same layout: an
+// incremental build using a stale frame size must fail at link time.
+template<size_t Bytes,size_t Alignment>
+struct FrameRecorder {
+    static std::atomic<Ticket> active;
+    static std::mutex lock;
+    static Ticket slots[8];
+    static std::atomic_bool probing;
     static void publish(uint64_t schedule,uint64_t pair,uint64_t cut,uint64_t tick,
                         VkExtent2D size,const stereo::PrivateCameraFamily* family,
                         std::array<StockHudLens,2> lenses={},float metresScale=0) noexcept try {
@@ -282,4 +287,5 @@ struct Recorder {
         return f && f->schedule==schedule && f->pair==pair && f->cut==cut && f->tick==tick ? f : nullptr;
     }
 };
+using Recorder=FrameRecorder<sizeof(Frame),alignof(Frame)>;
 } // namespace detroitvr::atlas

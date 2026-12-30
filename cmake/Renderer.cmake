@@ -25,6 +25,7 @@ set(DETROITVR_COMMON_SOURCES
 )
 
 add_library(DetroitVRLayer SHARED
+    src/common/StockAtlasFrame.cpp
     ${DETROITVR_COMMON_SOURCES}
     src/common/PrivateCameraFamily.cpp
     src/common/StereoCullingVolume.cpp

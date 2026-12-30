@@ -51,6 +51,8 @@ class SessionActions {
     PFN_xrGetActionStateFloat scalar{};
     PFN_xrGetActionStateVector2f vector{};
     PFN_xrGetActionStatePose pose{};
+    PFN_xrCreateActionSpace createSpace{};
+    PFN_xrGetCurrentInteractionProfile currentProfile{};
     PFN_xrLocateSpace locate{};
     PFN_xrDestroySpace destroySpace{};
     PFN_xrApplyHapticFeedback vibrate{};
@@ -76,6 +78,37 @@ class SessionActions {
     XrTime last_pulse[2]{}, last_time{},accepted_time{},surface_time{};
     uint64_t last_epoch{};
     int last_pointer{-1};
+    bool want_play{},can_track{},refresh_profiles{};
+    XrPath profiles[2]{};
+    XrTime last_profile_read{},last_retry{},missing_since[2]{};
+    unsigned attempts[2]{},lost{};
+
+    // The action set stays attached. Create replacement spaces as a unit:
+    // never mix a previous grip and a new aim, even if allocation fails.
+    bool rebuild(XrSession session,unsigned mask) noexcept {
+        HandPaths next[2]{};
+        auto dispose=[&] {
+            for(auto& h:next) for(auto space:{h.aim,h.grip}) if(space) destroySpace(space);
+        };
+        for(unsigned i=0;i<2;i++) if(mask&(1u<<i)) {
+            auto make=[&](XrAction action,XrSpace& out) {
+                XrActionSpaceCreateInfo ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+                ci.poseInActionSpace.orientation.w=1;
+                ci.action=action;ci.subactionPath=hands[i].path;
+                XrSpace space{};
+                if(createSpace(session,&ci,&space)!=XR_SUCCESS || !space) return false;
+                out=space;
+                return true;
+            };
+            if(!make(a.aim,next[i].aim) || !make(a.grip,next[i].grip)) {dispose();return false;}
+        }
+        for(unsigned i=0;i<2;i++) if(mask&(1u<<i)) {
+            std::swap(next[i].aim,hands[i].aim);
+            std::swap(next[i].grip,hands[i].grip);
+        }
+        dispose();
+        return true;
+    }
 
     void clear() noexcept {
         input.reset();active=previous=press=0;
@@ -112,6 +145,7 @@ public:
     // Frame-owner only. Log interval counts, never button sequences or positions.
     struct Activity {
         unsigned sampled{},axes{},tracked{},ray{},nav{},panels{},grip{},aimed{},moves{},clicks{},backs{},world{},blocked{};
+        unsigned profile_changes{},repairs{},repair_failures{},recoveries{},sync_errors{},bound{},poses{};
     };
     Activity take_activity() noexcept {return std::exchange(activity,Activity{});}
     motion::Reticle reticle(C::Page page,uint64_t epoch,uint64_t serial) const noexcept {
@@ -155,7 +189,15 @@ public:
         last_time=accepted_time=0;
         accepted=Content::None;
         surface={};
+        missing_since[0]=missing_since[1]=0;
+        refresh_profiles=true;
         clear();
+    }
+    void profile_changed(XrSession session) noexcept {
+        if(!attached) return;
+        ++activity.profile_changes;
+        attempts[0]=attempts[1]=0;
+        unfocus(session);
     }
     void detach(XrSession session) noexcept {
         unfocus(session);
@@ -165,6 +207,9 @@ public:
             *space=XR_NULL_HANDLE;
         }
         attached=spatial=playing=menu_was_open=false;
+        want_play=can_track=refresh_profiles=false;
+        last_profile_read=last_retry=0;lost=0;
+        for(int i=0;i<2;i++) {profiles[i]=XR_NULL_PATH;attempts[i]=0;}
         last_panel=0;activity={};
         last_pointer=-1;
         clear();
@@ -193,7 +238,7 @@ public:
         PFN_xrStringToPath path{};
         PFN_xrSuggestInteractionProfileBindings suggest{};
         PFN_xrAttachSessionActionSets attach{};
-        PFN_xrCreateActionSpace createSpace{};
+        resolve("xrGetCurrentInteractionProfile",currentProfile);
         if(!resolve("xrCreateActionSet",createSet) || !resolve("xrDestroyActionSet",destroy) ||
            !resolve("xrCreateAction",createAction) || !resolve("xrStringToPath",path) ||
            !resolve("xrSuggestInteractionProfileBindings",suggest) ||
@@ -339,22 +384,11 @@ public:
         ai.countActionSets=1; ai.actionSets=&group;
         if(XR_FAILED(attach(session,&ai))) return false;
         attached=true;
-        if(spatial) {
-            for(auto& hand:hands) {
-                auto make=[&](XrAction action,XrSpace& out) {
-                    XrActionSpaceCreateInfo ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
-                    ci.poseInActionSpace.orientation.w=1;
-                    ci.action=action;
-                    ci.subactionPath=hand.path;
-                    XrSpace space{};
-                    if(XR_FAILED(createSpace(session,&ci,&space))) return false;
-                    out=space;
-                    return true;
-                };
-                if(!make(a.aim,hand.aim) || !make(a.grip,hand.grip)) {spatial=false;break;}
-            }
-        }
-        playing=play && spatial && output.start();
+        can_track=spatial;
+        want_play=play && can_track;
+        refresh_profiles=true;
+        spatial=can_track && rebuild(session,3);
+        playing=want_play && spatial && output.start();
         clear();
         return true;
     }
@@ -374,7 +408,31 @@ public:
         XrActiveActionSet enabled{group,XR_NULL_PATH};
         XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
         si.countActiveActionSets=1; si.activeActionSets=&enabled;
-        if(sync(session,&si)!=XR_SUCCESS) {unfocus(session);return;}
+        if(sync(session,&si)!=XR_SUCCESS) {++activity.sync_errors;unfocus(session);return;}
+        // A controller waking from sleep can switch interaction profiles
+        // without a session focus change. Poll slowly as a missed-event fallback.
+        constexpr XrTime second=1'000'000'000;
+        if(currentProfile && (refresh_profiles || time-last_profile_read>=second)) {
+            bool changed=false;
+            for(unsigned i=0;i<2;++i) {
+                XrInteractionProfileState state{XR_TYPE_INTERACTION_PROFILE_STATE};
+                if(currentProfile(session,hands[i].path,&state)==XR_SUCCESS &&
+                   profiles[i]!=state.interactionProfile) {
+                    profiles[i]=state.interactionProfile;changed=true;
+                }
+            }
+            if(changed && !refresh_profiles) profile_changed(session);
+            refresh_profiles=false;last_profile_read=time;
+        }
+        for(unsigned i=0;i<2;++i) if(profiles[i]) activity.bound|=1u<<i;
+        if(can_track && !spatial && time>0 && (!last_retry || time-last_retry>=2*second)) {
+            last_retry=time;
+            if((spatial=rebuild(session,3))) {
+                ++activity.repairs;
+                playing=want_play && output.start();
+                clear();
+            } else ++activity.repair_failures;
+        }
         const auto& opt=config.options;
         if(last_epoch!=epoch || (last_time && (time<=last_time || time-last_time>150'000'000)) ||
            menu_was_open!=config.menu || opt.pointer!=last_pointer) {
@@ -407,6 +465,7 @@ public:
         };
         if(spatial && (playing || (config.menu && surface.view_locked)))
             frame.head_valid=location(view,frame.head);
+        unsigned pose_active=0,repair=0,tracked=0;
         for(unsigned i=0;i<2;++i) {
             auto& h=frame.hands[i];
             XrActionStateBoolean click{XR_TYPE_ACTION_STATE_BOOLEAN},squeeze{XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -436,11 +495,32 @@ public:
                     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
                     gi.action=action;gi.subactionPath=hands[i].path;
                     XrActionStatePose value{XR_TYPE_ACTION_STATE_POSE};
-                    return pose(session,&gi,&value)==XR_SUCCESS && value.isActive && location(space,dst);
+                    if(pose(session,&gi,&value)!=XR_SUCCESS || !value.isActive) return false;
+                    pose_active|=1u<<i;
+                    return location(space,dst);
                 };
                 h.aimed=read_pose(a.aim,hands[i].aim,h.aim);
                 h.held=read_pose(a.grip,hands[i].grip,h.grip);
+                const unsigned bit=1u<<i;
+                if(h.aimed && h.held) {
+                    tracked|=bit;
+                    if(lost&bit) {++activity.recoveries;lost&=~bit;}
+                    missing_since[i]=0;attempts[i]=0;
+                } else {
+                    lost|=bit;
+                    if(!(pose_active&bit) || !local || time<=0) missing_since[i]=0;
+                    else if(!missing_since[i]) missing_since[i]=time;
+                    else if(attempts[i]<2 && time-missing_since[i]>=2*second) {
+                        repair|=bit;++attempts[i];missing_since[i]=time;
+                    }
+                }
             }
+        }
+        activity.poses|=pose_active;
+        if(repair) {
+            silence(session);clear();
+            if(rebuild(session,repair)) ++activity.repairs; else ++activity.repair_failures;
+            return;
         }
         if(playing && a.aux[0]) for(unsigned i=0;i<a.aux.size();++i) {
             XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -524,9 +604,9 @@ public:
             }
             else if(command.feedback) buzz(session,time,opt.haptics,command.feedback,.50f);
         }
-        const unsigned tracked=(left.aimed && left.held ? 1u : 0u)|(right.aimed && right.held ? 2u : 0u);
         activity.tracked+=tracked==3;
-        mail.store({next,hit,uint8_t(mode()|(tracked<<2))},std::memory_order_release);
+        const unsigned status=tracked ? tracked : can_track && !spatial ? 4u : !pose_active ? 5u : 0u;
+        mail.store({next,hit,uint8_t(mode()|(status<<2))},std::memory_order_release);
     }
 };
 

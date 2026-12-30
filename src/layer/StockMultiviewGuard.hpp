@@ -19,15 +19,26 @@ struct IndirectInputs {
     static constexpr VkDeviceSize stride=sizeof(VkDrawIndexedIndirectCommand);
     static constexpr VkDeviceSize base=flags*4, bytes=base+capacity*stride;
     static_assert(stride==20);
-    VkBuffer source{};
+    struct Run { VkBuffer source; uint32_t first,count; };
+    std::array<Run,32> runs{};
+    unsigned used{};
+    bool repacked{};
     std::vector<VkBufferCopy> regions;
 
     bool append(VkBuffer b,VkDeviceSize size,VkDeviceSize offset,uint32_t count,uint32_t step) {
-        if(!b || (source && b!=source) || !count || count>32 || count>capacity-regions.size() ||
-           step!=32 || offset%4 || offset>size || (count-1)*step+stride>size-offset) return false;
-        source=b;
+        if(!b || !count || count>32 || count>capacity-regions.size() || step%4 ||
+           (count>1 && step<stride) || offset%4 || offset>size ||
+           VkDeviceSize(count-1)*step+stride>size-offset) return false;
+        // Keep the same order as Draw::record, even when a later secondary
+        // switches back to an earlier source. One verdict covers all runs.
+        if(!used || b!=runs[used-1].source) {
+            if(used==runs.size()) return false;
+            runs[used++]={b,uint32_t(regions.size()),0};
+        }
+        runs[used-1].count+=count;
+        repacked|=step!=32;
         for(unsigned j=0;j<count;++j)
-            regions.push_back({offset+step*j,base+regions.size()*stride,stride});
+            regions.push_back({offset+VkDeviceSize(step)*j,base+regions.size()*stride,stride});
         return true;
     }
 };
@@ -129,7 +140,10 @@ struct GuardBuffer {
              VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
         a.CmdFillBuffer(cb,buffer,4*slot,4,0);
         const auto n=uint32_t(src.regions.size());
-        a.CmdCopyBuffer(cb,src.source,buffer,n,src.regions.data());
+        for(unsigned i=0;i<src.used;++i) {
+            const auto& r=src.runs[i];
+            a.CmdCopyBuffer(cb,r.source,buffer,r.count,src.regions.data()+r.first);
+        }
         sync(transfer,compute,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
         a.CmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline.pipeline);
         a.CmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline.pipelineLayout,0,1,&set,0,nullptr);

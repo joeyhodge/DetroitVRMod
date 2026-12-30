@@ -57,7 +57,7 @@
 
 <p><img src="screenshots/desktop-graphics.png" alt="Graphics page. The unchecked OpenXR controllers for settings option is directly below Scene scale."></p>
 
-<p><strong>Already on but not tracking?</strong> In one headset test, tracking only started after restarting the controllers. With Detroit running, pause and release all inputs. Turn both controllers off and back on once. Wait for PC VR tracking, refocus Detroit and click the right stick to test. If that fails, use the gamepad.</p>
+<p><strong>Already on but not tracking?</strong> Pause, release the controls, wake both controllers and refocus Detroit. Give automatic recovery a few seconds. Check <strong>Hands</strong> in the headset settings for a missing side or inactive poses. If PC VR tracking has not returned, turn both controllers off and back on once with Detroit still open. Refocus the game and click the right stick to test. Keep a gamepad available.</p>
 
 <ul>
 <li><strong>Settings:</strong> click the right stick to open or close. Click the left stick to recenter.</li>

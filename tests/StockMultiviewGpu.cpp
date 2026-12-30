@@ -34,7 +34,7 @@ struct Fixture {
     GuardPipeline guard{};
     GuardBuffer checked{};
     VkDeviceMemory memory{};
-    VkBuffer buf{};
+    VkBuffer buf{},second{};
     std::byte* map{};
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
@@ -54,6 +54,7 @@ struct Fixture {
         cache.release(api);
         vkDestroyRenderPass(d,targets.renderPass,nullptr);
         if(map) vkUnmapMemory(d,memory);
+        vkDestroyBuffer(d,second,nullptr);
         vkDestroyBuffer(d,buf,nullptr);
         vkFreeMemory(d,memory,nullptr);
         for(auto& i:original) i.release(api);
@@ -97,6 +98,7 @@ struct Fixture {
         bi.size=bytes;bi.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         bi.usage|=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         VK(vkCreateBuffer(d,&bi,nullptr,&buf));
+        VK(vkCreateBuffer(d,&bi,nullptr,&second));
         VkMemoryRequirements req{};vkGetBufferMemoryRequirements(d,buf,&req);
         constexpr auto bits=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         for(unsigned n=0;n<props.memoryTypeCount;++n) {
@@ -107,6 +109,7 @@ struct Fixture {
         }
         CHECK(memory);
         VK(vkBindBufferMemory(d,buf,memory,0));
+        VK(vkBindBufferMemory(d,second,memory,0));
         void* data{};VK(vkMapMemory(d,memory,0,bytes,0,&data));map=static_cast<std::byte*>(data);
         const float vertices[]={-.75f,-.5f,.25f,1, -.25f,-.5f,.25f,1, -.25f,.5f,.25f,1, -.75f,.5f,.25f,1};
         const uint16_t indices[]={0,1,2,0,2,3};
@@ -196,7 +199,10 @@ struct Fixture {
         vkCmdClearDepthStencilImage(cb,original[1].image,general,&z,1,&bs[1].subresourceRange);
         IndirectInputs inputs;
         CHECK(!inputs.append(buf,307,256,2,32));
-        CHECK(inputs.append(buf,308,256,2,32));
+        CHECK(inputs.append(buf,276,256,1,20));
+        // The invalid instance in the other source must veto both eyes.
+        CHECK(inputs.append(second,308,288,1,0));
+        CHECK(inputs.used==2);
         const unsigned slot=guarded?checked.record(api,cb,guard,inputs,1):0;
         targets.record(api,cb,[&](){
             if(guarded) checked.condition(api,cb,slot,true);

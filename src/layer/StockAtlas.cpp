@@ -721,7 +721,10 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
     if(f->conflict) return {};
     ++f->recorded;
     if(r.p.light==LightProgram::PortalMask) ++f->portalMasks;
-    if(marker) ++f->markers;
+    if(marker) {
+        ++f->markers;
+        if(!marker->prompt_mask) f->text_clips.add(stock_regions::Coverage::measure(f->size,*tiles,true));
+    }
     if(r.p.color) ++f->color;
     if(r.p.depth) ++f->depth;
     if(r.p.light==LightProgram::None) {

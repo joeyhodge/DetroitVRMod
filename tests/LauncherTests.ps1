@@ -261,9 +261,10 @@ foreach ($filter in 'Game','AF8','AF16','Fine','FinePlus') {
     }
 }
 $Textures='Game'
-foreach($Resolve in 'Edge','Reconstruct') {
+foreach($Resolve in 'Edge','Reconstruct','FidelityFX') {
     $e=(New-DetroitLaunch 'Native').EnvironmentVariables
-    $useHistory=$Resolve -eq 'Reconstruct'
+    $useHistory=$Resolve -ne 'Edge'
+    if (($e['DETROITVR_FIDELITYFX'] -eq '1') -ne ($Resolve -eq 'FidelityFX')) {throw 'FidelityFX opt-in'}
     if ($e['DETROITVR_RECONSTRUCTION'] -ne $(if ($useHistory) {'2'} else {'1'}) -or
         $e['DETROITVR_EXPAND_TILES'] -ne '1' -or ($e['DETROITVR_STABLE_COLOR'] -eq '1') -ne $useHistory -or
         ($e['DETROITVR_ADAPTIVE_COLOR'] -eq '1') -ne $useHistory) { throw "Invalid Native preset: $Resolve" }
@@ -343,6 +344,9 @@ foreach ($Multiview in 'On','Audit') {
     $ProbeOnly=$false
     $NativeOutput='1800'
     if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_MULTIVIEW']) {throw 'Multiview leaked to Ultra+'}
+    foreach ($NativeOutput in '1512','1728') {
+        if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_MULTIVIEW'] -ne $expected) {throw 'Simulator Wide not armed'}
+    }
     $NativeOutput='Desktop'
 }
 $Mode='WMR'; $sim=$false; $Resolve='Balanced'; $Transfer='Auto'; $Multiview='On'

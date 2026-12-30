@@ -29,8 +29,11 @@ struct Camera {
 };
 struct alignas(16) Transform {
     std::array<Matrix,2> previous{};
+    std::array<float,4> sample_uv{};
     bool make(const Camera& now,const Camera& old) noexcept {
         if(now.y_sign!=old.y_sign || !now.valid() || !old.valid()) return false;
+        sample_uv={.5f*now.jitter[0],.5f*now.y_sign*now.jitter[1],
+                   .5f*old.jitter[0],.5f*old.y_sign*old.jitter[1]};
         for(int e=0;e<2;e++) for(int c=0;c<4;c++) for(int r=0;r<4;r++) {
             double v=0;
             for(int k=0;k<4;k++) v+=double(old.world_to_clip[e][4*k+r])*now.clip_to_world[e][4*c+k];
@@ -40,7 +43,7 @@ struct alignas(16) Transform {
         return true;
     }
 };
-static_assert(sizeof(Transform)==128);
+static_assert(sizeof(Transform)==144);
 
 // A plane is immutable while a recording, frame, or present copy pins it.
 // Vulkan resources are owned and freed only by the game device's pool.

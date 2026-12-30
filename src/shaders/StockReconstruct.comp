@@ -1,10 +1,13 @@
 #version 450
+#ifdef DVR_FIDELITYFX
+#extension GL_GOOGLE_include_directive : require
+#endif
 // Native input is a packed stereo atlas. Depth and raw RG16F velocity,
 // when available, follow the color plane in the *same* GPU submission.
 layout(local_size_x=16, local_size_y=8) in;
 layout(set=0,binding=0,std430) readonly buffer Source { uint pixels[]; };
 layout(set=0,binding=1,std430) writeonly buffer OutputColor { uint color[]; };
-layout(set=0,binding=2,std430) readonly buffer Matrices { mat4 previous[2]; };
+layout(set=0,binding=2,std430) readonly buffer Matrices { mat4 previous[2]; vec4 sampleUV; };
 layout(set=0,binding=3,std430) readonly buffer Previous { uint old[]; };
 layout(push_constant) uniform Shape {
     uint pitch,stride,left0,right0,width,height,dw,reuse;
@@ -21,6 +24,9 @@ uint at(ivec2 p) {
     return base+uint(p.y)*s.pitch+uint(p.x);
 }
 vec4 tap(ivec2 p) { return unpackUnorm4x8(pixels[at(p)]); }
+#ifdef DVR_FIDELITYFX
+#include "StockFidelityFx.glsl"
+#endif
 float peak(vec3 a) { return max(max(a.x,a.y),a.z); }
 float lum(vec3 a) { return dot(a,vec3(.25,.50,.25)); }
 bool covered(vec2 uv,uint region) {
@@ -60,6 +66,23 @@ vec4 spatial(vec2 uv,bool text,out vec3 lo,out vec3 hi) {
     return r;
 }
 vec4 historic(ivec2 v) {return unpackUnorm4x8(old[output0+uint(v.y)*s.dw+uint(v.x)]);}
+bool sameDepth(float a,float b) {
+    // Symmetric near the endpoints for conventional and reversed depth.
+    return a>0. && a<1. && abs(a-b)<max(.000002,.025*min(b,1.-b));
+}
+bool footprint(vec2 depthUV,float predicted) {
+    // Bilinear history can include a foreground edge even when the nearest
+    // depth belongs to the background. Never sample across the atlas seam.
+    vec2 xy=depthUV*vec2(size)-.5;
+    ivec2 p=ivec2(floor(xy));
+    vec2 f=fract(xy);
+    for(int y=0;y<2;y++) for(int x=0;x<2;x++) {
+        if((x==0 ? 1.-f.x : f.x)*(y==0 ? 1.-f.y : f.y)<.02) continue;
+        ivec2 v=clamp(p+ivec2(x,y),ivec2(0),size-1);
+        if(!sameDepth(uintBitsToFloat(old[z0+uint(v.y)*s.width+uint(v.x)]),predicted)) return false;
+    }
+    return true;
+}
 vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
     // Scene velocity does not describe overlay glyphs, mirror contents,
     // partially covered sprites, or highlights crossing a silhouette.
@@ -83,12 +106,32 @@ vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
         confidence=1.-smoothstep(.45,1.5,max(err.x,err.y));
     }
     vec2 last=uv-velocity;
+    vec2 depthUV=last;
+#ifdef DVR_FIDELITYFX
+    // Matrix motion includes both projection offsets. History is on
+    // the unjittered grid; the stored depth remains on the original grid.
+    velocity+=sampleUV.zw-sampleUV.xy;
+    last=uv-velocity;
+    depthUV=last+sampleUV.zw;
+    if(any(lessThan(depthUV,vec2(0))) || any(greaterThanEqual(depthUV,vec2(1)))) return now.rgb;
+#endif
     if(covered(last,s.priorHud[eye]) || covered(last,s.priorMirror[eye])) return now.rgb;
     vec2 q=last*vec2(s.dw,s.dh)-.5;
     if(!all(greaterThanEqual(q,vec2(0))) || !all(lessThan(q,vec2(s.dw,s.dh)-1.))) return now.rgb;
-    ivec2 z=ivec2(last*vec2(size));
-    float prior=uintBitsToFloat(old[z0+uint(z.y)*s.width+uint(z.x)]);
-    if(!(abs(prior-oldNdc.z)<max(0.000002,.025*min(oldNdc.z,1.-oldNdc.z)))) return now.rgb;
+    if(!footprint(depthUV,oldNdc.z)) return now.rgb;
+    if(s.guidance==2 && peak(hi-lo)>.035) {
+        // Dampen thin, independently moving features, not distant texture
+        // merely because its colors are high contrast.
+        ivec2 a=ivec2(floor(uv*vec2(size)-.5));
+        vec2 centerMotion=unpackHalf2x16(pixels[2*s.stride+at(p)]);
+        for(int y=0;y<2;y++) for(int x=0;x<2;x++) {
+            uint n=at(a+ivec2(x,y));
+            if(!sameDepth(uintBitsToFloat(pixels[s.stride+n]),depth)) return now.rgb;
+            vec2 drift=(unpackHalf2x16(pixels[2*s.stride+n])-centerMotion)*vec2(size);
+            if(!(dot(drift,drift)<1.)) return now.rgb;
+            confidence=min(confidence,1.-smoothstep(.04,1.,dot(drift,drift)));
+        }
+    }
     ivec2 v=ivec2(floor(q));
     vec2 f=fract(q);
     vec4 priorColor=mix(mix(historic(v),historic(v+ivec2(1,0)),f.x),
@@ -101,7 +144,16 @@ vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
     vec3 change=priorColor.rgb-now.rgb;
     float delta=peak(abs(change));
     float valid=1.-smoothstep(.025,.105,delta);
+#ifdef DVR_FIDELITYFX
+    if(valid*confidence<.005) return now.rgb;
+    vec3 resolved=fidelity(uv,velocity,now.rgb,priorColor.rgb,valid*confidence);
+    if(peak(hi-lo)>.055 || s.nativeLight==0) return resolved;
+#endif
     float amount=s.weight==2 ? .20 : s.weight==3 ? .55 : .38;
+    if(s.guidance==2 && peak(hi-lo)>.055) {
+        vec2 speed=velocity*vec2(size);
+        amount*=1.+.22*(1.-smoothstep(.04,.75,dot(speed,speed)));
+    }
     vec3 safe=clamp(priorColor.rgb,lo-.012,hi+.012);
     vec3 correction=(safe-now.rgb)*valid;
     if(s.nativeLight!=0 && s.guidance==2) {
@@ -136,6 +188,10 @@ void main() {
         color[z0+t.y*s.width+t.x]=pixels[s.stride+at(ivec2(t.xy))];
     vec2 uv=(vec2(origin+t.xy)+.5)/vec2(grid);
     ivec2 p=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+#ifdef DVR_FIDELITYFX
+    if(!late && !covered(uv,s.hud[eye]))
+        p=clamp(ivec2((uv+sampleUV.xy)*vec2(size)),ivec2(0),size-1);
+#endif
     uint band=s.strip[eye],yy=uint(p.y);
     bool text=band!=0 && yy>=(band&65535u) && yy<(band>>16);
     vec3 lo,hi;
@@ -148,5 +204,5 @@ void main() {
         now.rgb*=1.-darken*(1.-smoothstep(.58,.9,min(now.r,min(now.g,now.b))));
     }
     if(s.vignette!=0) now.rgb*=1.-.18*float(min(s.vignette,3u))*smoothstep(.60,1.12,length(2.*uv-1.));
-    color[output0+(late ? s.dw*s.dh:0)+t.y*extent.x+t.x]=packUnorm4x8(now);
+    color[output0+s.reserved+t.y*extent.x+t.x]=packUnorm4x8(now);
 }

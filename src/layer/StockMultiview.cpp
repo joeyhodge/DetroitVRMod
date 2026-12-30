@@ -262,6 +262,7 @@ struct State {
     uint32_t passed{},rerouted{};
     uint32_t maxInstance{},accepted{},refused{},notes{};
     uint64_t savedAttachments{},wideBatches{};
+    uint64_t multiSource{},repacked{};
     unsigned samples{};
     TargetCache cache;
     ColorPressure pressure;
@@ -369,6 +370,7 @@ void note(const char* event,unsigned draws=0) noexcept try {
     msg<<"Native MV batch: "<<event<<" draws="<<draws<<" cacheMiB="<<(s.cache.used>>20)
        <<" accepted="<<s.accepted<<" refused="<<s.refused<<" cap="<<s.cache.pressure
        <<" keptPacked="<<s.savedAttachments<<" wideBatches="<<s.wideBatches
+       <<" multiSource="<<s.multiSource<<" repacked="<<s.repacked
        <<" stablePacked="<<s.pressure.bypasses
        <<" hits="<<s.cache.hits<<" allocations="<<s.cache.allocations<<" evictions="<<s.cache.evictions
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
@@ -755,7 +757,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         if(s.pressure.blocked(target)) return fallback("steady packed color");
         const auto start=std::chrono::steady_clock::now();
         if(start<s.retry) return fallback("allocation cooldown");
-        if(batch.input.source) {
+        if(batch.input.used) {
             if(!conditional || !s.indirect) return fallback("guard unsupported");
             batch.guard=guard_for(cb);
             if(!batch.guard || !batch.guard->available()) return fallback("guard slots");
@@ -821,6 +823,8 @@ Count end(VkCommandBuffer cb) noexcept {
         for(unsigned k=0;k<batch.pass.count;++k)
             state.savedAttachments+=!batch.targets.save(k);
         state.wideBatches+=batch.pass.colors>2;
+        state.multiSource+=batch.input.used>1;
+        state.repacked+=batch.input.repacked;
         ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);
     }
     return {1,batch.pass.colors?0u:count,batch.pass.colors?count:0u};

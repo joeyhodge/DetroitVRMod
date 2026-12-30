@@ -288,7 +288,7 @@ struct Panel {
             ui::SetNextItemWidth(260*u);ui::Combo("Native output",&c.output,outputs,int(std::size(outputs)));
             if(c.large_native()) {
                 ui::Text("Requested per eye: %s",perEye[c.output]);
-                if(c.output>=6) hint("Wide prioritizes horizontal detail under adaptive load. Use Reconstruct. The camera FOV stays unchanged.");
+                if(c.output>=6) hint("Wide prioritizes horizontal detail under adaptive load. Use Reconstruct or FidelityFX. Camera FOV stays unchanged.");
                 if(c.output>2) hint("Experimental. The startup memory check may select a lower tier. Return to Ultra if motion stutters.");
                 hint("Needs 100% resolution scaling in Detroit. Desktop size stays the same. Check Diagnostics for actual resolution.");
             }
@@ -310,12 +310,12 @@ struct Panel {
         } else c.motion_play=false;
         if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
-            ui::Checkbox("Native 2.0  /  Vulkan multiview (test)",&c.multiview);
+            ui::Checkbox("Native 2.1  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
             if(c.runtime==2) hint(c.can_multiview() ?
                 "One WMR launch. Use 100% game scaling. Quality and Ultra require an exact target match; other passes stay Native." :
                 "WMR needs Desktop through Ultra, Game setting, Auto transfer and Balanced color resolve.");
-            else hint(!c.can_multiview() ? "Use Game setting and Balanced, Quality or Ultra." :
+            else hint(!c.can_multiview() ? "Use Game setting with Desktop through Ultra, or a Native Wide profile." :
                 "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
         }
     }
@@ -325,9 +325,9 @@ struct Panel {
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
         ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,c.stereo==1 ? int(std::size(resolves)) : 7);
-        if(c.resolve==4 || c.resolve==6 || c.resolve==8) {
+        if(c.resolve==4 || c.resolve==6 || c.resolve>=8) {
             ui::SetNextItemWidth(200*u);ui::Combo("GPU budget",&c.budget,budgets,int(std::size(budgets)));
-            if(c.resolve==8) {
+            if(c.resolve>=8) {
                 ui::Checkbox("Full-resolution HUD regions",&c.full_hud);
                 if(c.full_hud) hint("Uses extra GPU time for current-frame text on reduced world frames. Requires compatible eye buffers.");
             }
@@ -340,7 +340,8 @@ struct Panel {
         if(c.texture) hint("Only bounded repeat samplers already using AF. Leave at Game filters if the panel darkens.");
         hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
             "Prefers shared GPU buffers with automatic fallback to host memory.");
-        hint(c.resolve==7 ? "Native: reconstruct both dimensions with edge-aware filtering. No history." :
+        hint(c.resolve==9 ? "Experimental: AMD FSR2 kernels with DetroitVR history. Needs Auto transfer, motion and depth. Otherwise uses Reconstruct." :
+            c.resolve==7 ? "Native: reconstruct both dimensions with edge-aware filtering. No history." :
             c.resolve==8 ? "Native test: depth-guided reconstruction on direct GPU transfers. Falls back to spatial filtering." :
             c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
             c.resolve==1 ? "Native width reconstruction only. No effect on other modes." :
@@ -610,8 +611,11 @@ struct Panel {
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
             if(s.edge) {
                 ui::Text("Edge %d     Depth %d     Velocity %d     History %d",s.edge,s.depth,s.velocity,s.guided);
-                ui::Text("HUD regions %d     Full-size overlays %d     Mirror regions %d",s.hud,s.composite,s.mirror);
-                hint("Counts are pairs in the last sample. History may be rejected at cuts or on individual pixels.");
+                ui::Text("HUD %d     Composited %d     Reader %d     Mirrors %d",s.hud,s.composite,s.reader,s.mirror);
+                if(s.patches) ui::Text("Full-resolution HUD patches per eye: %d",s.patches);
+                if(s.fx || s.fx_fallback)
+                    ui::Text("FidelityFX pairs %d     Fallback %d",s.fx,s.fx_fallback);
+                hint("Last 3D sample. History may be rejected on individual pixels, camera cuts or missing depth.");
             }
             if(s.restarts) ui::Text("Fresh camera reservations after an idle gap: %d",s.restarts);
             if(s.targets) {

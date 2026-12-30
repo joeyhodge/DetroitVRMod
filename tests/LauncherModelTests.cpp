@@ -182,7 +182,7 @@ int main() {
         CHECK(args.find(L"Multiview")==args.npos);
         auto test=o;
         test.multiview=true;
-        const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2)) ||
+        const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2 || output==6 || output==7)) ||
             (runtime==2 && !transfer && !resolve && ((!output && !scene) || output==1 || output==2)));
         CHECK((test.args(Task::Launch,id).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Check).find(L"-Multiview On")!=args.npos)==eligible);
@@ -194,6 +194,7 @@ int main() {
         CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
         CHECK((args.find(L"-Resolve Edge")!=args.npos)==(resolve==7));
         CHECK((args.find(L"-Resolve Reconstruct")!=args.npos)==(resolve==8));
+        CHECK((args.find(L"-Resolve FidelityFX")!=args.npos)==(resolve==9));
         const bool high=mode==1 && output!=0;
         CHECK(o.large_native()==high);
         CHECK((args.find(L"-NativeOutput ")!=args.npos)==high);
@@ -268,7 +269,8 @@ int main() {
     CHECK(profile.writable && profile.file.filename()==L"Preferences-Simulator.ini");
     auto edge=Interval::parse("Stock XR interval ms=2001 panels=0 newAfrPairs=90 edge2D=90 depthPairs=87 velocityPairs=74 guidedPairs=64 jitterPairs=7");
     CHECK(edge && !edge->hud && !edge->composite && !edge->mirror && !edge->restarts);
-    auto regions=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=110 hudExcluded=60 hudComposite=42 mirrorExcluded=5 coldRestarts=1");
+    auto regions=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=110 hudExcluded=60 hudComposite=42 mirrorExcluded=5 coldRestarts=1 fxPairs=92 fxFallback=18 hudPatches=77 dialogueHQ=10");
+    CHECK(regions && regions->fx==92 && regions->fx_fallback==18 && regions->patches==77 && regions->reader==10);
     CHECK(regions && regions->hud==60 && regions->composite==42 && regions->mirror==5 && regions->restarts==1);
     if(!edge || edge->edge!=90 || edge->depth!=87 || edge->velocity!=74 || edge->guided!=64 || edge->jitter!=7) return 1;
     auto i=Interval::parse("log Stock XR interval ms=2000 panels=0 newAfrPairs=121 longestGapUs=110000 directResolves=110");

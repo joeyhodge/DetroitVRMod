@@ -58,33 +58,6 @@ struct Shape {
     stock_regions::Pair hud{},mirror{},prior_hud{},prior_mirror{};
     uint32_t full_width{},full_height{};
     stock_regions::Pair overlay{};
-    VkRect2D overlay_rect(unsigned eye) const noexcept {
-        return stock_regions::rect(overlay[eye],full_width,full_height);
-    }
-    // Extra high-resolution pixels use only the unused part of each eye's
-    // allocation. The last half-atlas remains reserved for its own depth.
-    bool plan_hud(uint32_t w,uint32_t h) noexcept {
-        full_width=full_height=0;
-        overlay={};
-        if(!dst_height || !out_stride || !w || !h || w>16384 || h>16384 ||
-           w<dst_width || h<dst_height || (w==dst_width && h==dst_height)) return false;
-        stock_regions::Pair next{};
-        for(unsigned i=0;i<2;++i) {
-            const auto band=stock_regions::bounds(width,height,0,strip[i]&65535,width,strip[i]>>16);
-            // Prefer text over a union spanning unrelated opposite corners.
-            const auto room=[&](uint32_t mask) {
-                const auto e=stock_regions::rect(mask,w,h).extent;
-                const uint64_t count=uint64_t(e.width)*e.height;
-                return count && count*4<=uint64_t(w)*h &&
-                    uint64_t(dst_width)*dst_height+count+stride/2<=out_stride;
-            };
-            next[i]=stock_regions::unite(hud[i],band);
-            if(!room(next[i])) next[i]=band;
-            if(!room(next[i])) return false;
-        }
-        overlay=next;full_width=w;full_height=h;
-        return true;
-    }
     uint32_t rows() const noexcept {return dst_height ? dst_height : height;}
     uint32_t spacing() const noexcept {return dst_height ? out_stride : stride;}
     bool extend(uint32_t limit,VkDeviceSize capacity,bool depth) noexcept {
@@ -126,6 +99,55 @@ struct Shape {
 };
 
 static_assert(sizeof(Shape)==128);
+struct HudPlan {
+    struct Patch {
+        stock_regions::Pair masks{};
+        VkRect2D rects[2]{};
+        uint32_t offset{};
+    };
+    std::array<Patch,4> patches{};
+    unsigned count{};
+    // Keep separate hints, prompts and subtitles separate in both images.
+    // An identical relative offset in both eye buffers avoids asymmetric
+    // allocation failure. Never let a patch reach the depth history tail.
+    bool make(Shape& s,uint32_t w,uint32_t h,const stock_regions::Clips& clips={}) noexcept {
+        count=0;
+        s.full_width=s.full_height=0;
+        if(!s.dst_height || !s.out_stride || !w || !h || w>16384 || h>16384 ||
+           w<s.dst_width || h<s.dst_height || (w==s.dst_width && h==s.dst_height)) return false;
+        const uint64_t world=uint64_t(s.dst_width)*s.dst_height;
+        uint32_t used=0;
+        auto add=[&](stock_regions::Pair masks) {
+            if(count==patches.size()) return;
+            Patch p{masks};
+            uint32_t area{};
+            for(int i=0;i<2;i++) {
+                auto& a=p.rects[i];
+                a=stock_regions::rect(masks[i],w,h);
+                if(!a.extent.width || !a.extent.height) return;
+                area=std::max(area,a.extent.width*a.extent.height);
+                for(unsigned j=0;j<count;j++) {
+                    const auto& b=patches[j].rects[i];
+                    if(a.offset.x<b.offset.x+int(b.extent.width) && b.offset.x<a.offset.x+int(a.extent.width) &&
+                       a.offset.y<b.offset.y+int(b.extent.height) && b.offset.y<a.offset.y+int(a.extent.height)) return;
+                }
+            }
+            if(used+area>w*h/4 || world+used+area+s.stride/2>s.out_stride) return;
+            p.offset=uint32_t(world)+used;
+            patches[count++]=p;
+            used+=area;
+        };
+        stock_regions::Pair band{};
+        for(unsigned i=0;i<2;i++)
+            band[i]=stock_regions::bounds(s.width,s.height,0,s.strip[i]&65535,s.width,s.strip[i]>>16);
+        add(band);
+        for(auto pair:clips) add(pair);
+        add(s.hud);
+        if(count) {s.full_width=w;s.full_height=h;}
+        return count!=0;
+    }
+};
+
 struct History {
     Shot last{};
     Shape layout{};
@@ -251,6 +273,8 @@ struct Resolve {
     VkPipelineLayout pipeline_layout{};
     VkPipeline pipeline{};
     VkPipeline reconstruct{};
+    VkPipeline fidelity{};
+    bool fx_requested{},fx_dispatched{};
     PFN_vkCmdUpdateBuffer write_constants{};
     PFN_vkUpdateDescriptorSets update{};
     PFN_vkCmdCopyBuffer copy{};
@@ -267,9 +291,9 @@ struct Resolve {
     bool warm(VkDevice,PFN_vkGetDeviceProcAddr);
     void release_images();
     bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize,bool motion=false,
-                 VkDeviceSize requested_output=0);
+                 VkDeviceSize requested_output=0,bool use_fidelity=false);
     void release();
     void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,
-                bool direct=false,bool mono=false);
+                bool direct=false,bool mono=false,const HudPlan& hud={});
 };
 } // namespace detroitvr::gpu
