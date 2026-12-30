@@ -118,6 +118,15 @@ int main() {
         }
         CHECK(t.copy_weight()==2688ull*1512*18);
         CHECK(t.copy_bound(43) && !t.copy_bound(96));
+        CHECK(!t.compact_opaque(17));
+        t.pass.items[0].format=VK_FORMAT_R16G16_SFLOAT;
+        CHECK(t.copy_bound(17) && t.compact_opaque(17) && !t.compact_opaque(15));
+        t.size={3072,1728};
+        CHECK(!t.compact_opaque(88));
+        t.size={2688,1512};
+        t.pass.items[0].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+        CHECK(!t.compact_opaque(17));
+        t.pass.items[0].loadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
         VkRect2D rects[]={{{3,4},{11,15}},{{1344,4},{15,15}}};
         CHECK(t.include_scissors(rects));
         rects[0]={{1,1},{9,8}};
@@ -132,6 +141,7 @@ int main() {
         CHECK(t.region(0).offset.x==1 && t.region(1).offset.x==1344);
         CHECK(t.pixels()==13*18+22*21 && !t.copy_bound(1));
         t.dirty=0;
+        CHECK(!t.compact_opaque(17));
         CHECK(!t.load(0) && !t.save(0) && t.load(1) && !t.save(1));
         CHECK(t.copy_weight()==5*t.pixels());
     }
@@ -167,6 +177,55 @@ int main() {
     auto a=handle<VkCommandBuffer>(1), b=handle<VkCommandBuffer>(2);
     VkPhysicalDeviceMemoryProperties props{};
     props.memoryTypeCount=1;props.memoryTypes[0].propertyFlags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    {
+        Memory trialGpu;
+        using B=CacheBudget;
+        constexpr auto M=B::MiB;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT report{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        B policy;
+        props.memoryHeapCount=1;
+        props.memoryHeaps[0]={8192*M,VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+        report.heapBudget[0]=7168*M;
+        const auto sample=[&](unsigned freeMiB) {
+            report.heapUsage[0]=report.heapBudget[0]-freeMiB*M;
+            policy.sample(props,report);
+            return policy.ceiling;
+        };
+        CHECK(sample(1000)==B::base && sample(1300)==B::base && sample(1300)==B::middle && sample(1000)==B::middle);
+        CHECK(sample(2010)==B::middle && sample(2010)==B::high && policy.promote(B::base)==B::middle &&
+              policy.promote(B::middle)==B::high && sample(1500)==B::high);
+        CHECK(sample(1100)==B::middle && sample(800)==B::base);
+        props.memoryHeapCount=2;props.memoryHeaps[1]=props.memoryHeaps[0];
+        CHECK(sample(3000)==B::base && sample(3000)==B::base && policy.heap==UINT32_MAX);
+        props.memoryHeaps[1].size=214*M;
+        report.heapBudget[1]=204*M;report.heapUsage[1]=10*M;
+        CHECK(sample(3000)==B::base && sample(3000)==B::high && policy.heap==0 && policy.headroom==3000*M);
+        Memory local;
+        TargetCache extended(B::middle);
+        auto t=shape(unsigned(63*M),0);
+        CHECK(!extended.attach(local,dev,props,handle<VkCommandBuffer>(1),t,1) &&
+              extended.pressure==1 && !extended.failures && !extended.used);
+        props.memoryHeapCount=1;report.heapBudget[0]=0;
+        policy.sample(props,report);CHECK(policy.headroom==0 && policy.ceiling==B::base);
+        // r189's Wide run used four 63 MiB depth leases. Replay seven
+        // overlapping recordings, then lower the cap with them still live.
+        for(auto cap:{B::base,B::middle,B::high}) {
+            TargetCache trial(cap);
+            auto depth=shape(unsigned(63*M),0);
+            unsigned granted=0;
+            for(unsigned n=1;n<=7;++n)
+                granted+=trial.attach(trialGpu,dev,props,handle<VkCommandBuffer>(n),depth);
+            CHECK(granted==cap/(63*M) && trial.pressure==7-granted && trial.peak<=cap && !trial.failures);
+            std::printf("Limit %u MiB: %u leases, %u capacity fallbacks\n",unsigned(cap/M),granted,trial.pressure);
+            trial.resize(trialGpu,B::base);
+            CHECK(trial.used==granted*63*M && !trial.attach(trialGpu,dev,props,handle<VkCommandBuffer>(8),depth));
+            CHECK(trial.attach(trialGpu,dev,props,a,depth));
+            for(unsigned n=2;n<=granted;++n) trial.retire(handle<VkCommandBuffer>(n));
+            trial.resize(trialGpu,B::base);
+            CHECK(trial.used==252*M && trial.evictions==granted-4 && !trialGpu.bad);
+            trial.release(trialGpu);CHECK(trialGpu.clean());
+        }
+    }
     TargetCache c(12);
     const auto acquire=[&](auto owner,Targets& t){return c.attach(gpu,dev,props,owner,t);};
     auto t=shape(4), small=shape(4,0);

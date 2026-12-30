@@ -16,6 +16,7 @@
 #endif
 
 #include <Windows.h>
+#include "runtime/StockAtlasExport.hpp"
 #include <unknwn.h>
 #include <vulkan/vulkan.h>
 #include "runtime/StockGpuTiming.hpp"
@@ -729,6 +730,7 @@ private:
         void record(std::chrono::nanoseconds elapsed) noexcept;
     } m_stock_delivery_budget;
     std::wstring m_simulator_stop_file;
+    StockAtlasExport m_atlas_exports;
     unsigned m_clipped_samples{};
     std::shared_ptr<std::atomic_bool> m_simulator_stop_signal;
     std::chrono::steady_clock::time_point m_stock_pose_interest_until{};
@@ -850,10 +852,11 @@ private:
         unsigned attempts{};
         bool disabled{};
         bool available(Clock::time_point now,Clock::time_point queued,uint64_t serial,
-            Clock::duration slack,Clock::duration assist_start=std::chrono::milliseconds(5),bool gpu_tail=false) const noexcept {
+            Clock::duration slack,Clock::duration assist_start=std::chrono::milliseconds(5),bool gpu_tail=false,
+            bool steady_single=false) const noexcept {
             using namespace std::chrono;
             if(disabled || now<retry || now<queued || (!gpu_tail && slack>45ms)) return false;
-            if(gpu_tail && serial==last_serial && attempts>=2) return false;
+            if(gpu_tail && serial==last_serial && attempts>=(steady_single && slack>24ms ? 1u : 2u)) return false;
             // Imminent deadline: keep the original fast wake on drivers
             // with no slow waits. Otherwise cover only the measured copy
             // tail, not every poll during a long GPU frame.
@@ -934,10 +937,11 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
-        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{};
-        uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{};
+        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{},fx_rows{};
+        uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{},effect_exclusions{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
+        uint64_t tail_deferrals{},gpu_wait_us{},gpu_timeouts{};
         uint64_t entry_gap_us{},admission_us{},warm_returns{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};
@@ -1001,7 +1005,7 @@ private:
             VkRect2D scene{};
             VkExtent2D world_depth{},world_color{};
             StockEyeContinuity::Lighting lighting{};
-            stock_regions::Pair hud{},mirror{};
+            stock_regions::Pair hud{},mirror{},reactive{};
             stock_regions::Clips clips{};
             bool dialogue{};
             StockEyeContinuity::Grid sample{};
@@ -1033,6 +1037,7 @@ private:
     bool m_ui_upload_dirty{};
     bool m_ui_image_ready{};
     bool m_ui_anchor_valid{};
+    bool m_ui_anchor_provisional{};
     uint32_t m_panel_samples{};
     bool m_ui_fit_dirty{true};
     XrPosef m_ui_anchor{};

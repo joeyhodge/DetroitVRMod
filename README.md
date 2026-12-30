@@ -186,6 +186,7 @@ The panel appears in the headset, not on the desktop mirror. The current
   [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
+  In Native, **Depth** adds an opt-in near-plane and floor guard.
 - **F8** cycles through Full lens, Fitted and Wide for this session.
   3D gameplay starts in **Full lens** unless you explicitly choose another
   view in **HUD & text > Startup 3D framing**. Menus and videos stay on a panel.
@@ -200,12 +201,16 @@ For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r1
 
 [Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
 Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.1 / Vulkan multiview (test)** under **Graphics**. Use
+check **Native 2.2 / Vulkan multiview (test)** under **Graphics**. Use
 Desktop, Quality or Ultra output with **Game setting** scene scale.
 The simulator also accepts Wide and Wide+. For WMR
 keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
 Quality and Ultra are experimental. Only compatible geometry batches use multiview.
 It does not increase per-eye resolution. Leave it unchecked for regular Native.
+See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
+pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
+The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native
+compiler worker, first-bind checks, resolution filter and GPU waits.
 
 Both paths use [r146 lighting stabilization](docs/Native-r146.md) to correct
 the scissor bounds of supported reflection passes and smooth small brightness changes on low-detail

@@ -222,6 +222,40 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     guided.limit(quarter);
     CHECK(quarter.dst_width==1578 && quarter.dst_height==1684);
     {
+        gpu::ResolveBudget budget{true};
+        budget.configure(gpu::ResolveBudget::Profile::Auto,false,true,true);
+        auto run=[&](unsigned frames,double cost,bool pressure=false) {
+            while(frames--) budget.sample(cost,900,true,false,true,pressure);
+        };
+        auto target=[&] {
+            auto s=gpu::Shape::make({2560,1440},{{},{2560,1440}},true,2472,true);
+            s.dst_height=2416;
+            budget.limit(s);return s;
+        };
+        run(8,3.49);
+        CHECK(target().dst_width==1876 && target().dst_height==1928);
+        run(24,2.35);
+        CHECK(budget.step==2 && budget.half_row && target().dst_width==1876 && target().dst_height==1440);
+        run(720,1.10);
+        CHECK(budget.half_row && !budget.paused && budget.step==2);
+        run(24,2.5);
+        CHECK(!budget.half_row && target().dst_width==1578 && target().dst_height==1440);
+        run(430,2.28);
+        CHECK(!budget.half_row && budget.step==2);
+        auto congested=budget;
+        for(int i=0;i<24;++i) congested.sample(2.28,900,true,false,true,true);
+        CHECK(congested.step==3);
+        run(400,.7,true);
+        CHECK(!budget.half_row && !budget.light);
+        run(360,.7);
+        CHECK(budget.half_row && target().dst_width==1876);
+        run(360,.7);
+        CHECK(budget.step==1 && !budget.half_row && target().dst_height==1928);
+        budget.configure(gpu::ResolveBudget::Profile::Performance,false,true,true);
+        run(24,2.55);
+        CHECK(budget.step==2 && !budget.half_row && target().dst_width==1578);
+    }
+    {
         gpu::ResolveBudget fx{true};
         fx.configure(gpu::ResolveBudget::Profile::Auto,true,true,true);
         for(unsigned i=0;i<56;++i) fx.sample(2.5,900,true);
@@ -615,6 +649,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             if(k/nx>=4 && k/nx<=11) planes[k]=!pass ? 0xff606060u : left ? 0xff707070u:0xff505050u;
             if(k/nx>=20 && k/nx<24) planes[k]=pass ? 0xff808080u : 0xff404040u;
             if(k/nx>=24 && k/nx<28) planes[k]=pass ? 0x80707070u : 0xff606060u;
+            if(horizontal && pass==1 && k/nx==13) planes[k]&=0x7fffffffu;
             planes[count+k]=pass==2 && left ? 0x3e800000u:0x3f000000u;
             if(pass==3 && !left) planes[2*count+k]=0x3c00u;
             if(!pass && k==(horizontal ? 16:15)*nx+15) planes[count+k]=0x3e800000u;
@@ -629,6 +664,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
         resolve.record(xr.cb,{host,{}},{},true,job,direct,false,hud);
         CHECK(resolve.fx_dispatched==(fx && job.reuse));
+        CHECK(resolve.fx_row==(fx && job.reuse && horizontal));
         VkBufferCopy copy{0,0,8*outPixels};
         vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&copy);
         bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -668,6 +704,10 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
                 CHECK(samples[8*scale*nx+nx/2]==(eye ? 0xff505050u:0xff707070u));
                 CHECK(samples[21*scale*nx+nx/2]==0xff808080u);
                 CHECK(samples[25*scale*nx+nx/2]==0x80707070u);
+                if(horizontal) {
+                    CHECK(samples[12*nx+nx/2]==now); // opaque side of a translucent edge
+                    CHECK(samples[13*nx+nx/2]==(now&0x7fffffffu));
+                }
             }
             if(job.guidance) CHECK(samples[2*ny*nx]==planes[count+eye*nx/2]);
         }
@@ -811,7 +851,7 @@ static int check_depth(Driver& g,VkFormat format) {
         VkClearValue clear{};
         rp.clearValueCount=1;rp.pClearValues=&clear;
         vkCmdBeginRenderPass(g.cb,&rp,VK_SUBPASS_CONTENTS_INLINE);
-        const auto value=[&](unsigned patch) {return float(1+patch+18*frame)/64.f;};
+        const auto value=[&](unsigned patch) {return float(1+patch+atlas::DepthGuard::patches*frame)/128.f;};
         unsigned patch{};
         if(guide) {
             for(int tile=0;tile<2;++tile) {
@@ -825,7 +865,7 @@ static int check_depth(Driver& g,VkFormat format) {
                 VkClearRect r{{{int(eye.width)*tile,0},eye},0,1};
                 vkCmdClearAttachments(g.cb,1,&a,1,&r);
             }
-        } else for(auto x0:{0,256}) for(auto y:{48,96,144}) for(auto x:{64,128,192}) {
+        } else for(auto x0:{0,256}) for(auto y:{48,96,144,24,168}) for(auto x:{64,128,192}) {
             VkClearAttachment a{};
             a.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
             a.clearValue.depthStencil.depth=value(patch++);
@@ -863,7 +903,7 @@ static int check_depth(Driver& g,VkFormat format) {
     }
     if(guide) std::puts(velocity ? "Both RG16F motion tiles and slot reuse passed" :
                                   "Both D32 depth tiles and slot reuse passed");
-    else std::puts("Both depth tiles: all 864 samples and both slot boundaries matched across three recordings");
+    else std::puts("Both depth tiles: all 1440 samples and both slot boundaries matched across three recordings");
     return 0;
 }
 

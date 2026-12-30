@@ -388,7 +388,7 @@ void draw_panel(const Model& model) {
     if(model.row==Row::Dolly) help="Offset only. May clip walls. Enter resets.";
     if(model.row==Row::Yaw) help="Near center. 100% keeps 1:1 tracking.";
     if(model.row==Row::Bump) help="Filters short rig movements, not your head.";
-    if(model.row==Row::ShotGuard) help="Depth: Native geometry, soft limit if unavailable.";
+    if(model.row==Row::ShotGuard || model.row==Row::ShotLimit) help="Depth: Native near-plane and floor guard. Soft if unavailable.";
     if(model.row==Row::Relief) help=mono ? "Saved for stereo. No depth offset in Mono." : "Left: nearer. Right: farther. Enter resets.";
     if(model.row==Row::MarkerInput) help=mono ? "One centered marker; no stereo depth offset." :
         native ? "Try HUD plane for doubled prompts. Enter resets." :

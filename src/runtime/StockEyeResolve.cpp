@@ -176,7 +176,7 @@ void Resolve::release_images() {
     budget={};
     bytes=output_bytes=0;
     reconstruction_mode=0;
-    fx_requested=fx_dispatched=false;
+    fx_requested=fx_dispatched=fx_row=false;
     temporal=expand=clarity=false;
 }
 
@@ -246,6 +246,7 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
         if(!(std::abs(shift)<=.501f)) fx_dispatched=false;
         if(shift!=0.f) row=false;
     }
+    fx_row=fx_dispatched && row;
     bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx_dispatched ? (row ? fidelity_row:fidelity) :
          shape.dst_height ? reconstruct : pipeline);
     descriptor(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout,0,1,&set,0,nullptr);

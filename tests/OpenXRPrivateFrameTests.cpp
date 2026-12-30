@@ -795,6 +795,17 @@ struct OpenXRRuntimeTestHarness {
             m.tail_window(now,now-28ms,20000,now+72ms)==0us,"only pace near a measured fence with slack");
         m={};
         require(!m.fence_calibrated(),"panel discards the old fence calibration");
+        for(int n=0;n<8;++n) m.observe_fence(13000);
+        require(m.single_assist(now,60ms)==12250us && m.assist_start(now)==8000us,
+            "slow Native GPUs reserve fence wakeups for the measured tail without altering AFR");
+        require(m.single_assist(now,23ms)==8000us,"do not defer urgent copies");
+        m.record(80,'X',0,85000,100000,now);
+        m.record(81,'X',0,85000,100000,now);
+        require(m.single_assist(now,60ms)==8000us &&
+            m.single_assist(now+600ms,60ms)==12250us,"pressure temporarily restores the conservative path");
+        m={};
+        for(int n=0;n<8;++n) m.observe_fence(24000);
+        require(m.single_assist(now,60ms)==18000us,"long GPU tail remains bounded");
     }
     static void native_overlap() {
         using Check=OpenXRRuntime::StockSubtitleContinuity;
@@ -875,6 +886,10 @@ struct OpenXRRuntimeTestHarness {
         require(!assist.available(start+4ms,start,1,31ms) && !assist.available(start+6ms,start,1,46ms) &&
             assist.available(start+5ms,start,1,31ms),"target the actual fence tail on slow renders only");
         assist.record(start+5ms,1ms,1);
+        require(!assist.available(start+6ms,start,1,30ms,5ms,true,true) &&
+            assist.available(start+6ms,start,1,20ms,5ms,true,true) &&
+            assist.available(start+6ms,start,2,30ms,5ms,true,true),
+            "one steady single-source wait per image, keep the urgent rescue and independent serials");
         require(assist.available(start+6ms,start,1,30ms),"second tail attempt after a timeout");
         assist.record(start+6ms,1ms,1);
         require(!assist.available(start+7ms,start,1,29ms) && assist.available(start+7ms,start,2,29ms),
@@ -972,6 +987,22 @@ struct OpenXRRuntimeTestHarness {
             native_lead_window(now,now-74ms,now+26ms,now+25ms,10ms)==0us,
             "Native lead cannot spend either the current delivery guard or successor reservation");
         OpenXRRuntime::StockBacklog backlog;
+        {
+            StockDeliveryMonitor pressure;
+            pressure.record(1,'X',220,100090,101000,now-80ms);
+            pressure.record(1,'X',220,100090,101000,now-50ms);
+            require(!pressure.late_queue(now),"do not double-charge a single slow frame");
+            pressure.record(2,'G',220,90100,96000,now);
+            require(pressure.late_queue(now) && !pressure.late_queue(now+410ms) &&
+                native_lead_window(now,now-52ms,now+48ms,now+65ms,9ms,true)==12ms &&
+                native_lead_window(now,now-74ms,now+26ms,now+65ms,9ms,true)==0us,
+                "late queues pace only an unlocated successor, with both original deadlines intact");
+            for(unsigned n=0;n<8;++n) pressure.record(3+n,'T',200,51000,64000,now+10ms*n);
+            require(!pressure.late_queue(now+100ms),"successful delivery clears backpressure");
+            pressure.record(12,'X',220,17000,103000,now+120ms);
+            pressure.record(13,'G',220,60000,97000,now+150ms);
+            require(!pressure.late_queue(now+150ms),"early submissions must not confuse GPU lag with late recording");
+        }
         auto delayed=prior.key;
         delayed.engine_frame=10;
         backlog.missed(delayed,early-120ms);
@@ -1585,6 +1616,19 @@ struct OpenXRRuntimeTestHarness {
             views[i].fov={-.8f,.8f,.8f,-.8f};
         }
         XrCompositionLayerQuad q{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        const auto state=r.m_session_state;
+        r.m_session_state=XR_SESSION_STATE_VISIBLE;
+        auto waiting=views;
+        for(auto& v:waiting) v.pose.position.x+=2;
+        require(r.make_ui_quad(waiting,q) && r.m_ui_anchor_provisional,"pre-focus menu uses a temporary anchor");
+        r.m_session_state=XR_SESSION_STATE_FOCUSED;
+        require(r.make_ui_quad(views,q) && !r.m_ui_anchor_provisional && std::abs(q.pose.position.x)<.001f,
+            "first focused frame places menu in front of headset");
+        r.m_session_state=XR_SESSION_STATE_VISIBLE;
+        require(r.make_ui_quad(waiting,q) && std::abs(q.pose.position.x)<.001f,"dashboard leaves panel stationary");
+        r.m_session_state=XR_SESSION_STATE_FOCUSED;
+        require(r.make_ui_quad(waiting,q) && std::abs(q.pose.position.x)<.001f,"refocus does not drag the menu");
+        r.m_session_state=state;
         require(!r.make_settings_quad(views,q),"a cached pause image cannot be submitted over the world");
         r.m_uploaded_settings_only=true;
         require(r.make_settings_quad(views,q) && q.space==r.m_local_space && !q.layerFlags &&

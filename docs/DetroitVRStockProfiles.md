@@ -552,8 +552,10 @@ finger tracking.
   Anchor holds that midpoint at Detroit's authored position. Depth (Native)
   starts with the Soft limit and tightens it near foreground geometry when
   the renderer has a readable scene depth attachment. It uses recent
-  completed samples, not collision meshes. Other modes or missing depth
-  use the Soft limit. None can correct a camera already inside geometry
+  completed samples, not collision meshes. If both eyes repeatedly see
+  the same horizontal plane at the lower near edge, Depth also raises
+  the shared viewpoint by at most 3.5 cm to clear it. Other modes or
+  missing depth use the Soft limit. None can correct a camera already inside geometry
   or guarantee clearance for each eye. All modes keep head rotation and
   eye separation. Set Off to restore unrestricted lean. The limits also
   apply to manual position offsets.

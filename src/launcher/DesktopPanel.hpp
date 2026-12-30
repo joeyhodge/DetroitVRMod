@@ -308,11 +308,12 @@ struct Panel {
                 "One launch. Sends keys and mouse to focused Detroit. Game menus: move a stick or hold right grip to aim. Right trigger clicks, left goes back. Right stick click opens settings." :
                 "DetroitVR settings only. Click right stick to open, left to recenter. Aim and trigger to select. No game input.");
         } else c.motion_play=false;
-        if((c.runtime==2 || c.runtime==3) && c.stereo==1) {
+        if(c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
-            ui::Checkbox("Native 2.1  /  Vulkan multiview (test)",&c.multiview);
+            ui::Checkbox("Native 2.2  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
-            if(c.runtime==2) hint(c.can_multiview() ?
+            if(c.portable()) hint("Optional. Select Windows Mixed Reality or OpenXR Simulator on Launch. System OpenXR uses regular Native, even on WMR.");
+            else if(c.runtime==2) hint(c.can_multiview() ?
                 "One WMR launch. Use 100% game scaling. Quality and Ultra require an exact target match; other passes stay Native." :
                 "WMR needs Desktop through Ultra, Game setting, Auto transfer and Balanced color resolve.");
             else hint(!c.can_multiview() ? "Use Game setting with Desktop through Ultra, or a Native Wide profile." :

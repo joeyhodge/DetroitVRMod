@@ -26,8 +26,8 @@ inline void record_depth_copy(VkCommandBuffer cb,VkImage image,VkExtent2D tile,
         auto& r=rect[n];
         r.bufferOffset=base+n*DepthGuard::patch*DepthGuard::patch*sizeof(float);
         r.imageSubresource={VK_IMAGE_ASPECT_DEPTH_BIT,0,0,1};
-        r.imageOffset={int32_t((n/9)*tile.width+tile.width*(1+n%3)/4)-int32_t(DepthGuard::patch/2),
-                       int32_t(tile.height*(1+n/3%3)/4)-int32_t(DepthGuard::patch/2),0};
+        r.imageOffset={int32_t((n/DepthGuard::perEye)*tile.width+tile.width*(1+n%3)/4)-int32_t(DepthGuard::patch/2),
+                       int32_t(tile.height*DepthGuard::eighths[(n%DepthGuard::perEye)/3]/8)-int32_t(DepthGuard::patch/2),0};
         r.imageExtent={DepthGuard::patch,DepthGuard::patch,1};
     }
     copy(cb,image,VK_IMAGE_LAYOUT_GENERAL,stream,uint32_t(rect.size()),rect.data());

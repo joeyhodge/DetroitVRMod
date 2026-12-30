@@ -103,7 +103,7 @@ struct Frame {
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
     stock_regions::Coverage screen_regions,reflection_regions;
-    stock_regions::Patches text_clips;
+    stock_regions::Patches text_clips,light_clips;
     std::atomic_uint32_t portalWorld{},portalMatched{};
     std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
     // A second lighting draw can target the same attachment. Do not infer
@@ -258,6 +258,12 @@ struct FrameRecorder {
         if(metresScale>0 && std::isfinite(metresScale)) {
             depth_guard.reset(cut,pair);
             f->guard={cut,pair,Frame::Clock::now(),p[10]/p[11],p[14]/metresScale};
+            f->guard.stride=3;
+            for(unsigned i=0;i<2;++i) {
+                const auto& e=family->eyes[i];
+                f->guard.vertical[i]=DepthGuard::Vertical::from(e.projection,e.inverse_view,metresScale,
+                                                              inverse_near(e.projection));
+            }
         }
         f->marker=marker_rows(*family,*rows);
         f->lenses=lenses;
