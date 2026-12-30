@@ -177,7 +177,6 @@ struct Fake {
     std::array<XrCompositionLayerProjectionView,2> submitted{};
     std::map<VkFence,bool> completed;
     uint32_t game_submits{}, game_signals{}, game_cpu_waits{}, xr_submits{}, acquisitions{}, releases{}, layer_count{};
-    std::chrono::steady_clock::time_point upload_until{};
     bool fail_game{}, fail_game_wait{}, fail_reset_ui{}, space_change{}, should_render{true};
     XrTime predicted{1'030'000'000};
     uint32_t waits{}, begins{}, ends{}, locates{};
@@ -268,8 +267,6 @@ VKAPI_ATTR VkResult VKAPI_CALL wait_fences(VkDevice device,uint32_t count,const 
         return f.right_fence_wait();
     }
     if(count && fences[0]==h<VkFence>(25) && f.during_upload) f.during_upload();
-    if(count && fences[0]==h<VkFence>(25) && f.upload_until.time_since_epoch().count())
-        std::this_thread::sleep_until(f.upload_until);
     f.game_cpu_waits+=device==h<VkDevice>(8);
     if (f.fail_game_wait && count && fences[0]==h<VkFence>(12)) return VK_ERROR_DEVICE_LOST;
     for (uint32_t i=0;i<count;++i) f.completed[fences[i]] = true; return VK_SUCCESS;
@@ -664,6 +661,13 @@ struct OpenXRRuntimeTestHarness {
         const auto prior=stock_display_launch.exchange(StockDisplayLaunch::NativeHeadset);
         require(r.spectator_can_recover(target,1) && !r.spectator_can_recover(target,2) &&
             !r.spectator_can_recover(target,0),"Native can follow the whole atlas only on the same shot");
+        const auto saved=r.m_stock_spectator.saved;
+        r.m_stock_spectator.saved=std::chrono::steady_clock::now()-std::chrono::milliseconds(365);
+        require(r.spectator_can_follow(target,1,0,true) && !r.spectator_can_follow(target,2,0,true) &&
+            !r.spectator_can_recover(target,1),"only a verified Native world gap may bridge a delayed camera");
+        r.m_stock_spectator.saved-=std::chrono::milliseconds(65);
+        require(!r.spectator_can_follow(target,1,0,true),"desktop bridge is bounded");
+        r.m_stock_spectator.saved=saved;
         ++target.acquisition;
         require(!r.spectator_can_recover(target,1),"never restore across missing presents");
         stock_display_launch.store(prior);
@@ -672,6 +676,26 @@ struct OpenXRRuntimeTestHarness {
         r.m_stock_spectator.attempted=r.m_stock_spectator.bound=true;
         r.m_stock_spectator.buffer=h<VkBuffer>(180);
         r.m_game_scene_capture.cmd_copy_buffer_to_image=restore_desktop;
+    }
+    static auto monitor_only(OpenXRRuntime& r,const GameVulkanCopyContext& game,
+                             OpenXRRuntime::StockDisplayImage target,VkSemaphore wait) {
+        const auto prior=stock_display_launch.exchange(StockDisplayLaunch::NativeHeadset);
+        auto& hold=r.m_monitor_slots[target.index];
+        hold.command=h<VkCommandBuffer>(220);hold.fence=h<VkFence>(230);hold.ready=h<VkSemaphore>(240);
+        auto& busy=r.m_stock_readbacks[target.index];
+        busy.serial=77;
+        busy.submission_uncertain=true;
+        require(!r.queue_stock_spectator(game,target,1,&wait,1,0,true).present_status,
+            "independent mirror never retries an uncertain WSI submission");
+        busy.submission_uncertain=false;
+        auto result=r.queue_stock_spectator(game,target,1,&wait,1,0,true);
+        require(result.present_status==&r.m_monitor_status[target.index] && result.present_ready==hold.ready &&
+            busy.serial==77 && !hold.serial && !hold.receipt && !hold.mapped && r.m_gap_isolated==1,
+            "monitor can present without borrowing an active XR readback");
+        busy.serial=0;
+        f.completed[hold.fence]=true;
+        stock_display_launch.store(prior);
+        return result;
     }
     template<class F>
     static auto during_composition(OpenXRRuntime& r,F copy) {
@@ -1128,6 +1152,16 @@ struct OpenXRRuntimeTestHarness {
             r.m_private_schedule->stock_expiry>now && !r.restart_stock_tick_locked(now) &&
             !f.locates && !f.waits && !f.begins && !f.ends,
             "first returning Native tick reserves once without reusing a pre-cut image or pose");
+        const auto mode=stock_display_launch.exchange(StockDisplayLaunch::NativeHeadset);
+        r.m_private_schedule->stock_expiry=now-milliseconds(1);
+        const auto parked_id=r.m_private_schedule->pose.schedule;
+        r.m_stock_panel_pending=true;
+        require(!r.renew_idle_stock_tick(now),"panel blocks late ticket replacement");
+        r.m_stock_panel_pending=false;
+        require(r.renew_idle_stock_tick(now) && r.m_private_schedule->pose.schedule>parked_id &&
+            !r.m_private_schedule->pose.sequence && !r.renew_idle_stock_tick(now) &&
+            !f.locates && !f.begins && !f.waits,"an expired parked ticket can be replaced once without driver waits");
+        stock_display_launch.store(mode);
         r.m_private_schedule=std::move(parked);
         r.m_display_observed=observed;
         r.m_stock_pose_interest_until=interest;
@@ -1404,12 +1438,16 @@ struct OpenXRRuntimeTestHarness {
     static void expire_during_upload(OpenXRRuntime& r,bool fail_wait) {
         expire_after_projection(r);
         auto& deadline=r.m_private_schedule->stock_expiry;
+        // Cross the deadline by exactly 1 ms *at the copy fence*. Under
+        // CPU load sleep_until can overshoot the 25 ms replacement window.
         deadline+=std::chrono::milliseconds(30);
-        f.upload_until=deadline+std::chrono::milliseconds(1);
+        f.during_upload=[&r,deadline] {r.m_test_upload_finish=deadline+std::chrono::milliseconds(1);};
         f.predicted+=44'000'000;
         f.should_render=XR_FALSE; // close only the replacement on a successful wait
         if(fail_wait) f.wait_result=XR_ERROR_RUNTIME_FAILURE;
         r.finish_stock_copies();
+        f.during_upload={};
+        r.m_test_upload_finish={};
         require(f.acquisitions==2 && f.releases==2 && !f.layer_count && f.waits==2 && f.ends==1 &&
             f.begins==(fail_wait ? 1 : 2) && !f.begun && !f.waited && !r.m_private_schedule &&
             !r.m_released_stock_projection && r.m_stock_outcomes.late_after_upload==1 &&
@@ -2601,7 +2639,7 @@ void adjacent_stock_copies() {
                 !r.queue_stock_spectator(game,t,1,&wait1,1,a->pair+1,true).present_status,
                 "a world gap cannot cross cuts or hide a mismatched right");
             OpenXRRuntimeTestHarness::native_monitor_recovery(r,t);
-            auto next=scenario==25 ? r.queue_stock_spectator(game,t,1,&wait1,1,0,true) : hold(a->pair);
+            auto next=scenario==25 ? OpenXRRuntimeTestHarness::monitor_only(r,game,t,wait1) : hold(a->pair);
             require(next.result==PrivateSceneCaptureResult::Captured && f.spectator==std::vector<uint8_t>{17} &&
                 f.game_submits==2 && !f.game_cpu_waits,"a verified world gap or identified late right restores only the desktop");
             next.presented(VK_SUCCESS);

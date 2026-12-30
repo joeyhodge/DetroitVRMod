@@ -167,7 +167,7 @@ struct Fixture {
     void bind(VkCommandBuffer cmd,VkDeviceSize row) {
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
         VkViewport views[]={{0,0,w/2,h,0,1},{w/2,0,w/2,h,0,1}};
-        VkRect2D clips[]={{{0,0},{w/2,h}},{{w/2,0},{w/2,h}}};
+        VkRect2D clips[]={targets.region(0),targets.region(1)};
         vkCmdSetViewport(cmd,0,2,views);vkCmdSetScissor(cmd,0,2,clips);
         VkDeviceSize offset=0;
         vkCmdBindVertexBuffers(cmd,0,1,&buf,&offset);
@@ -249,10 +249,18 @@ struct Fixture {
 
 int check_mv_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,VkCommandPool pool,const VkPhysicalDeviceMemoryProperties& props,
                  const char* vertex,const char* fragment) {
-    Fixture f{d,q,cb,pool};
-    CHECK(f.setup(props,vertex,fragment)==0);
-    for(int delta:{8,-2,0,4}) for(int guarded:{0,1,2}) CHECK(f.run(delta,guarded)==0);
-    CHECK(f.cache.hits==24 && !f.cache.evictions && !f.cache.failures && !f.cache.pressure);
-    std::puts("Multiview: 12 passes, view mask 3, direct, guarded indirect and alternate, color/depth/stencil matched.");
+    for(bool narrow:{false,true}) {
+        Fixture f{d,q,cb,pool};
+        if(narrow) {
+            f.targets.bounds[0]={{3,2},{12,11}};
+            f.targets.bounds[1]={{33,3},{29,10}};
+        }
+        CHECK(f.setup(props,vertex,fragment)==0);
+        for(int delta:{8,-2,0,4}) for(int guarded:{0,1,2}) CHECK(f.run(delta,guarded)==0);
+        CHECK(f.cache.hits==24 && f.cache.frameHits==12 && !f.cache.evictions && !f.cache.failures && !f.cache.pressure);
+        CHECK(f.targets.region(1).offset.x==(narrow?33:32));
+        for(unsigned i=0;i<2;++i) CHECK(f.targets.sides[i]->extent.width==64);
+    }
+    std::puts("Multiview: 24 full and clipped passes, view mask 3, direct, guarded indirect and alternate, color/depth/stencil matched.");
     return 0;
 }

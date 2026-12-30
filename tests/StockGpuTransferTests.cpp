@@ -222,6 +222,40 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     guided.limit(quarter);
     CHECK(quarter.dst_width==1578 && quarter.dst_height==1684);
     {
+        gpu::ResolveBudget fx{true};
+        fx.configure(gpu::ResolveBudget::Profile::Auto,true,true,true);
+        for(unsigned i=0;i<56;++i) fx.sample(2.5,900,true);
+        CHECK(fx.step==3 && !fx.paused);
+        for(unsigned i=0;i<355;++i) fx.sample(.86,900,true);
+        fx.sample(0,900,true);
+        CHECK(!fx.light);
+        for(unsigned i=0;i<500;++i) fx.sample((i%100)==98 ? 2.15 : .86,900,true);
+        CHECK(fx.step==2 && !fx.paused);
+        auto s=gpu::Shape::make({2688,1512},{{},{2688,1512}},true,2472,true);
+        s.dst_height=2416;
+        fx.limit(s);
+        CHECK(s.dst_width==1626 && s.dst_height==1512);
+        auto hudBudget=fx;
+        for(unsigned i=0;i<24;++i) hudBudget.sample(2.55,900,true,true);
+        CHECK(hudBudget.step==2 && hudBudget.defer_hud && !hudBudget.paused);
+        for(unsigned i=0;i<400;++i) hudBudget.sample(1.2,900,true);
+        CHECK(hudBudget.step==2 && hudBudget.defer_hud);
+        for(unsigned i=0;i<720;++i) hudBudget.sample(.7,900,true);
+        CHECK(hudBudget.step==2 && !hudBudget.defer_hud);
+        for(unsigned i=0;i<48;++i) hudBudget.sample(2.55,900,true,true);
+        CHECK(hudBudget.step==3 && hudBudget.defer_hud);
+        hudBudget.configure(gpu::ResolveBudget::Profile::Quality,true,true,true);
+        CHECK(!hudBudget.step && !hudBudget.defer_hud);
+        for(unsigned i=0;i<56;++i) hudBudget.sample(3.55,900,true,true);
+        CHECK(hudBudget.step==3 && !hudBudget.defer_hud);
+        for(unsigned i=0;i<24;++i) fx.sample(2.6,900,true);
+        CHECK(fx.step==3 && fx.rebounds==1);
+        for(unsigned i=0;i<700;++i) fx.sample(.88,900,true);
+        CHECK(fx.step==3);
+        for(unsigned i=0;i<1000;++i) fx.sample(i%10 ? .86 : 1.5,900,true);
+        CHECK(fx.step==3 && !fx.paused);
+    }
+    {
         gpu::ResolveBudget quality{true},perf{true};
         quality.configure(gpu::ResolveBudget::Profile::Quality,true,true);
         perf.configure(gpu::ResolveBudget::Profile::Performance,true,true);
@@ -524,7 +558,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(g2.extend(2416,4ull*(2472*2416+1280*1440),true));
     CHECK(g2.rows()==2416 && g2.dst_width==2472);
     CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,count*4,true,outPixels*4,true));
-    CHECK(resolve.fidelity && resolve.fx_requested);
+    CHECK(resolve.fidelity && resolve.fidelity_row && resolve.fx_requested);
     CHECK(resolve.reconstruct && resolve.previous && resolve.write_constants);
     reconstruction::Camera cam;
     cam.y_sign=-1;
@@ -541,12 +575,14 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     moved.jitter={.001f,-.002f};
     CHECK(tr.make(cam,moved) && tr.sample_uv[2]==.0005f && tr.sample_uv[3]==.001f);
     std::array<uint32_t,2*nx> spatial{};
+    for(bool horizontal:{false,true})
     for(bool fx:{false,true}) {
     resolve.fx_requested=fx;
     resolve.history={};
     stamp=gpu::Shot{1,1,1,1,1,1,1,1,1,10'000'000};
     for(unsigned pass=0;pass<8;++pass) {
         auto job=grid;
+        if(horizontal) job.dst_height=ny;
         job.guidance=pass<6 ? 2u:0u;
         job.native_light=1;
         constexpr auto band=(7u*2048u)|((10u*2048u)<<16);
@@ -581,7 +617,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             if(k/nx>=24 && k/nx<28) planes[k]=pass ? 0x80707070u : 0xff606060u;
             planes[count+k]=pass==2 && left ? 0x3e800000u:0x3f000000u;
             if(pass==3 && !left) planes[2*count+k]=0x3c00u;
-            if(!pass && k==15*nx+15) planes[count+k]=0x3e800000u;
+            if(!pass && k==(horizontal ? 16:15)*nx+15) planes[count+k]=0x3e800000u;
             if(k/nx==30 && k%4==1) planes[k]+=0x00202020u;
             if(pass==1 && k/nx==30 && k%nx==nx/2+5) planes[2*count+k]=0x7e00u;
         }
@@ -621,16 +657,17 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             else if(pass==1 || (pass==2 && eye)) CHECK(mid<now && mid>=now-3);
             else CHECK(mid==now);
             if(pass==1) {
-                const auto* detail=samples+60*nx;
+                const auto scale=horizontal ? 1u:2u;
+                const auto* detail=samples+30*scale*nx;
                 auto* ref=spatial.data()+eye*nx;
                 if(!fx) std::copy_n(detail,nx,ref);
                 else CHECK(!std::equal(detail,detail+nx,ref));
-                const auto pulse=samples[10*nx+nx/2];
-                CHECK(samples[ny*nx+(eye ? 45:10)]==now); // current mirror or departed UI
+                const auto pulse=samples[5*scale*nx+nx/2];
+                CHECK(samples[16*scale*nx+(eye ? 45:10)]==now); // current mirror or departed UI
                 CHECK(eye ? pulse==0xff545454u : pulse==0xff6c6c6cu);
-                CHECK(samples[16*nx+nx/2]==(eye ? 0xff505050u:0xff707070u));
-                CHECK(samples[43*nx+nx/2]==0xff808080u);
-                CHECK(samples[51*nx+nx/2]==0x80707070u);
+                CHECK(samples[8*scale*nx+nx/2]==(eye ? 0xff505050u:0xff707070u));
+                CHECK(samples[21*scale*nx+nx/2]==0xff808080u);
+                CHECK(samples[25*scale*nx+nx/2]==0x80707070u);
             }
             if(job.guidance) CHECK(samples[2*ny*nx]==planes[count+eye*nx/2]);
         }

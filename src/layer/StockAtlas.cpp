@@ -9,6 +9,7 @@
 #include "common/Log.hpp"
 #include "common/NativeOutput.hpp"
 #include "common/StockProfile.hpp"
+#include "common/StockNativeTiming.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -417,6 +418,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     {
         const auto us=[](auto span){return uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(span).count());};
         const auto t=us(done-start);
+        (prog.multiview.handle ? native_timing::multiview:native_timing::packed).record(done-start);
         s.slowClones+=t>=10000;
         if(prog.multiview.handle) {
             s.pairedUs+=t;s.maxPairedUs=std::max(s.maxPairedUs,t);++s.pairedCount;

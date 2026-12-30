@@ -236,6 +236,7 @@ private:
 #ifdef DETROITVR_TESTING
     friend struct OpenXRRuntimeTestHarness;
     bool m_test_legacy_rgba{};
+    std::chrono::steady_clock::time_point m_test_upload_finish{};
 #endif
     struct EyeSwapchain {
         XrSwapchain handle{XR_NULL_HANDLE};
@@ -733,6 +734,7 @@ private:
     std::chrono::steady_clock::time_point m_stock_pose_interest_until{};
     std::chrono::steady_clock::time_point m_stock_retry_interest{};
     std::chrono::steady_clock::time_point m_stock_last_tick{};
+    std::chrono::steady_clock::time_point m_stock_last_entry{};
     uint64_t m_stock_last_tick_frame{};
     uint64_t m_head_pose_sequence{};
     uint64_t m_consumed_head_pose_sequence{};
@@ -811,25 +813,30 @@ private:
     std::atomic_uint64_t m_stock_gap_count{};
     std::atomic_uint64_t m_stock_gap_missed{};
     std::atomic_uint64_t m_gap_busy{},m_gap_identity{},m_gap_slot{},m_gap_after_left{};
+    std::atomic_uint64_t m_gap_isolated{},m_gap_bridge{};
     std::atomic_bool m_stock_world_visible{};
     std::atomic_uint64_t m_suppressed_stock_panels{};
     struct StockSpectator {
         VkBuffer buffer{};
         VkDeviceMemory memory{};
-        bool attempted{},bound{},restored{};
+        bool attempted{},bound{},restored{},isolated{};
         uint32_t last_index{};
         uint64_t cut{},pair{},first_acquisition{},last_acquisition{},held_for{};
         std::chrono::steady_clock::time_point saved{};
     } m_stock_spectator;
     static constexpr size_t stock_copy_slots=8;
     std::array<StockReadback,stock_copy_slots> m_stock_readbacks{};
+    // Command, fence and binary WSI signal only. No pixel allocation or XR
+    // receipt: an eye upload can still own the corresponding readback.
+    std::array<StockReadback,stock_copy_slots> m_monitor_slots{};
+    std::array<std::atomic<int>,stock_copy_slots> m_monitor_status{};
     gpu::Access m_xr_access{};
     gpu::Resolve m_resolve{};
     bool m_compute_available{};
     bool m_gpu_unavailable{};
     void select_stock_transfer(const GameVulkanCopyContext&,StockReadback&);
     std::array<std::atomic<int>,stock_copy_slots> m_stock_present_status{};
-    std::array<VkSemaphore,4*stock_copy_slots> m_retired_stock_signals{};
+    std::array<VkSemaphore,8*stock_copy_slots> m_retired_stock_signals{};
     size_t m_retired_stock_signal_count{};
     VkDevice m_retired_stock_signal_device{};
     PFN_vkDestroySemaphore m_retired_stock_signal_destroy{};
@@ -931,6 +938,7 @@ private:
         uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
+        uint64_t entry_gap_us{},admission_us{},warm_returns{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};
         uint64_t delivery_no_render{},delivery_bad_clock{},delivery_pose_old{},delivery_pose_ahead{},delivery_wall_expired{};

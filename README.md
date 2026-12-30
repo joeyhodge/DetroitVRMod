@@ -255,6 +255,8 @@ accepts two independent, process-local switches, for example:
   with DetroitVR's existing eye histories, not a drop-in FSR2 SDK backend.
   Select Auto transfer, Game filters and leave multiview off for a headset
   comparison. See [r186 controls, fallbacks and validation](docs/Native-r186.md).
+  [r189 test notes](docs/Native-r189.md) cover the horizontal-only recovery
+  step, spectator continuity and multiview framebuffer reuse.
 - **Graphics > Distance detail** or `-Textures AF16` requests up to 16x
   anisotropy on eligible repeating materials. Try this without a negative
   mip bias first. It cannot move mesh LOD transitions or change draw distance.

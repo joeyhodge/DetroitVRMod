@@ -1,6 +1,7 @@
 #include "layer/LayerState.hpp"
 #include "layer/NativeOutput.hpp"
 #include "common/StockProfile.hpp"
+#include "common/StockNativeTiming.hpp"
 #include "common/StockMappedRead.hpp"
 #include "common/QuanticShaderContract.hpp"
 #include "layer/IatBridge.hpp"
@@ -2660,9 +2661,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
         // return. Serialize publication, not the driver's shader compilation.
         const bool stock=private_resources && LayerState::instance().config().uses_stock_stereo();
         auto private_resource_lock = private_resources && !stock ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
+        const bool timing=stock && atlas::enabled();
+        const auto start=timing ? std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
         const auto result = fn != nullptr
             ? fn(device, pipeline_cache, create_info_count, create_infos, allocator, pipelines)
             : VK_ERROR_INITIALIZATION_FAILED;
+        if(timing) detroitvr::native_timing::game.record(std::chrono::steady_clock::now()-start);
         if(stock && result==VK_SUCCESS && create_infos && pipelines && atlas::enabled())
             for(uint32_t i=0;i<create_info_count;++i) if(pipelines[i])
                 atlas::pipeline(device,pipelines[i],create_infos+i);

@@ -189,9 +189,12 @@ struct ResolveBudget {
     Profile profile{};
     bool wide{};
     uint32_t pressure{};
-    void configure(Profile selected,bool horizontal,bool guided) noexcept {
+    bool horizontal_fx{},defer_hud{};
+    void configure(Profile selected,bool horizontal,bool guided,bool fx=false) noexcept {
         paused=false;
         profile=selected; wide=horizontal;
+        horizontal_fx=guided && fx;
+        defer_hud=false;
         expensive=light=rebounds=probation=pressure=0;
         step=adaptive && guided && profile==Profile::Performance ? 1u:0u;
     }
@@ -206,6 +209,12 @@ struct ResolveBudget {
         const uint32_t old_w=s.dst_width,old_h=s.dst_height;
         if(old_h>s.height) s.dst_height=s.height+(old_h-s.height)*part/4;
         if(old_w>s.width) s.dst_width=s.width+(old_w-s.width)*part/4;
+        // Before retreating to source, spend the remaining reconstruction
+        // budget on the short axis of the packed eye, not extra rows.
+        if(horizontal_fx && step==2 && old_h>=s.height && s.dst_width>s.width) {
+            s.dst_height=s.height;
+            return;
+        }
         if(wide && part && old_h>s.height && old_w>s.width) {
             const uint64_t pixels=uint64_t(s.dst_width)*s.dst_height;
             const auto more=s.dst_width+(old_w-s.width)/8;
@@ -213,7 +222,7 @@ struct ResolveBudget {
             s.dst_height=uint32_t(pixels/s.dst_width);
         }
     }
-    void sample(double ms,uint32_t hz_x10,bool guided_output=false) noexcept {
+    void sample(double ms,uint32_t hz_x10,bool guided_output=false,bool late_blit=false) noexcept {
         if(!adaptive) return;
         if(!(ms>0 && ms<1000)) {expensive=light=pressure=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
@@ -225,8 +234,15 @@ struct ResolveBudget {
         pressure=ms>threshold ? pressure+1 : pressure ? pressure-1 : 0;
         // At source size, a fast sample says little about the cost of
         // restoring twelve taps. Require extra headroom for that jump.
-        const double headroom=guided_output && step==3 && !paused ? .40 : .62;
-        light=ms<headroom*threshold ? light+1 : 0;
+        const bool probe=guided_output && step==3 && !paused && horizontal_fx;
+        const bool restore_hud=guided_output && step==2 && !paused && defer_hud;
+        const double headroom=restore_hud ? .46 :
+            guided_output && step==3 && !paused ? (probe ? .52 : .40) : .62;
+        // One brief upload should not erase six seconds of headroom.
+        // Repeated spikes still drain the vote and normal overload wins.
+        if(ms<headroom*threshold) ++light;
+        else if(probe && ms<2*threshold && light>16) light-=16;
+        else light=0;
         // When a restored level immediately overruns the GPU again, increase
         // the evidence required for the next promotion instead of pulsing.
         if(probation && !--probation) rebounds=0;
@@ -236,14 +252,20 @@ struct ResolveBudget {
         const auto votes=(paused || (guided_output && step)) ? 24u : 8u;
         if(expensive>=votes || pressure>=votes*2) {
             if(probation) {rebounds=std::min(rebounds+1,2u);probation=0;}
-            if(guided_output && !paused && step<3) ++step;
+            // A small overlay forces a full-size blit for BOTH eyes. Keep
+            // the enlarged world and its protected UI before falling back
+            // to source size (which also loses the late overlay).
+            if(guided_output && !paused && step==2 && horizontal_fx && late_blit &&
+               !defer_hud && profile!=Profile::Quality) defer_hud=true;
+            else if(guided_output && !paused && step<3) ++step;
             else {
                 if(paused && step<2) ++step;
                 paused=true;
             }
-            expensive=pressure=0;
+            light=expensive=pressure=0;
         } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
             if(guided_output && paused) paused=false;
+            else if(restore_hud) defer_hud=false;
             else if(step) --step;
             else paused=false;
             // The hallway could sustain an enlarged resolve for several
@@ -274,6 +296,7 @@ struct Resolve {
     VkPipeline pipeline{};
     VkPipeline reconstruct{};
     VkPipeline fidelity{};
+    VkPipeline fidelity_row{};
     bool fx_requested{},fx_dispatched{};
     PFN_vkCmdUpdateBuffer write_constants{};
     PFN_vkUpdateDescriptorSets update{};
