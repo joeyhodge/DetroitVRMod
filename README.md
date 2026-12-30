@@ -175,6 +175,7 @@ The panel appears in the headset, not on the desktop mirror. The current
   one launch. **Also control Detroit** is a separate, experimental opt-in
   for the game's menus and 3D play. In a game menu, move either stick or
   hold right grip to aim. Right trigger clicks; left trigger goes back.
+  In a 3D scene, X/Y/B/A send dialogue 1/2/3/4. Remap these in **Choices**.
   [Controls, bindings and gesture guide](docs/DetroitVRStockProfiles.md#tracked-controllers).
 - **F6** toggles dialogue magnification for recognized prompts. Change the size
   in **Detail**. For cramped shots, try **Rig > Shot guard > Soft 6 cm**.
@@ -235,6 +236,9 @@ accepts two independent, process-local switches, for example:
   reduce reconstruction when XR uploads consistently take too long.
   `Reproject` adds local image-motion estimation and Clarity to that
   budget. This experimental filter does not generate intermediate frames.
+- Native only: `-Resolve Edge` reconstructs both axes per eye. `-Resolve Reconstruct`
+  adds budgeted history with depth and motion checks on supported GPU transfers.
+  Both are opt-in. See [r178 setup and limitations](docs/Native-r178.md).
 - **Graphics > Distance detail** or `-Textures AF16` requests up to 16x
   anisotropy on eligible repeating materials. Try this without a negative
   mip bias first. It cannot move mesh LOD transitions or change draw distance.

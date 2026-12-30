@@ -5,7 +5,8 @@ param(
     [ValidateSet('Ask','Native','Synced','AFR','Mono')][string]$Stereo='Ask',
     [ValidateSet('Quad','Projection')][string]$MonoUI='Quad',
     [ValidateSet('Auto','Host')][string]$Transfer='Auto',
-    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity','Reproject')][string]$Resolve='Balanced',
+    [ValidateSet('Balanced','Spatial','Temporal','Off','Adaptive','Clarity','Reproject','Edge','Reconstruct')][string]$Resolve='Balanced',
+    [switch]$SimulatorG2,
     [ValidateSet('Game','AF8','AF16','Fine','FinePlus')][string]$Textures='Game',
     [ValidateSet('Auto','45','60','72','80','90','120')][string]$BudgetHz='Auto',
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
@@ -31,6 +32,8 @@ param(
 $ErrorActionPreference='Stop'
 $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode]
 $sim=$Mode -eq 'Simulator'
+if ($SimulatorG2 -and (!$sim -or $FlatOnly)) {throw 'SimulatorG2 needs the isolated simulator.'}
+if ($Resolve -in 'Edge','Reconstruct' -and $Stereo -ne 'Native') {throw 'Edge and Reconstruct require Native.'}
 if ($SimulatorSeconds -and (!$sim -or $FlatOnly -or $SimulatorSeconds -lt 60)) {
     throw 'SimulatorSeconds requires a simulator session and at least 60 seconds.'
 }
@@ -567,11 +570,16 @@ function New-DetroitLaunch {
     if (!$ProbeOnly -and $Textures -and $Textures -ne 'Game') {
         $vars['DETROITVR_TEXTURES']=@{AF8='1';AF16='2';Fine='3';FinePlus='4'}[$Textures]
     }
-    if ($Resolve -in 'Adaptive','Reproject') {
+    if ($Resolve -in 'Adaptive','Reproject','Reconstruct') {
         $vars['DETROITVR_ADAPTIVE_COLOR']='1'
         if ($BudgetHz -and $BudgetHz -ne 'Auto') {$vars['DETROITVR_BUDGET_HZ']=$BudgetHz}
     }
     if ($Resolve -eq 'Reproject') {$vars['DETROITVR_REPROJECT']='1'}
+    if ($render -eq 'Native' -and $Resolve -in 'Edge','Reconstruct') {
+        $vars['DETROITVR_EXPAND_TILES']='1'
+        $vars['DETROITVR_RECONSTRUCTION']=if ($Resolve -eq 'Reconstruct') {'2'} else {'1'}
+        if ($Resolve -eq 'Reconstruct') {$vars['DETROITVR_STABLE_COLOR']='1'}
+    }
     if ($Resolve -in 'Clarity','Reproject') {$vars['DETROITVR_CLARITY']='1'}
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal','Reproject') {$vars['DETROITVR_STABLE_COLOR']='1'}
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Spatial','Reproject' -and $render -eq 'Native') {$vars['DETROITVR_EXPAND_TILES']='1'}
@@ -880,7 +888,17 @@ Confirm-DetroitClient
 if ($Store -eq 'Epic') {
     if ((Get-Sha256 $exe) -cne $expectedEpic) {throw 'Epic executable changed. No game started.'}
 } elseif ((Get-Sha256 $exe) -cne $expected) {throw 'Steam executable changed. No game started.'}
-if ($sim) { [IO.Directory]::CreateDirectory($data) | Out-Null }
+if ($sim) {
+    [IO.Directory]::CreateDirectory($data) | Out-Null
+    if ($SimulatorG2) {
+        # Only this launch's simulator data directory. This is a raster test,
+        # not a request to switch OpenXR runtime or emulate WMR optics.
+        $settings=Join-Path $data 'settings.json'
+        if (Test-Path -LiteralPath $settings) {throw 'Expected a new simulator directory.'}
+        [IO.File]::WriteAllText($settings,'{"render_width":2472,"render_height":2416}',[Text.Encoding]::ASCII)
+        Write-Host 'Simulator: G2 comparison, requesting 2472x2416 per eye.'
+    }
+}
 else { [IO.Directory]::CreateDirectory($run) | Out-Null }
 Write-Host "Log: $log"
 if ($sim) { Write-Host 'To finish: press S in THIS console. Wait for the stopped message, then quit Detroit.' }

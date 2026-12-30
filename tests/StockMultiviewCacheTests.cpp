@@ -73,6 +73,40 @@ Targets shape(unsigned size,unsigned colors=1) {
 }
 int main() {
     {
+        Targets targets;
+        targets.dirty=0;
+        auto& pass=targets.pass;
+        pass.simple=true;pass.count=5;pass.colors=4;pass.z=1;
+        const unsigned mapping[]={3,2,0,4};
+        for(unsigned n=0;n<4;++n) pass.refs[n].attachment=mapping[n];
+        for(auto& a:pass.items) {
+            a.loadOp=a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
+            a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+        }
+        targets.include(1u<<2,false);
+        CHECK(targets.save(0) && !targets.save(1) && !targets.save(2));
+        targets.include(9,false);
+        CHECK(targets.save(3) && targets.save(4) && !targets.save(1));
+        targets.include(0,true);
+        CHECK(targets.save(1));
+        pass.items[2].loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+        CHECK(targets.save(2));
+        ColorPressure policy;
+        targets.size={2560,1440};
+        CHECK(!policy.blocked(targets));
+        for(unsigned n=0;n<8;++n) policy.missed(targets,2);
+        policy.missed(targets,68);
+        policy.missed(targets,69);
+        CHECK(!policy.blocked(targets));
+        policy.missed(targets,71);
+        CHECK(policy.blocked(targets));
+        auto z=targets;
+        z.pass.colors=0;
+        CHECK(!policy.blocked(z));
+        targets.size={1920,1080};
+        CHECK(!policy.blocked(targets));
+    }
+    {
         RecordingOwners owners;
         auto p=handle<VkCommandPool>(1), q=handle<VkCommandPool>(2);
         auto first=handle<VkCommandBuffer>(1), extra=handle<VkCommandBuffer>(2);

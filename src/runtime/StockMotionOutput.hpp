@@ -17,7 +17,7 @@ struct OutputState {
     template<class Sink>
     bool apply(Command command,Sink& sink) noexcept {
         bool ok=true;
-        for(uint32_t k=1;k<=MenuBack;k<<=1)
+        for(uint32_t k=1;k<=LastKey;k<<=1)
             if((owned&k) && !(command.down&k)) {
                 if(sink.key(k,false)) owned&=~k;
                 else ok=false;
@@ -27,7 +27,7 @@ struct OutputState {
         if(command.client.valid() && ((command.down&~Primary) || command.x || command.y ||
             (!(owned&Primary) && sink.busy(Primary)) || sink.busy(Secondary) ||
             !sink.point(command.client,command.down==Primary && !(owned&Primary)))) return false;
-        for(uint32_t k=1;k<=MenuBack;k<<=1)
+        for(uint32_t k=1;k<=LastKey;k<<=1)
             if((command.down&k) && !(owned&k)) {
                 if(sink.busy(k) || !sink.key(k,true)) return false;
                 owned|=k;
@@ -50,6 +50,9 @@ struct GameWindow {
         case Camera:return VK_CONTROL; case Focus:return VK_SHIFT; case Space:return VK_SPACE;
         case Primary:return VK_LBUTTON; case Secondary:return VK_RBUTTON;
         case MenuBack:return VK_ESCAPE;
+        case Digit1:return '1'; case Digit2:return '2'; case Digit3:return '3'; case Digit4:return '4';
+        case KeyQ:return 'Q'; case KeyE:return 'E';
+        case KeyF:return 'F'; case KeyTab:return VK_TAB;
         default:return 0;
         }
     }

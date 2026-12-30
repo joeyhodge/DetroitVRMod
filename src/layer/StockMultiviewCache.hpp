@@ -6,6 +6,41 @@
 
 namespace detroitvr::mv {
 
+// Three capacity misses in nearby frames mean that the in-flight copies
+// do not fit together. Keep just that color pass on the packed route for
+// this extent, instead of alternating pipelines as command pools retire.
+struct ColorPressure {
+    struct Entry {
+        Pass pass{};
+        uint64_t last{};
+        unsigned strikes{};
+    };
+    std::array<Entry,16> entries{};
+    VkExtent2D extent{};
+    uint64_t bypasses{};
+    bool blocked(const Targets& target) noexcept {
+        if(!target.pass.colors) return false;
+        if(extent.width!=target.size.width || extent.height!=target.size.height) {
+            entries={};extent=target.size;
+        }
+        for(auto& e:entries) if(e.strikes>=3 && e.pass.compatible(target.pass)) {
+            ++bypasses;
+            return true;
+        }
+        return false;
+    }
+    void missed(const Targets& target,uint64_t schedule) noexcept {
+        if(!target.pass.colors || !schedule) return;
+        for(auto& e:entries) {
+            if(e.strikes && !e.pass.compatible(target.pass)) continue;
+            if(e.last>=schedule || e.strikes>=3) return;
+            if(schedule-e.last>60) e.strikes=0;
+            e.pass=target.pass;e.last=schedule;++e.strikes;
+            return;
+        }
+    }
+};
+
 // Destroying a pool frees its secondaries implicitly. Track both levels;
 // otherwise sealed tapes from an old chapter can fill the recording limit.
 class RecordingOwners {

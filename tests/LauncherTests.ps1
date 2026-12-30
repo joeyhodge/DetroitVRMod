@@ -261,6 +261,13 @@ foreach ($filter in 'Game','AF8','AF16','Fine','FinePlus') {
     }
 }
 $Textures='Game'
+foreach($Resolve in 'Edge','Reconstruct') {
+    $e=(New-DetroitLaunch 'Native').EnvironmentVariables
+    $useHistory=$Resolve -eq 'Reconstruct'
+    if ($e['DETROITVR_RECONSTRUCTION'] -ne $(if ($useHistory) {'2'} else {'1'}) -or
+        $e['DETROITVR_EXPAND_TILES'] -ne '1' -or ($e['DETROITVR_STABLE_COLOR'] -eq '1') -ne $useHistory -or
+        ($e['DETROITVR_ADAPTIVE_COLOR'] -eq '1') -ne $useHistory) { throw "Invalid Native preset: $Resolve" }
+}
 foreach($Resolve in 'Balanced','Temporal','Spatial','Off','Adaptive','Clarity','Reproject') {
     foreach($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables

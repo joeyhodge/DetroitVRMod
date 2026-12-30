@@ -9,6 +9,15 @@
 
 namespace detroitvr {
 
+// The shipped instance requests OpenXR 1.0 for WMR compatibility. Use the
+// extension paths (not the renamed 1.1 profiles) only after negotiation.
+struct ExtraControllerProfiles {
+    bool touch_plus{},touch_pro{},frame{};
+    static constexpr const char* plus_name="XR_META_touch_controller_plus";
+    static constexpr const char* pro_name="XR_FB_touch_controller_pro";
+    static constexpr const char* frame_name="XR_VALVE_frame_controller_interaction";
+};
+
 // Only the session owner calls OpenXR. Present consumes one coherent menu
 // sample, never a click from one controller frame and a ray from another.
 template<class Output>
@@ -31,6 +40,9 @@ class SessionActions {
     } hands[2]{};
     struct Actions {
         XrAction menu{},center{},navigate{},select{},back{},pulse{},walk{},grasp{},aim{},grip{};
+        std::array<XrAction,4> face{};
+        std::array<XrAction,5> aux{};
+        bool split_xy{};
     } a;
     XrActionSet group{};
     PFN_xrDestroyActionSet destroy{};
@@ -167,7 +179,7 @@ public:
         settings={};
     }
     bool setup(PFN_xrGetInstanceProcAddr proc,XrInstance instance,XrSession session,
-               bool play=false,bool hp=false) noexcept {
+               bool play=false,bool hp=false,ExtraControllerProfiles extra={}) noexcept {
         if(!proc || !instance || !session || group) return false;
         auto resolve=[&](const char* name,auto& entry) {
             PFN_xrVoidFunction p{};
@@ -228,21 +240,40 @@ public:
             if(spatial && play) play=create(a.walk,XR_ACTION_TYPE_VECTOR2F_INPUT,"walk","Left stick") &&
                 create(a.grasp,XR_ACTION_TYPE_BOOLEAN_INPUT,"grasp","Squeeze",true);
         }
-        struct Profile {const char* name;bool squeeze_value{},pad{},simple{},hp_only{};};
+        if(play && spatial) {
+            constexpr const char* ids[]{"choice_x","choice_y","choice_a","choice_b"};
+            constexpr const char* names[]{"Choice X / left A","Choice Y / left B","Choice A","Choice B"};
+            a.split_xy=extra.frame;
+            for(unsigned i=0;i<4;++i)
+                if(!create(a.face[i],XR_ACTION_TYPE_BOOLEAN_INPUT,ids[i],names[i],a.split_xy && i<2)) {
+                    a.face={}; break;
+                }
+            if(extra.frame && a.face[0]) {
+                constexpr const char* aux_ids[]{"action_q","action_e","context","action_space","exit_context"};
+                constexpr const char* aux_names[]{"Action Q","Action E","Context F","Action Space","Exit context Tab"};
+                for(unsigned i=0;i<a.aux.size();++i)
+                    if(!create(a.aux[i],XR_ACTION_TYPE_BOOLEAN_INPUT,aux_ids[i],aux_names[i])) {a.aux={}; break;}
+            }
+        }
+        enum class Faces { None, Touch, Index, Frame };
+        struct Profile {const char* name;bool squeeze_value{},pad{},simple{}; bool enabled{true};Faces face{};};
         const Profile profiles[]{
             {"/interaction_profiles/microsoft/motion_controller"},
-            {"/interaction_profiles/oculus/touch_controller",true},
-            {"/interaction_profiles/valve/index_controller",true},
+            {"/interaction_profiles/oculus/touch_controller",true,false,false,true,Faces::Touch},
+            {"/interaction_profiles/valve/index_controller",true,false,false,true,Faces::Index},
             {"/interaction_profiles/htc/vive_controller",false,true},
             {"/interaction_profiles/khr/simple_controller",false,false,true},
-            {"/interaction_profiles/hp/mixed_reality_controller",true,false,false,true}
+            {"/interaction_profiles/hp/mixed_reality_controller",true,false,false,hp,Faces::Touch},
+            {"/interaction_profiles/meta/touch_controller_plus",true,false,false,extra.touch_plus,Faces::Touch},
+            {"/interaction_profiles/facebook/touch_controller_pro",true,false,false,extra.touch_pro,Faces::Touch},
+            {"/interaction_profiles/valve/frame_controller_valve",false,false,false,extra.frame,Faces::Frame}
         };
         bool accepted{};
         for(const auto& p:profiles) {
-            if((p.hp_only && !hp) || (!spatial && (p.simple || p.pad))) continue;
+            if(!p.enabled || (!spatial && (p.simple || p.pad))) continue;
             XrInteractionProfileSuggestedBinding profile{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             if(XR_FAILED(path(instance,p.name,&profile.interactionProfile))) continue;
-            XrActionSuggestedBinding bindings[16]{};
+            XrActionSuggestedBinding bindings[14+4+5]{};
             bool valid=true;
             for(unsigned i=0;i<2;++i) {
                 auto bind=[&](XrAction action,const char* component) {
@@ -266,7 +297,42 @@ public:
                 bind(a.pulse,"output/haptic");
             }
             profile.suggestedBindings=bindings;
-            if(valid && XR_SUCCEEDED(suggest(instance,&profile))) accepted=true;
+            if(!valid) continue;
+            const auto standard=profile.countSuggestedBindings;
+            if(p.face!=Faces::None && a.face[0]) {
+                const char* paths[]{
+                    p.face==Faces::Frame ? "/user/hand/right/input/x/click" :
+                        p.face==Faces::Touch ? "/user/hand/left/input/x/click" : "/user/hand/left/input/a/click",
+                    p.face==Faces::Frame ? "/user/hand/right/input/y/click" :
+                        p.face==Faces::Touch ? "/user/hand/left/input/y/click" : "/user/hand/left/input/b/click",
+                    "/user/hand/right/input/a/click","/user/hand/right/input/b/click"};
+                for(unsigned i=0;i<4;++i) {
+                    XrPath key{};
+                    if(XR_FAILED(path(instance,paths[i],&key))) break;
+                    bindings[profile.countSuggestedBindings++]={a.face[i],key};
+                }
+                // Retry without auxiliary controls if a runtime rejects them.
+                // Never install a partly populated face button bank.
+                if(profile.countSuggestedBindings==standard+4 && p.face==Faces::Frame && a.aux[0]) {
+                    constexpr const char* extras[]{"/user/hand/left/input/dpad_left/click",
+                        "/user/hand/left/input/dpad_right/click","/user/hand/left/input/dpad_up/click",
+                        "/user/hand/left/input/dpad_down/click","/user/hand/left/input/view/click"};
+                    for(unsigned i=0;i<a.aux.size();++i) {
+                        XrPath key{};
+                        if(XR_FAILED(path(instance,extras[i],&key))) break;
+                        bindings[profile.countSuggestedBindings++]={a.aux[i],key};
+                    }
+                    if(profile.countSuggestedBindings==standard+4+a.aux.size() &&
+                       XR_SUCCEEDED(suggest(instance,&profile))) {accepted=true;continue;}
+                    profile.countSuggestedBindings=standard+4;
+                }
+                if(profile.countSuggestedBindings==standard+4 && XR_SUCCEEDED(suggest(instance,&profile))) {
+                    accepted=true;
+                    continue;
+                }
+                profile.countSuggestedBindings=standard;
+            }
+            if(XR_SUCCEEDED(suggest(instance,&profile))) accepted=true;
         }
         if(!accepted) return false;
         XrSessionActionSetsAttachInfo ai{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
@@ -355,6 +421,15 @@ public:
             h.click=click.currentState!=0;
             h.trigger=trigger.currentState;
             h.squeeze=squeeze.currentState!=0;
+            if(playing && a.face[0]) for(unsigned b=0;b<4;++b) {
+                const bool split=b<2 && a.split_xy;
+                if(!split && b/2!=i) continue;
+                XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
+                if(!state(boolean,a.face[b],button,256u<<(4*i+b),split ? hands[i].path : XR_NULL_PATH)) {
+                    clear();return;
+                }
+                h.face[b]=button.currentState!=0;
+            }
             h.stick=stick.currentState;
             if(spatial) {
                 auto read_pose=[&](XrAction action,XrSpace space,XrPosef& dst) {
@@ -366,6 +441,11 @@ public:
                 h.aimed=read_pose(a.aim,hands[i].aim,h.aim);
                 h.held=read_pose(a.grip,hands[i].grip,h.grip);
             }
+        }
+        if(playing && a.aux[0]) for(unsigned i=0;i<a.aux.size();++i) {
+            XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
+            if(!state(boolean,a.aux[i],button,65536u<<i)) {clear();return;}
+            frame.auxiliaries[i]=button.currentState!=0;
         }
         if(active!=available) {clear();active=available;}
         const auto& left=frame.hands[0];

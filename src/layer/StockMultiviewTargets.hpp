@@ -145,6 +145,14 @@ struct Targets {
     Images originals{};
     Clears clear{};
     VkExtent2D size{};
+    // Color locations are not attachment indices. A pass may reorder both
+    // the colors and the depth attachment. Only skip proven load-only data.
+    unsigned dirty=~0u;
+    void include(unsigned colorLocations,bool writesDepthStencil) noexcept {
+        if(writesDepthStencil) dirty|=1u<<pass.z;
+        for(unsigned j=0;j<pass.colors;++j)
+            if(colorLocations&(1u<<j)) dirty|=1u<<pass.refs[j].attachment;
+    }
 
     static VkImageMemoryBarrier barrier(VkImage h,VkImageAspectFlags aspects,unsigned layers,
                                         VkImageLayout from,VkImageLayout to,VkAccessFlags src,VkAccessFlags dst) noexcept {
@@ -156,6 +164,8 @@ struct Targets {
                (k==pass.z && pass.items[k].stencilLoadOp==VK_ATTACHMENT_LOAD_OP_LOAD);
     }
     bool save(unsigned k) const noexcept {
+        if(!(dirty&(1u<<k)) && pass.items[k].loadOp==VK_ATTACHMENT_LOAD_OP_LOAD &&
+           (k!=pass.z || pass.items[k].stencilLoadOp==VK_ATTACHMENT_LOAD_OP_LOAD)) return false;
         return pass.items[k].storeOp==VK_ATTACHMENT_STORE_OP_STORE ||
                (k==pass.z && pass.items[k].stencilStoreOp==VK_ATTACHMENT_STORE_OP_STORE);
     }

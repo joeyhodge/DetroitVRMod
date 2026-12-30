@@ -21,7 +21,7 @@ public:
         PointClick = 1U << 21, CinemaToggle = 1U << 22
     };
     enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Detail, Rig,
-        Cinema, Hands, Bindings, Count };
+        Cinema, Hands, Bindings, Choices, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
         ReadingPage, Hints, Relief, MarkerZoom, MarkerInput, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
@@ -33,8 +33,10 @@ public:
         RigPage, Yaw, Lateral, Dolly, Bump, ShotGuard, RigReset, RigClose,
         CinemaPage, Level, Pitch, ShotHeight, ShotSide, ShotForward, ShotLimit, ShotReset, CinemaClose,
         HandsPage, Pointer, SwapSticks, Deadzone, TurnSpeed, Invert, Haptics, HandsReset, HandsClose,
-        BindPage, TriggerL, TriggerR, GripL, GripR, Drag, Pointing, BindReset, BindClose };
+        BindPage, TriggerL, TriggerR, GripL, GripR, Drag, Pointing, BindReset, BindClose,
+        ChoicePage, ChoiceX, ChoiceY, ChoiceA, ChoiceB, ChoiceReset, ChoiceClose };
     static constexpr Row first_row(Page p) noexcept {
+        if(p==Page::Choices) return Row::ChoicePage;
         if(p==Page::Hands) return Row::HandsPage;
         if(p==Page::Bindings) return Row::BindPage;
         if(p==Page::Cinema) return Row::CinemaPage;
@@ -46,6 +48,7 @@ public:
                p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
     }
     static constexpr Row last_row(Page p) noexcept {
+        if(p==Page::Choices) return Row::ChoiceClose;
         if(p==Page::Hands) return Row::HandsClose;
         if(p==Page::Bindings) return Row::BindClose;
         if(p==Page::Cinema) return Row::CinemaClose;
@@ -295,6 +298,15 @@ public:
                     }
                     case Row::Drag: change(hands.drag,0,4); break;
                     case Row::Pointing: change(hands.pointing,0,4); break;
+                    case Row::ChoiceX: case Row::ChoiceY: case Row::ChoiceA: case Row::ChoiceB: {
+                        auto& key=hands.face[int(m_row)-int(Row::ChoiceX)];
+                        do {key=int8_t(cycle(key,StockMotionOptions::Choices));}
+                        while(key!=StockMotionOptions::Disabled && key<StockMotionOptions::Space);
+                        break;
+                    }
+                    case Row::ChoiceReset:
+                        if(activate) hands.face=StockMotionOptions{}.face;
+                        break;
                     case Row::HandsReset:
                         if(activate) {
                             hands.pointer=1;hands.swap_sticks=hands.invert=0;
@@ -418,6 +430,7 @@ public:
                     case Row::CinemaClose:
                     case Row::HandsClose:
                     case Row::BindClose:
+                    case Row::ChoiceClose:
                     case Row::DetailClose:
                     case Row::RigClose:
                     case Row::ComfortClose:

@@ -1,0 +1,127 @@
+#version 450
+// Native input is a packed stereo atlas. Depth and raw RG16F velocity,
+// when available, follow the color plane in the *same* GPU submission.
+layout(local_size_x=16, local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Source { uint pixels[]; };
+layout(set=0,binding=1,std430) writeonly buffer OutputColor { uint color[]; };
+layout(set=0,binding=2,std430) readonly buffer Matrices { mat4 previous[2]; };
+layout(set=0,binding=3,std430) readonly buffer Previous { uint old[]; };
+layout(push_constant) uniform Shape {
+    uint pitch,stride,left0,right0,width,height,dw,reuse;
+    uint vignette,clarity,motion,weight,contrast,strip[2],nativeLight;
+    uint dh,spacing,guidance,reserved;
+} s;
+
+uint eye,base,output0,z0;
+ivec2 size;
+uint at(ivec2 p) {
+    p=clamp(p,ivec2(0),size-1);
+    return base+uint(p.y)*s.pitch+uint(p.x);
+}
+vec4 tap(ivec2 p) { return unpackUnorm4x8(pixels[at(p)]); }
+float peak(vec3 a) { return max(max(a.x,a.y),a.z); }
+float lum(vec3 a) { return dot(a,vec3(.25,.50,.25)); }
+
+// Twelve-tap separable cubic approximation with monotone endpoints. Only
+// the four inside samples contribute across strong oblique edges.
+vec3 slope(vec3 a, vec3 b, vec3 c, vec3 d, float t) {
+    return .5*t*(1.-t)*((c-2.*b+a)*(t-1.)+(2.*c-b-d)*t);
+}
+vec4 spatial(vec2 uv,bool text,out vec3 lo,out vec3 hi) {
+    vec2 xy=uv*vec2(size)-.5;
+    ivec2 p=ivec2(floor(xy));
+    vec2 f=fract(xy);
+    const ivec2 x=ivec2(1,0),y=ivec2(0,1);
+    vec4 a=tap(p),b=tap(p+x),c=tap(p+y),d=tap(p+x+y);
+    vec4 r=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+    lo=min(min(a.rgb,b.rgb),min(c.rgb,d.rgb));
+    hi=max(max(a.rgb,b.rgb),max(c.rgb,d.rgb));
+    if(text || all(equal(size,ivec2(s.dw,s.dh)))) return r;
+    vec3 dx=slope(mix(tap(p-x),tap(p-x+y),f.y).rgb,mix(a,c,f.y).rgb,
+                  mix(b,d,f.y).rgb,mix(tap(p+2*x),tap(p+2*x+y),f.y).rgb,f.x);
+    vec3 dy=slope(mix(tap(p-y),tap(p+x-y),f.x).rgb,mix(a,b,f.x).rgb,
+                  mix(c,d,f.x).rgb,mix(tap(p+2*y),tap(p+x+2*y),f.x).rgb,f.y);
+    float ac=abs(lum(a.rgb-d.rgb)),bd=abs(lum(b.rgb-c.rgb));
+    float edge=smoothstep(.06,.28,abs(ac-bd));
+    float across=ac<bd ? abs(f.x-f.y) : abs(f.x+f.y-1.);
+    vec3 diag=ac<bd ? mix(a,d,(f.x+f.y)*.5).rgb : mix(b,c,(1.+f.y-f.x)*.5).rgb;
+    float centre=16.*f.x*f.y*(1.-f.x)*(1.-f.y);
+    float gain=s.clarity==2 ? .75 : s.clarity==3 ? 1.25 : 1.;
+    vec3 value=mix(r.rgb+gain*(dx+dy),diag,.60*edge*centre*(1.-across));
+    r.rgb=clamp(value,lo,hi);
+    return r;
+}
+vec4 historic(ivec2 v) {return unpackUnorm4x8(old[output0+uint(v.y)*s.dw+uint(v.x)]);}
+vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
+    float depth=uintBitsToFloat(pixels[s.stride+at(p)]);
+    if(!(depth>0. && depth<1.)) return now.rgb;
+    vec2 centre=(vec2(p)+.5)/vec2(size);
+    vec4 clip=previous[eye]*vec4(centre*2.-1.,depth,1.);
+    if(!(clip.w>.0001)) return now.rgb;
+    vec3 oldNdc=clip.xyz/clip.w;
+    vec2 velocity=centre-(oldNdc.xy*.5+.5);
+    if(!(oldNdc.z>0. && oldNdc.z<1.) || !(dot(velocity,velocity)<.025)) return now.rgb;
+    if(s.guidance==2) {
+        // Detroit's velocity pass can contain flat camera motion. It is
+        // never allowed to redirect the other eye or drag a moving model.
+        vec2 engine=unpackHalf2x16(pixels[2*s.stride+at(p)]);
+        vec2 err=abs(engine-velocity)*vec2(size);
+        if(!(max(err.x,err.y)<1.5)) return now.rgb;
+    }
+    vec2 last=uv-velocity;
+    vec2 q=last*vec2(s.dw,s.dh)-.5;
+    if(!all(greaterThanEqual(q,vec2(0))) || !all(lessThan(q,vec2(s.dw,s.dh)-1.))) return now.rgb;
+    ivec2 z=ivec2(last*vec2(size));
+    float prior=uintBitsToFloat(old[z0+uint(z.y)*s.width+uint(z.x)]);
+    if(!(abs(prior-oldNdc.z)<max(0.000002,.025*min(oldNdc.z,1.-oldNdc.z)))) return now.rgb;
+    ivec2 v=ivec2(floor(q));
+    vec2 f=fract(q);
+    vec4 priorColor=mix(mix(historic(v),historic(v+ivec2(1,0)),f.x),
+                        mix(historic(v+ivec2(0,1)),historic(v+ivec2(1)),f.x),f.y);
+    if(abs(now.a-priorColor.a)>.002) return now.rgb;
+    // Constrain detail to the current eye's neighborhood. For a verified
+    // static, flat surface, a modest brightness pulse can move the whole
+    // neighborhood together. Keep Native's separate luminance clamp there,
+    // never extending the color window on text, silhouettes or moving edges.
+    vec3 change=priorColor.rgb-now.rgb;
+    float delta=peak(abs(change));
+    float valid=1.-smoothstep(.025,.105,delta);
+    float amount=s.weight==2 ? .20 : s.weight==3 ? .55 : .38;
+    vec3 safe=clamp(priorColor.rgb,lo-.012,hi+.012);
+    vec3 correction=(safe-now.rgb)*valid;
+    if(s.nativeLight!=0 && s.guidance==2) {
+        float luma=lum(change);
+        float neutral=1.-smoothstep(.006,.021,peak(abs(change-vec3(luma))));
+        float flatness=1.-smoothstep(.015,.055,peak(hi-lo));
+        vec2 travel=velocity*vec2(size);
+        float still=1.-smoothstep(.25,1.,dot(travel,travel));
+        float light=flatness*neutral*still*(1.-smoothstep(.061,.095,delta));
+        correction=mix(correction,vec3(clamp(luma,-.046,.046)),light);
+    }
+    return now.rgb+correction*amount;
+}
+void main() {
+    uvec3 t=gl_GlobalInvocationID;
+    if(t.x>=s.dw || t.y>=s.dh || t.z>1) return;
+    eye=t.z; base=eye==0 ? s.left0:s.right0;
+    size=ivec2(s.width,s.height);
+    output0=eye*s.spacing;
+    z0=output0+s.spacing-s.stride/2;
+    if(s.guidance>0 && t.x<s.width && t.y<s.height)
+        color[z0+t.y*s.width+t.x]=pixels[s.stride+at(ivec2(t.xy))];
+    vec2 uv=(vec2(t.xy)+.5)/vec2(s.dw,s.dh);
+    ivec2 p=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+    uint band=s.strip[eye],yy=uint(p.y);
+    bool text=band!=0 && yy>=(band&65535u) && yy<(band>>16);
+    vec3 lo,hi;
+    vec4 now=spatial(uv,text,lo,hi);
+    if(!text && s.guidance!=0 && s.reuse!=0 && s.vignette==0)
+        now.rgb=accumulate(uv,p,now,lo,hi);
+    if(text && s.contrast!=0) {
+        float edge=min(float(yy-(band&65535u)),float((band>>16)-1u-yy));
+        float darken=.12*float(s.contrast)*smoothstep(0.,6.,edge);
+        now.rgb*=1.-darken*(1.-smoothstep(.58,.9,min(now.r,min(now.g,now.b))));
+    }
+    if(s.vignette!=0) now.rgb*=1.-.18*float(min(s.vignette,3u))*smoothstep(.60,1.12,length(2.*uv-1.));
+    color[output0+t.y*s.dw+t.x]=packUnorm4x8(now);
+}

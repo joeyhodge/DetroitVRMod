@@ -94,11 +94,19 @@ void pointers() {
     menu.poll(in,true);
     in.keys=C::PointClick;
     in.pointer={0,0,-1};
-    CHECK(menu.poll(in,true).page==C::Page::Bindings);
+    CHECK(menu.poll(in,true).page==C::Page::Choices);
     in.keys=0;
     menu.poll(in,true);
     in.keys=C::PointClick;
-    CHECK(menu.poll(in,true).page==C::Page::Bindings); // late ray from previous page
+    CHECK(menu.poll(in,true).page==C::Page::Choices); // late ray from previous page
+    in.pointer={int8_t(C::Page::Choices),1,1};
+    in.keys=0;menu.poll(in,true);
+    in.keys=C::PointClick;
+    CHECK(menu.poll(in,true).motion.face[0]==StockMotionOptions::Two);
+    in.pointer={int8_t(C::Page::Choices),0,-1};
+    in.keys=0;menu.poll(in,true);
+    in.keys=C::PointClick;
+    CHECK(menu.poll(in,true).page==C::Page::Bindings);
     in.pointer={int8_t(C::Page::Bindings),1,1};
     in.keys=0;
     menu.poll(in,true);
@@ -230,6 +238,12 @@ void release_keys() {
         }
     } sink;
     OutputState state;
+    CHECK(GameWindow::vk(KeyQ)=='Q' && GameWindow::vk(Reverse)=='S' &&
+          GameWindow::vk(Digit1)=='1' && GameWindow::vk(Digit2)=='2' &&
+          GameWindow::vk(Digit3)=='3' && GameWindow::vk(Digit4)=='4');
+    CHECK(state.apply({KeyQ|Reverse},sink) && sink.sent==(KeyQ|Reverse));
+    CHECK(state.apply({Digit1|KeyE},sink) && sink.sent==(Digit1|KeyE));
+    CHECK(state.apply({},sink) && !sink.sent && !state.owned);
     CHECK(state.apply({Forward|Primary,3,0},sink));
     CHECK(sink.sent==(Forward|Primary) && sink.pixels==3);
     sink.focus=false;
@@ -269,6 +283,14 @@ void profiles() {
     bad.replace(pos,7,"hands -1");
     CHECK(!preferences::decode(bad));
     CHECK(!preferences::decode(data+" 1"));
+    auto keys=p;
+    keys.motion.face[1]=StockMotionOptions::S;
+    keys.motion.bindings[3]=StockMotionOptions::Choices;
+    const auto saved=preferences::encode(keys);
+    CHECK(saved.starts_with("DetroitVR-12 ") && preferences::decode(saved)==keys);
+    auto invalid=saved;
+    invalid.replace(saved.find("face ")+5,1,"1");
+    CHECK(!preferences::decode(invalid));
     for(int pitch=-6;pitch<=6;++pitch) for(int mode=0;mode<4;++mode)
         for(int h=-10;h<=10;++h) for(int z=-10;z<=10;++z) {
             StockCameraTuning v{};
@@ -295,7 +317,11 @@ struct Fake {
     static inline XrTime now{};
     static inline float trigger{},back{},amplitude{},offset{};
     static inline XrVector2f sticks[2]{};
-    static inline unsigned grips{},clicks{};
+    static inline unsigned grips{},clicks{},faces{},faceProfiles{};
+    static inline unsigned aux{};
+    static inline bool rightXY{},rejectAux{};
+    static constexpr const char* choiceKeys[]{"choice_x","choice_y","choice_a","choice_b"};
+    static constexpr const char* auxKeys[]{"action_q","action_e","context","action_space","exit_context"};
     static inline XrPath output{};
     static XrResult XRAPI_PTR get(XrInstance,const char* name,PFN_xrVoidFunction* out) {
         const std::string_view id{name};
@@ -319,7 +345,33 @@ struct Fake {
             }});
         if(id=="xrSuggestInteractionProfileBindings") return bind(PFN_xrSuggestInteractionProfileBindings{
             [](XrInstance,const XrInteractionProfileSuggestedBinding* info) {
-                CHECK(info->countSuggestedBindings>=10 && info->countSuggestedBindings<=14);
+                CHECK(info->countSuggestedBindings>=10 && info->countSuggestedBindings<=23);
+                if(info->countSuggestedBindings>=18) {
+                    auto is=[&](const char* profile){
+                        auto i=names.find(profile);
+                        return i!=names.end() && info->interactionProfile==i->second;
+                    };
+                    const auto index=is("/interaction_profiles/valve/index_controller");
+                    const auto frame=is("/interaction_profiles/valve/frame_controller_valve");
+                    auto b=info->suggestedBindings+14;
+                    CHECK(b[0].action==actions.at("choice_x") && b[0].binding==names.at(frame ?
+                        "/user/hand/right/input/x/click" : index ?
+                        "/user/hand/left/input/a/click" : "/user/hand/left/input/x/click"));
+                    CHECK(b[1].action==actions.at("choice_y") && b[1].binding==names.at(frame ?
+                        "/user/hand/right/input/y/click" : index ?
+                        "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click"));
+                    CHECK(b[2].action==actions.at("choice_a") && b[2].binding==names.at("/user/hand/right/input/a/click"));
+                    CHECK(b[3].action==actions.at("choice_b") && b[3].binding==names.at("/user/hand/right/input/b/click"));
+                    if(frame && info->countSuggestedBindings==23) {
+                        constexpr const char* keys[]{"dpad_left","dpad_right","dpad_up","dpad_down","view"};
+                        for(unsigned i=0;i<5;++i) {
+                            CHECK(b[4+i].action==actions.at(auxKeys[i]));
+                            CHECK(b[4+i].binding==names.at(std::string("/user/hand/left/input/")+keys[i]+"/click"));
+                        }
+                        if(rejectAux) return XR_ERROR_PATH_UNSUPPORTED;
+                    } else CHECK(info->countSuggestedBindings==18 && (!frame || rejectAux));
+                    ++faceProfiles;
+                }
                 unsigned poses{},pulse{};
                 for(unsigned n=0;n<info->countSuggestedBindings;++n) {
                     auto b=info->suggestedBindings[n];
@@ -347,7 +399,17 @@ struct Fake {
             [](XrSession,const XrActionStateGetInfo* i,XrActionStateBoolean* b) {
                 if(i->action==actions.at("menu")) b->currentState=bool(clicks&2);
                 else if(i->action==actions.at("center")) b->currentState=bool(clicks&1);
-                else b->currentState=bool(grips&(i->subactionPath==names.at("/user/hand/right") ? 2 : 1));
+                else if(i->action==actions.at("grasp"))
+                    b->currentState=bool(grips&(i->subactionPath==names.at("/user/hand/right") ? 2 : 1));
+                else {
+                    for(unsigned n=0;n<4;++n) if(actions.at(choiceKeys[n])==i->action) {
+                        if(i->subactionPath && i->subactionPath!=names.at(rightXY ? "/user/hand/right":"/user/hand/left"))
+                            return XR_SUCCESS;
+                        b->currentState=bool(faces&(1u<<n));
+                    }
+                    for(unsigned n=0;n<5;++n) if(actions.contains(auxKeys[n]) && actions.at(auxKeys[n])==i->action)
+                        b->currentState=bool(aux&(1u<<n));
+                }
                 b->isActive=true;return XR_SUCCESS;
             }});
         if(id=="xrGetActionStateVector2f") return bind(PFN_xrGetActionStateVector2f{
@@ -469,12 +531,14 @@ struct Recorder {
 
 void panel_session() {
     Fake::actions.clear();
+    Fake::faceProfiles=0;
     Fake::fail_space=false;
     Fake::trigger=Fake::back=Fake::offset=0;
     Fake::created=Fake::destroyed=0;
     auto session=handle<XrSession>(2);
     SessionActions<Recorder> actions;
     CHECK(actions.setup(Fake::get,handle<XrInstance>(1),session,true,true));
+    CHECK(Fake::faceProfiles==3);
     C::Update update;
     update.foreground=true;
     uint64_t serial{},epoch=1;
@@ -584,7 +648,7 @@ void panel_session() {
     actions.detach(session);actions.release();
 }
 
-void game_session() {
+void game_session(bool frame) {
     // Run the complete XR -> permission -> gesture path without ever
     // constructing a Win32 input sender.
     Fake::actions.clear();
@@ -592,7 +656,14 @@ void game_session() {
     Fake::created=Fake::destroyed=0;
     SessionActions<Recorder> actions;
     auto session=handle<XrSession>(2);
-    CHECK(actions.setup(Fake::get,handle<XrInstance>(1),session,true) && actions.mode()==2);
+    Fake::names.clear();Fake::faceProfiles=0;
+    Fake::rightXY=frame;
+    Fake::rejectAux=!frame;
+    CHECK(actions.setup(Fake::get,handle<XrInstance>(1),session,true,false,{true,true,true}) && actions.mode()==2);
+    CHECK(Fake::faceProfiles==5);
+    CHECK(Fake::names.contains("/interaction_profiles/meta/touch_controller_plus"));
+    CHECK(Fake::names.contains("/interaction_profiles/facebook/touch_controller_pro"));
+    CHECK(Fake::names.contains("/interaction_profiles/valve/frame_controller_valve"));
     C::Update update;
     update.foreground=true;
     uint64_t epoch=1;
@@ -605,6 +676,57 @@ void game_session() {
         return Recorder::command;
     };
     CHECK(!tick().active());
+    constexpr uint32_t choices[]{Digit1,Digit2,Digit4,Digit3};
+    for(unsigned i=0;i<4;++i) {
+        Fake::faces=1u<<i;
+        const auto cmd=tick();
+        CHECK(cmd.down==choices[i] && cmd.feedback==((i>=2 || frame) ? 2 : 1));
+        const auto repeat=tick();
+        CHECK(repeat.down==choices[i] && !repeat.feedback);
+        Fake::faces=0;
+        CHECK(!tick().active());
+    }
+    if(frame) {
+        constexpr uint32_t keys[]{KeyQ,KeyE,KeyF,Space,KeyTab};
+        for(unsigned i=0;i<5;++i) {
+            Fake::aux=1u<<i;
+            const auto cmd=tick();
+            CHECK(cmd.down==keys[i] && cmd.feedback==1);
+            Fake::aux=0;
+            CHECK(!tick().active());
+        }
+        Fake::aux=16;
+        CHECK(tick().down==KeyTab);
+        Fake::tracking=false;
+        CHECK(!tick().active());
+        Fake::tracking=true;
+        CHECK(!tick().active());
+        Fake::aux=0;tick();
+    }
+    update.motion.face[0]=StockMotionOptions::Q;
+    update.motion.face[2]=StockMotionOptions::S;
+    CHECK(!tick().active());
+    Fake::faces=5;
+    CHECK(tick().down==(KeyQ|Reverse));
+    update.menu_open=true;
+    CHECK(!tick().active());
+    update.menu_open=false;
+    CHECK(!tick().active());
+    Fake::faces=0;
+    update.motion={};
+    update.motion.bindings[2]=StockMotionOptions::Choices;
+    tick();
+    Fake::grips=1;
+    CHECK(!tick().active());
+    Fake::sticks[1].y=1;
+    CHECK(tick().down==Digit2);
+    Fake::sticks[1]={1,0};
+    CHECK(tick().down==Digit2);
+    Fake::grips=0;
+    CHECK(!tick().active());
+    Fake::sticks[1]={};
+    update.motion={};
+    tick();
     Fake::trigger=1;
     CHECK(tick().down==Primary);
     update.menu_open=true;
@@ -643,5 +765,5 @@ void game_session() {
 }
 
 int main() {
-    pointers();reticles();play();release_keys();profiles();xr();panel_session();game_session();
+    pointers();reticles();play();release_keys();profiles();xr();panel_session();game_session(false);game_session(true);
 }

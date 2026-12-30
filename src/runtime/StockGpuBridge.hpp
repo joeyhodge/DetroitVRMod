@@ -91,6 +91,7 @@ struct Lane {
     Endpoint game{},xr{};
     enum class Phase { Fresh, Offered, Returned, Failed };
     Phase phase=Phase::Fresh;
+    bool guides{};
     bool storage{};
     Lane()=default;
     Lane(const Lane&)=delete;

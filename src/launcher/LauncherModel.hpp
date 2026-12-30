@@ -10,7 +10,7 @@ namespace fs=std::filesystem;
 inline constexpr const char* runtimes[]{"OpenXR","SteamVR","WMR","Simulator"};
 inline constexpr const char* modes[]{"Synced","Native","AFR","Mono"};
 inline constexpr const char* transfers[]{"Auto","Host"};
-inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity","Reproject"};
+inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity","Reproject","Edge","Reconstruct"};
 inline constexpr const char* sceneScales[]{"Game","110","120","125","150"};
 inline constexpr const char* nativeOutputs[]{"Desktop","1296","1440","1620","1800","2160"};
 inline constexpr const char* perEye[]{"Desktop","1152 x 1296","1280 x 1440","1440 x 1620","1600 x 1800","1920 x 2160"};
@@ -90,6 +90,10 @@ struct Options {
     bool motion_menu{};
     bool motion_play{};
     bool temporary_sdr{};
+    void select_renderer(int index) {
+        stereo=index;
+        if(stereo!=1 && resolve>=7) resolve=0;
+    }
     void preset(unsigned index) {
         if(index>2) return;
         const auto keep_client=start_client;
@@ -109,7 +113,7 @@ struct Options {
         return runtime>=0 && runtime<4 && stereo>=0 && stereo<int(std::size(modes)) && transfer>=0 &&
             mono_ui>=0 && mono_ui<=1 &&
             texture>=0 && texture<int(std::size(textures)) && rate>=0 && rate<int(std::size(rates)) &&
-            transfer<2 && resolve>=0 && resolve<int(std::size(resolves)) &&
+            transfer<2 && resolve>=0 && resolve<int(std::size(resolves)) && (resolve<7 || stereo==1) &&
             scene>=0 && scene<int(std::size(sceneScales)) &&
             output>=0 && output<int(std::size(nativeOutputs));
     }
@@ -166,7 +170,7 @@ struct Options {
             if(temporary_sdr) s+=" -TemporarySdr";
             if(stereo==3 && mono_ui) s+=" -MonoUI Projection";
             if(texture) s+=" -Textures "+std::string(textures[texture]);
-            if(rate && (resolve==4 || resolve==6)) s+=" -BudgetHz "+std::string(rates[rate]);
+            if(rate && (resolve==4 || resolve==6 || resolve==8)) s+=" -BudgetHz "+std::string(rates[rate]);
             if(large_native()) s+=" -NativeOutput "+std::string(nativeOutputs[output]);
             else if(scene) s+=" -SceneScale "+std::string(sceneScales[scene]);
             if(multiview && can_multiview()) s+=" -Multiview On";
@@ -321,6 +325,7 @@ struct Interval {
     int expired{},dark{},late{},miss{},skip{},cut{},spectator{},cost_us{},vram_mib{};
     int returned_ms{},targets{},advanced{},advance_us{},base_ms{},lag_ms{},ahead{};
     int stale{},retry{},fallback{},paced{},woke{},paced_us{},fences{},fence_us{};
+    int edge{},depth{},velocity{},guided{},jitter{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
@@ -338,6 +343,8 @@ struct Interval {
         i.miss=field(" gapMiss="); i.skip=field(" renderSkips="); i.cut=field(" cutRestart=");
         i.spectator=field(" spectatorMiss="); i.cost_us=field(" maxTickUs=");
         i.vram_mib=field(" localUseMiB=");
+        i.edge=field(" edge2D="); i.depth=field(" depthPairs=");
+        i.velocity=field(" velocityPairs="); i.guided=field(" guidedPairs="); i.jitter=field(" jitterPairs=");
         i.returned_ms=field(" returnP95Ms=");
         i.targets=field(" poseTargets=");i.advanced=field(" poseAdvance=");
         i.advance_us=field(" poseLeadUs=");i.base_ms=field(" poseBaseP50Ms=");

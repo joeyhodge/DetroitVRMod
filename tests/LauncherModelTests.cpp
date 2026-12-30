@@ -144,6 +144,14 @@ int main() {
     for(int scene=0;scene<int(std::size(sceneScales));++scene)
     for(int output=0;output<int(std::size(nativeOutputs));++output) {
         Options o{runtime,mode,transfer,resolve,scene,output};
+        if(resolve>=7 && mode!=1) {
+            CHECK(!o.valid() && !o.save(config));
+            o.select_renderer(1);
+            CHECK(o.valid() && o.resolve==resolve);
+            o.select_renderer(mode);
+            CHECK(o.valid() && o.resolve==0);
+            continue;
+        }
         CHECK(o.valid() && o.save(config) && Options::read(config)==o);
         CHECK(o.args(Task::Check).ends_with(L"-CheckOnly"));
         const auto path=L" -Store Epic"+browsed.folder_arg();
@@ -173,6 +181,8 @@ int main() {
         CHECK(!args.empty() && args.ends_with(id)==o.portable());
         CHECK(args.find(L"-Stereo ")!=args.npos && args.find(L"-Resolve ")!=args.npos);
         CHECK((args.find(L"-Resolve Clarity")!=args.npos)==(resolve==5));
+        CHECK((args.find(L"-Resolve Edge")!=args.npos)==(resolve==7));
+        CHECK((args.find(L"-Resolve Reconstruct")!=args.npos)==(resolve==8));
         const bool high=mode==1 && output!=0;
         CHECK(o.large_native()==high);
         CHECK((args.find(L"-NativeOutput ")!=args.npos)==high);
@@ -245,6 +255,8 @@ int main() {
     CHECK(!profile.writable && !profile.save());
     profile.load(dir,Options{3});
     CHECK(profile.writable && profile.file.filename()==L"Preferences-Simulator.ini");
+    auto edge=Interval::parse("Stock XR interval ms=2001 panels=0 newAfrPairs=90 edge2D=90 depthPairs=87 velocityPairs=74 guidedPairs=64 jitterPairs=7");
+    if(!edge || edge->edge!=90 || edge->depth!=87 || edge->velocity!=74 || edge->guided!=64 || edge->jitter!=7) return 1;
     auto i=Interval::parse("log Stock XR interval ms=2000 panels=0 newAfrPairs=121 longestGapUs=110000 directResolves=110");
     CHECK(i && i->rate()==60.5f && i->gap_us==110000 && i->direct==110);
     i=Interval::parse("Stock XR interval ms=2003 panels=0 deliveryMaxEndUs=928363 newAfrPairs=50 temporalPairs=47 motionPairs=45 contrastPairs=2\r");

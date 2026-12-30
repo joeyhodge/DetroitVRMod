@@ -243,6 +243,7 @@ private:
         std::vector<XrSwapchainImageVulkan2KHR> images{};
     };
     struct StockReadback {
+        reconstruction::Inputs guides;
         std::shared_ptr<gpu::Lane> lane;
         std::array<std::shared_ptr<gpu::Lane>,2> spares;
         bool gpu_copy{},export_atlas{};
@@ -437,6 +438,7 @@ private:
     StockXrActions m_motion{};
 #endif
     bool m_hp_controller{};
+    ExtraControllerProfiles m_controller_profiles{};
     void sample_controllers(const XrFrameState&) noexcept;
     motion::Content controller_content() const noexcept;
     void controller_surface(bool world,XrTime time,const XrCompositionLayerQuad* quad) noexcept;
@@ -775,6 +777,7 @@ private:
         PFN_vkEndCommandBuffer end_command_buffer{};
         PFN_vkCmdPipelineBarrier cmd_pipeline_barrier{};
         PFN_vkCmdCopyImageToBuffer cmd_copy_image_to_buffer{};
+        PFN_vkCmdCopyBuffer cmd_copy_buffer{};
         PFN_vkCmdCopyBufferToImage cmd_copy_buffer_to_image{};
         PFN_vkQueueSubmit queue_submit{};
         PFN_vkQueueWaitIdle queue_wait_idle{};
@@ -920,6 +923,7 @@ private:
         uint64_t first_deferrals{},first_room_us{},first_prepare_us{};
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
+        uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
@@ -976,6 +980,8 @@ private:
         // These stamps belong to the allocation, not just an image index.
         // A resize or a different XR reservation must invalidate either eye.
         struct StagedEye {
+            reconstruction::Camera camera{};
+            uint32_t guidance{};
             std::shared_ptr<gpu::Lane> lane;
             gpu::Shot shot{};
             uint64_t schedule{}, pair{};

@@ -1,5 +1,6 @@
 #pragma once
 #include "common/StockAtlasPlan.hpp"
+#include "common/StockReconstruction.hpp"
 #include "common/StockDepthGuard.hpp"
 #include "engine/StockHud.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
@@ -21,6 +22,22 @@ struct Frame {
     ClipRows rows{},probe{};
     std::array<ClipRows,2> particles{};
     std::array<stereo::Matrix4,2> clipDelta{};
+    reconstruction::Camera camera;
+    std::atomic<reconstruction::Pin> fullDepth,velocity;
+    std::atomic_uint32_t depthCopies{},velocityCopies{},guideBusy{},guideUnsupported{};
+    std::atomic_uintptr_t depthQueue{},velocityQueue{};
+    std::atomic_bool depthConflict{},velocityConflict{};
+    std::atomic_int worldSign{};
+    reconstruction::Inputs take_planes(uintptr_t queue) noexcept {
+        reconstruction::Inputs planes;
+        if(!queue || queue!=graphics || !paired() || queue!=depthQueue || depthConflict) return planes;
+        planes.depth=fullDepth.exchange({});
+        planes.camera=camera;
+        // The blit's full-screen viewport is not the game's world viewport.
+        planes.camera.y_sign=worldSign.load();
+        if(velocityQueue==queue && !velocityConflict) planes.velocity=velocity.exchange({});
+        return planes;
+    }
     std::atomic_uint64_t apertureDepth{};
     // Only used by the portal pass. Several worker recordings can contribute
     // to one ticket; unrelated apertures must not inherit each other's bounds.
@@ -224,6 +241,11 @@ struct Recorder {
         f->probe=probe_rows(*family,*rows);
         f->particles=billboard_rows(*family,*rows);
         f->clipDelta={family->eyes[0].clip_delta,family->eyes[1].clip_delta};
+        for(unsigned eye=0;eye<2;eye++) {
+            f->camera.world_to_clip[eye]=family->eyes[eye].view_projection;
+            f->camera.clip_to_world[eye]=family->eyes[eye].inverse_view_projection;
+        }
+        f->camera.jitter=family->authored.jitter_ndc;
         const auto& p=family->eyes[0].projection;
         f->maxInvW=inverse_near(p);
         if(metresScale>0 && std::isfinite(metresScale)) {

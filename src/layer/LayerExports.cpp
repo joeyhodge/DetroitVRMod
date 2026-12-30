@@ -4130,6 +4130,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(
                 draw_stock_hud(device,*private_resources,command_buffer,vkCmdSetViewport,vkCmdSetScissor,
                     false,vertex_count,draw,batch,batch);
             else draw();
+            if(!metadata_only && vertex_count==3 && instance_count==1 && !first_vertex && !first_instance)
+                atlas::motion_triangle(command_buffer);
             return private_resources->stock_draw(command_buffer,
                 detroitvr::PrivateCameraResources::ShaderCommand::Draw,vertex_count && instance_count,
                 detroitvr::PrivateCameraResources::RecordedCameraCommand::DrawArguments{

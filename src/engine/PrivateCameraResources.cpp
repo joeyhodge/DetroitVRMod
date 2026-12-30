@@ -4248,6 +4248,31 @@ std::optional<PrivateCameraResources::Attachment> PrivateCameraResources::stock_
     return {};
 } catch(...) {return {};}
 
+std::optional<PrivateCameraResources::Attachment> PrivateCameraResources::stock_motion_target(
+    VkCommandBuffer cb,VkExtent2D size,bool raw_depth) const noexcept try {
+    const auto guard=lock();
+    const auto it=m_commands.find(cb);
+    if(m_failed || it==m_commands.end()) return {};
+    const auto& cmd=it->second;
+    const auto& scope=cmd.render_scope;
+    if(!cmd.recording || cmd.level!=VK_COMMAND_BUFFER_LEVEL_PRIMARY || cmd.conditional_scope_seen ||
+       !cmd.inside_render_pass || !scope || !scope->single_subpass || scope->has_opaque_alias ||
+       scope->area.offset.x || scope->area.offset.y || scope->area.extent.width!=size.width ||
+       scope->area.extent.height!=size.height || scope->attachments.size()!=1) return {};
+    const auto& a=scope->attachments.front();
+    const auto& i=a.image;
+    const auto layout=raw_depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    if((raw_depth ? a.roles!=DepthStencil : (a.roles!=Color || a.color_slot)) ||
+       !i.image_generation || i.swapchain || !i.image ||
+       i.samples!=VK_SAMPLE_COUNT_1_BIT || i.subresource.layerCount!=1 || i.subresource.baseArrayLayer ||
+       i.subresource.baseMipLevel || i.subresource.levelCount!=1 || i.extent.width!=size.width ||
+       i.extent.height!=size.height || i.storage_format!=(raw_depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R16G16_SFLOAT) ||
+       i.format!=i.storage_format || i.subresource.aspectMask!=(raw_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT) ||
+       a.layout!=layout || a.description.finalLayout!=layout || a.description.loadOp!=VK_ATTACHMENT_LOAD_OP_LOAD ||
+       a.description.storeOp!=VK_ATTACHMENT_STORE_OP_STORE || a.description.flags) return {};
+    return a;
+} catch(...) {return {};}
+
 PrivateCameraResources::StockColorTarget PrivateCameraResources::stock_color_target(
     VkCommandBuffer cb) const noexcept try {
     const auto guard=lock();

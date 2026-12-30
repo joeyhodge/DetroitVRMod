@@ -7,6 +7,7 @@
 #include "layer/StockAtlasPortal.hpp"
 #include "layer/StockMultiview.hpp"
 #include "layer/StockMultiviewGuard.hpp"
+#include "layer/StockGuidePool.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -787,6 +788,49 @@ int main(int argc,char** argv) {
     frame.depth=1;frame.color=1;frame.graphics=1;frame.recorded=2;
     frame.submitted=1;CHECK(!frame.paired());
     frame.submitted=2;CHECK(frame.paired());
+    {
+        frame.worldSign=-1;
+        for(auto* m:{&frame.camera.world_to_clip,&frame.camera.clip_to_world})
+            for(auto& eye:*m) for(int n=0;n<4;++n) eye[n*5]=1.f;
+        auto plane=[](uintptr_t b) {
+            return std::make_shared<reconstruction::Plane>(
+                reconstruction::Plane{reinterpret_cast<VkBuffer>(b),64});
+        };
+        frame.fullDepth=plane(1);frame.velocity=plane(2);
+        frame.depthQueue=2;frame.velocityQueue=1;
+        CHECK(!frame.take_planes(1).depth && !frame.take_planes(2).depth);
+        frame.depthQueue=1;frame.depthConflict=true;
+        CHECK(!frame.take_planes(1).depth);
+        frame.depthConflict=false;
+        auto both=frame.take_planes(1);
+        CHECK(both.matches(64) && both.velocity && both.camera.y_sign==-1 && !both.matches(32));
+        CHECK(!frame.take_planes(1).matches(64));
+        frame.fullDepth=plane(1);frame.velocity=plane(2);frame.velocityQueue=2;
+        auto z=frame.take_planes(1);
+        CHECK(z.matches(64) && !z.velocity);
+        for(bool depth:{true,false}) {
+            std::vector<VkImageMemoryBarrier> barriers;
+            VkImageLayout layout{};
+            VkBufferImageCopy region{};
+            const auto barrier=[&](VkCommandBuffer,auto,auto,auto,auto,auto,auto,auto,
+                                   unsigned count,const VkImageMemoryBarrier* b) {
+                if(count==1 && b) barriers.push_back(*b);
+            };
+            const auto copy=[&](VkCommandBuffer,VkImage,VkImageLayout l,VkBuffer,
+                                unsigned count,const VkBufferImageCopy* r) {
+                if(barriers.size()==1 && count==1 && r) {layout=l;region=*r;}
+            };
+            struct Api {decltype(barrier) CmdPipelineBarrier;decltype(copy) CmdCopyImageToBuffer;};
+            GuidePool::snapshot(Api{barrier,copy},{},{},{2560,1440},{},depth);
+            CHECK(barriers.size()==2 && region.imageExtent.width==2560 && region.imageExtent.height==1440);
+            CHECK(barriers[0].oldLayout==(depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL));
+            CHECK(layout==(depth ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL));
+            CHECK(barriers[0].newLayout==layout && barriers[1].oldLayout==layout &&
+                  barriers[1].newLayout==barriers[0].oldLayout);
+            CHECK(region.imageSubresource.aspectMask==(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT));
+            for(const auto& b:barriers) CHECK(b.subresourceRange.aspectMask==region.imageSubresource.aspectMask);
+        }
+    }
     frame.submitted=3;CHECK(!frame.paired());
     frame.submitted=2;frame.missed=1;CHECK(!frame.paired());
     frame.lenses[0]={9,0,.60f,.50f,2.4f,2.1f};

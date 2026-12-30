@@ -82,7 +82,10 @@ struct OpenXRRuntimeTestHarness {
         const bool packed=single_display(stock_display_launch.load());
         const bool mono=stock_mono();
         if(mono!=(mode==L"Mono") || (mono && !r.m_mono_project_ui)) return false;
-        constexpr uint32_t width=640,height=360;
+        const bool g2=resolve && packed && GetEnvironmentVariableW(L"DETROITVR_TEST_G2",nullptr,0);
+        const bool edge=g2 && GetEnvironmentVariableW(L"DETROITVR_RECONSTRUCTION",nullptr,0);
+        const uint32_t width=g2 ? 1280:640,height=g2 ? 1440:360;
+        if(g2) for(auto& sc:r.m_swapchains) if(sc.width!=2472 || sc.height!=2416) return false;
         const VkExtent2D extent{packed ? width*2 : width,height};
         if(!r.create_scene_upload(extent,VK_FORMAT_B8G8R8A8_UNORM)) return false;
         auto& upload=r.m_scene_upload;
@@ -202,11 +205,11 @@ struct OpenXRRuntimeTestHarness {
             for(unsigned i=0;i<2;++i) {
                 const auto& sc=r.m_swapchains[i];
                 const auto& op=copies[i];
-                const auto offset=mono ? 0 : resolve ? i*upload.byte_size : i*4ull*width*(packed ? 1 : height);
+                const auto offset=mono ? 0 : resolve ? i*r.m_resolve.output_bytes : i*4ull*width*(packed ? 1 : height);
                 matched &= op.offset==offset && op.source==(resolve ? r.m_resolve.result : upload.buffer) &&
                     op.target==sc.images[indices[i]].image && (blitted || op.pitch==(resolve ? 0u : extent.width)) &&
                     written[i].width==int32_t(blitted ? sc.width : expanded) &&
-                    written[i].height==int32_t(blitted ? sc.height : height);
+                    written[i].height==int32_t(blitted || edge ? sc.height : height);
                 XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 if(XR_FAILED(r.m_release_swapchain_image(sc.handle,&release))) return false;
                 auto& view=projections[i];
@@ -275,7 +278,11 @@ struct OpenXRRuntimeTestHarness {
                 <<" clarity="<<r.m_resolve.history.layout.clarity<<" motion="<<r.m_resolve.history.layout.motion<<"\n";
             if(r.m_resolve.history.layout.motion!=uint32_t(motion)) return false;
             if(r.m_resolve.history.layout.clarity!=uint32_t(clarity)) return false;
-            if(o.resolved!=accepted || !o.blended || o.wide_tiles!=(packed ? accepted : 0)) return false;
+            if(o.resolved!=accepted || o.wide_tiles!=(packed ? accepted : 0)) return false;
+            // Synthetic host colors deliberately have no certified geometry.
+            if(edge ? (o.edge_pairs!=accepted || o.blended || o.guided_pairs) : !o.blended) return false;
+            if(g2) std::cerr<<"G2 tile=1280x1440 output=2472x"<<(edge ? 2416 : 1440)
+                           <<" edge2D="<<o.edge_pairs<<" guided="<<o.guided_pairs<<"\n";
         }
         std::cerr<<(resolve ? "Simulator stock: " : "SteamVR null: ")
                  <<(mono ? "Mono" : packed ? "Native" : mode==L"AFR" ? "AFR" : "Synced")<<" accepted="<<accepted

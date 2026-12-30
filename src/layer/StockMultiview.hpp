@@ -105,6 +105,8 @@ struct Program {
     VkPipeline handle{};
     VkPipelineLayout layout{};
     uint32_t vertices{},dynamic{};
+    unsigned colorLocations{};
+    bool writesDepthStencil{};
 };
 Program candidate(const VkGraphicsPipelineCreateInfo&) noexcept;
 // Hand the related pipelines to the driver together, without sharing a

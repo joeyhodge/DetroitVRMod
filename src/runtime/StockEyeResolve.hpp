@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/StockFraming.hpp"
+#include "common/StockReconstruction.hpp"
 #include <vulkan/vulkan.h>
 #include <algorithm>
 #include <array>
@@ -13,7 +14,7 @@ struct EyePose {
     std::array<float,3> position{};
     std::array<float,4> orientation{0,0,0,1};
     bool operator==(const EyePose&) const = default;
-    bool near_pose(const EyePose& old) const noexcept {
+    bool near_pose(const EyePose& old,bool guided=false) const noexcept {
         float distance{},a{},b{},dot{};
         for(size_t i=0;i<position.size();++i) {
             const float d=position[i]-old.position[i];
@@ -24,8 +25,8 @@ struct EyePose {
             a+=q*q;b+=p*p;dot+=q*p;
         }
         // 5 mm / 0.5 degrees. q and -q describe the same orientation.
-        return distance<=0.005f*0.005f && std::abs(a-1.f)<0.002f && std::abs(b-1.f)<0.002f &&
-            dot*dot>=0.99998096f*a*b;
+        return distance<=(guided ? .08f*.08f : .005f*.005f) && std::abs(a-1.f)<0.002f && std::abs(b-1.f)<0.002f &&
+            dot*dot>=(guided ? .99240388f : .99998096f)*a*b;
     }
 };
 
@@ -36,14 +37,14 @@ struct Shot {
     std::array<float,8> fov{};
     std::array<EyePose,2> eyes{};
     bool operator==(const Shot&) const = default;
-    bool follows(const Shot& old) const noexcept {
+    bool follows(const Shot& old,bool guided=false) const noexcept {
         if(!session || !space || !camera || !generation || !cut || !swapchain || !schedule || !first ||
            last<first || last-first>1 || old.last<old.first || last-first!=old.last-old.first ||
            schedule<=old.schedule || schedule-old.schedule!=1 || first<=old.last || first-old.last!=1 ||
            old.display<=0 || display<=old.display || display-old.display>65'000'000) return false;
         return session==old.session && space==old.space && camera==old.camera && generation==old.generation &&
             cut==old.cut && swapchain==old.swapchain && tuning==old.tuning && fov==old.fov &&
-            eyes[0].near_pose(old.eyes[0]) && eyes[1].near_pose(old.eyes[1]);
+            eyes[0].near_pose(old.eyes[0],guided) && eyes[1].near_pose(old.eyes[1],guided);
     }
 };
 
@@ -52,6 +53,17 @@ struct Shape {
     uint32_t vignette{},clarity{};
     uint32_t motion{},weight{},contrast{},strip[2]{};
     uint32_t native_light{};
+    uint32_t dst_height{},out_stride{},guidance{},reserved{};
+    uint32_t rows() const noexcept {return dst_height ? dst_height : height;}
+    uint32_t spacing() const noexcept {return dst_height ? out_stride : stride;}
+    bool extend(uint32_t limit,VkDeviceSize capacity,bool depth) noexcept {
+        if(!width || !height || !stride || dst_width<width || !pitch || !limit || capacity%4 ||
+           capacity>64ull*1024*1024) return false;
+        const auto y=std::max(height,std::min(limit,height*2));
+        if(uint64_t(y)*dst_width+(depth ? stride/2u : 0u)>capacity/4) return false;
+        dst_height=y; out_stride=uint32_t(capacity/4);
+        return true;
+    }
     bool operator==(const Shape&) const = default;
     void subtitles(uint32_t left,uint32_t right,uint32_t level) noexcept {
         contrast=strip[0]=strip[1]=0;
@@ -82,13 +94,17 @@ struct Shape {
     }
 };
 
-static_assert(sizeof(Shape)==64);
+static_assert(sizeof(Shape)==80);
 struct History {
     Shot last{};
     Shape layout{};
     bool accepted{};
-    bool begin(Shot next,Shape shape) noexcept {
-        const bool reuse=accepted && shape==layout && next.follows(last);
+    reconstruction::Camera camera{};
+    reconstruction::Transform transform{};
+    bool begin(Shot next,Shape shape,const reconstruction::Camera* view=nullptr) noexcept {
+        const bool reuse=accepted && shape==layout && next.follows(last,shape.guidance!=0) &&
+            (!shape.guidance || (view && transform.make(*view,camera)));
+        camera=view ? *view : reconstruction::Camera{};
         accepted=false;
         last=next;
         layout=shape;
@@ -107,30 +123,49 @@ struct ResolveBudget {
     uint32_t reference_hz{},step{};
     uint32_t rebounds{},probation{};
     void limit(Shape& s) const noexcept {
-        if(adaptive && step && s.dst_width>s.width)
-            s.dst_width=s.width+(s.dst_width-s.width)*(2-std::min(2u,step))/2;
+        if(!adaptive || !step) return;
+        // A one-to-one 2D resolve skips the reconstruction kernel. Preserve
+        // a quarter-size increment before that discontinuity. The original
+        // width-only filter keeps its existing two steps.
+        const auto part=step==1 ? 2u : step==2 && s.dst_height ? 1u : 0u;
+        if(s.dst_height>s.height) s.dst_height=s.height+(s.dst_height-s.height)*part/4;
+        if(s.dst_width>s.width) s.dst_width=s.width+(s.dst_width-s.width)*part/4;
     }
-    void sample(double ms,uint32_t hz_x10) noexcept {
+    void sample(double ms,uint32_t hz_x10,bool guided_output=false) noexcept {
         if(!adaptive) return;
         if(!(ms>0 && ms<1000)) {expensive=light=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
         const auto threshold=hz_x10>=450 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
         expensive=ms>threshold ? expensive+1 : 0;
-        light=ms<.62*threshold ? light+1 : 0;
+        // At source size, a fast sample says little about the cost of
+        // restoring twelve taps. Require extra headroom for that jump.
+        const double headroom=guided_output && step==3 && !paused ? .40 : .62;
+        light=ms<headroom*threshold ? light+1 : 0;
         // When a restored level immediately overruns the GPU again, increase
         // the evidence required for the next promotion instead of pulsing.
         if(probation && !--probation) rebounds=0;
-        if(expensive>=(paused ? 24u : 8u)) {
+        // A full-height resolve can exceed the temporal budget even with
+        // history disabled. Reduce its output first; otherwise a costly
+        // opening leaves us stuck in a spatial-only state indefinitely.
+        if(expensive>=((paused || (guided_output && step)) ? 24u : 8u)) {
             if(probation) {rebounds=std::min(rebounds+1,2u);probation=0;}
-            if(paused) step=std::min(2u,step+1);
-            paused=true; expensive=0;
-        } else if(paused && light>=(180u<<rebounds)) {
-            if(step) --step;
+            if(guided_output && !paused && step<3) ++step;
+            else {
+                if(paused && step<2) ++step;
+                paused=true;
+            }
+            expensive=0;
+        } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
+            if(guided_output && paused) paused=false;
+            else if(step) --step;
             else paused=false;
-            probation=60;
+            // The hallway could sustain an enlarged resolve for several
+            // seconds before falling back. Don't forget a recent rebound
+            // after just one second of valid measurements.
+            probation=guided_output ? 1800u : 60u;
             light=0;
         }
-        light=std::min(light,720u);
+        light=std::min(light,guided_output ? 1440u : 720u);
     }
 };
 
@@ -140,6 +175,8 @@ struct Resolve {
     VkDevice device{};
     PFN_vkGetDeviceProcAddr get{};
     VkDeviceSize bytes{};
+    VkDeviceSize output_bytes{};
+    unsigned reconstruction_mode{};
     VkBuffer source{},result{},previous{};
     VkDeviceMemory input_mem{},output_mem{},previous_mem{};
     VkDescriptorPool pool{};
@@ -147,6 +184,8 @@ struct Resolve {
     VkDescriptorSet set{},alternate{};
     VkPipelineLayout pipeline_layout{};
     VkPipeline pipeline{};
+    VkPipeline reconstruct{};
+    PFN_vkCmdUpdateBuffer write_constants{};
     PFN_vkUpdateDescriptorSets update{};
     PFN_vkCmdCopyBuffer copy{};
     PFN_vkCmdBindPipeline bind{};
@@ -161,7 +200,8 @@ struct Resolve {
     template<class T> T fn(const char* name) const {return reinterpret_cast<T>(get(device,name));}
     bool warm(VkDevice,PFN_vkGetDeviceProcAddr);
     void release_images();
-    bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize,bool motion=false);
+    bool prepare(VkDevice,PFN_vkGetDeviceProcAddr,const VkPhysicalDeviceMemoryProperties&,VkDeviceSize,bool motion=false,
+                 VkDeviceSize requested_output=0);
     void release();
     void record(VkCommandBuffer,const std::array<VkBuffer,2>&,const std::array<VkDeviceSize,2>&,bool,Shape,
                 bool direct=false,bool mono=false);

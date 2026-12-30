@@ -1,5 +1,6 @@
 #include "runtime/StockGpuBridge.hpp"
 #include "layer/StockDepthCopy.hpp"
+#include "layer/StockGuidePool.hpp"
 #include "runtime/StockGpuRegions.hpp"
 #include "runtime/StockSceneRect.hpp"
 #include "runtime/StockEyeResolve.hpp"
@@ -209,6 +210,38 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     history.begin(stamp,shape);history.delivered(stamp.schedule,stamp.first,true);
     CHECK(!history.begin(next,detail));
     gpu::ResolveBudget adaptive{true};
+    gpu::ResolveBudget guided{true};
+    for(unsigned n=0;n<8;++n) guided.sample(2.6,900,true);
+    CHECK(guided.step==1 && !guided.paused);
+    for(unsigned n=0;n<300;++n) guided.sample(1.65,900,true);
+    CHECK(guided.step==1 && !guided.paused);
+    for(unsigned n=0;n<24;++n) guided.sample(3.3,900,true);
+    CHECK(guided.step==2 && !guided.paused);
+    auto quarter=gpu::Shape::make({2560,1440},{{},{2560,1440}},true,2472,true);
+    quarter.dst_height=2416;
+    guided.limit(quarter);
+    CHECK(quarter.dst_width==1578 && quarter.dst_height==1684);
+    for(unsigned n=0;n<24;++n) guided.sample(2.3,900,true);
+    CHECK(guided.step==3 && !guided.paused);
+    for(unsigned n=0;n<24;++n) guided.sample(2.3,900,true);
+    CHECK(guided.step==3 && guided.paused);
+    for(unsigned n=0;n<360;++n) guided.sample(.62,900,true);
+    CHECK(guided.step==3 && !guided.paused);
+    for(unsigned n=0;n<800;++n) guided.sample(.91,900,true);
+    CHECK(guided.step==3);
+    for(unsigned n=0;n<360;++n) guided.sample(.62,900,true);
+    CHECK(guided.step==2 && !guided.paused);
+    // Replay the delayed rebound: 2 seconds at the higher setting,
+    // then a sustained overload, then tempting low-cost source samples.
+    for(unsigned n=0;n<120;++n) guided.sample(1.71,900,true);
+    for(unsigned n=0;n<24;++n) guided.sample(2.33,900,true);
+    CHECK(guided.step==3 && guided.rebounds==1);
+    for(unsigned n=0;n<719;++n) guided.sample(.62,900,true);
+    CHECK(guided.step==3);
+    guided.sample(.62,900,true);
+    CHECK(guided.step==2);
+    for(unsigned n=0;n<1440;++n) guided.sample(.62,900,true);
+    CHECK(guided.step==0 && !guided.paused);
     for(int i=0;i<8;++i) {adaptive.sample(4,900);adaptive.sample(.4,900);}
     CHECK(!adaptive.paused);
     for(int i=0;i<8;++i) adaptive.sample(2.1,900);
@@ -463,7 +496,93 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
             if(pass==3 || (pass==2 && !eye)) CHECK(mid==now);
         }
     }
+    resolve.release_images();
+    // Full packed guide planes, not the sparse head-collision depth samples.
+    constexpr uint32_t nx=64,ny=32,count=nx*ny,outPixels=nx*ny*2+count/2;
+    auto grid=gpu::Shape::make({nx,ny},{{},{nx,ny}},true,nx,true);
+    CHECK(!grid.extend(2*ny,4ull*(outPixels-1),true));
+    CHECK(grid.extend(2*ny,4ull*outPixels,true));
+    CHECK(grid.dst_width==nx && grid.rows()==2*ny && grid.spacing()==outPixels);
+    auto g2=gpu::Shape::make({2560,1440},{{},{2560,1440}},true,2472,true);
+    CHECK(g2.extend(2416,4ull*(2472*2416+1280*1440),true));
+    CHECK(g2.rows()==2416 && g2.dst_width==2472);
+    CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,count*4,true,outPixels*4));
+    CHECK(resolve.reconstruct && resolve.previous && resolve.write_constants);
+    reconstruction::Camera cam;
+    cam.y_sign=-1;
+    for(int e=0;e<2;e++) for(int k:{0,5,10,15})
+        cam.world_to_clip[e][k]=cam.clip_to_world[e][k]=1;
+    CHECK(cam.valid());
+    reconstruction::Transform tr;
+    auto moved=cam;
+    moved.world_to_clip[1][13]=.05f;
+    CHECK(!tr.make(moved,cam));
+    moved.clip_to_world[1][13]=-.05f;
+    CHECK(tr.make(moved,cam) && tr.previous[1][13]==.05f && tr.previous[0][13]==0.f);
+    CHECK(tr.make(cam,moved) && tr.previous[1][13]==-.05f);
+    stamp=gpu::Shot{1,1,1,1,1,1,1,1,1,10'000'000};
+    for(unsigned pass=0;pass<8;++pass) {
+        auto job=grid;
+        job.guidance=pass<6 ? 2u:0u;
+        job.native_light=1;
+        constexpr auto band=(7u*2048u)|((10u*2048u)<<16);
+        job.subtitles(band,band,0);
+        CHECK(job.strip[0]==(7u|(10u<<16)) && job.strip[0]==job.strip[1]);
+        const bool direct=pass!=7;
+        if(pass==4) ++stamp.cut;
+        // Use an actual movement that would invalidate unregistered color.
+        if(pass==1) stamp.eyes[0].position[0]=.02f;
+        job.reuse=job.guidance && resolve.history.begin(stamp,job,&cam);
+        CHECK(bool(job.reuse)==(pass==1 || pass==2 || pass==3));
+        std::array<uint32_t,3*count> planes{};
+        for(unsigned k=0;k<count;k++) {
+            const bool left=k%nx<nx/2;
+            planes[k]=(left ? 0xff203010u : 0xff90c060u)+pass*6;
+            // Opposite, neutral pulses in the two eyes. Include a protected
+            // text stripe, a hard cut in brightness, and changed coverage.
+            if(k/nx>=4 && k/nx<=11) planes[k]=!pass ? 0xff606060u : left ? 0xff707070u:0xff505050u;
+            if(k/nx>=20 && k/nx<24) planes[k]=pass ? 0xff808080u : 0xff404040u;
+            if(k/nx>=24 && k/nx<28) planes[k]=pass ? 0x80707070u : 0xff606060u;
+            planes[count+k]=pass==2 && left ? 0x3e800000u:0x3f000000u;
+            if(pass==3 && !left) planes[2*count+k]=0x3c00u;
+        }
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VK(vkBeginCommandBuffer(xr.cb,&begin));
+        vkCmdUpdateBuffer(xr.cb,host,0,sizeof(planes),planes.data());
+        VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        bar.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;bar.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
+        resolve.record(xr.cb,{host,{}},{},true,job,direct);
+        VkBufferCopy copy{0,0,8*outPixels};
+        vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&copy);
+        bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&bar,0,nullptr,0,nullptr);
+        VK(vkEndCommandBuffer(xr.cb));
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount=1;submit.pCommandBuffers=&xr.cb;
+        VK(vkQueueSubmit(xr.q,1,&submit,{}));VK(vkQueueWaitIdle(xr.q));
+        for(unsigned eye=0;eye<2;++eye) {
+            const auto* samples=static_cast<const uint32_t*>(ptr)+eye*outPixels;
+            const auto now=planes[eye*nx/2];
+            const auto mid=samples[ny*nx+nx/2];
+            CHECK(samples[2*ny*nx-1]==now);
+            CHECK(samples[0]==mid);
+            if(pass==1 || (pass==2 && eye)) CHECK(mid<now && mid>=now-3);
+            else CHECK(mid==now);
+            if(pass==1) {
+                const auto pulse=samples[10*nx+nx/2];
+                CHECK(eye ? pulse==0xff545454u : pulse==0xff6c6c6cu);
+                CHECK(samples[16*nx+nx/2]==(eye ? 0xff505050u:0xff707070u));
+                CHECK(samples[43*nx+nx/2]==0xff808080u);
+                CHECK(samples[51*nx+nx/2]==0x80707070u);
+            }
+            if(job.guidance) CHECK(samples[2*ny*nx]==planes[count+eye*nx/2]);
+        }
+        resolve.history.delivered(stamp.schedule,stamp.first,pass!=4);
+        ++stamp.first;++stamp.last;++stamp.schedule;stamp.display+=16'000'000;
+    }
     resolve.release();
+    std::puts("Native 2D: independent edges, guide depth, motion mismatch, camera cut and failed delivery passed");
     std::puts("Reproject: ping-pong, independent occlusion rejection, subtitle contrast and cut reset passed");
     std::puts("Mono: full-width direct and staged single-view resolves passed");
     std::puts("Clarity: soft edges, alpha, crop, eye separation and stable history passed");
@@ -476,11 +595,28 @@ int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysical
 
 // Exercise the production depth transfer, including nonzero offsets and
 // re-recording, without a game capture. Each patch has a unique exact float.
-static int check_depth(Driver& g) {
+static int check_depth(Driver& g,VkFormat format) {
     const auto d=g.d;
     constexpr VkExtent2D eye{256,192}, full{eye.width*2,eye.height};
-    constexpr auto format=VK_FORMAT_D32_SFLOAT_S8_UINT;
-    constexpr uint32_t prefix=64,words=atlas::DepthGuard::count,total=words+prefix*2;
+    const bool guide=format!=VK_FORMAT_D32_SFLOAT_S8_UINT;
+    const bool velocity=format==VK_FORMAT_R16G16_SFLOAT;
+    constexpr uint32_t prefix=64;
+    const uint32_t words=guide ? full.width*full.height : atlas::DepthGuard::count,total=words+prefix*2;
+    const VkImageUsageFlags usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|
+        (velocity ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    VkImageFormatProperties supported{};
+    if(vkGetPhysicalDeviceImageFormatProperties(g.pd,format,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,
+                                               usage,0,&supported)!=VK_SUCCESS) return 77;
+    struct Api {
+        PFN_vkCreateBuffer CreateBuffer{vkCreateBuffer};
+        PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements{vkGetBufferMemoryRequirements};
+        PFN_vkAllocateMemory AllocateMemory{vkAllocateMemory};
+        PFN_vkBindBufferMemory BindBufferMemory{vkBindBufferMemory};
+        PFN_vkCmdPipelineBarrier CmdPipelineBarrier{vkCmdPipelineBarrier};
+        PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer{vkCmdCopyImageToBuffer};
+        PFN_vkDestroyBuffer DestroyBuffer{vkDestroyBuffer};
+        PFN_vkFreeMemory FreeMemory{vkFreeMemory};
+    };
     struct Objects {
         VkDevice d;
         VkImage image{};
@@ -491,7 +627,9 @@ static int check_depth(Driver& g) {
         VkFramebuffer fb{};
         VkFence fence{};
         void* data{};
+        atlas::GuidePool pool{};
         ~Objects() {
+            for(auto& entry:pool.entries) pool.free(Api{},d,entry);
             if(data) vkUnmapMemory(d,host);
             vkDestroyFence(d,fence,nullptr);
             vkDestroyFramebuffer(d,fb,nullptr);
@@ -518,7 +656,7 @@ static int check_depth(Driver& g) {
     image.imageType=VK_IMAGE_TYPE_2D;image.format=format;
     image.extent={full.width,full.height,1};image.mipLevels=image.arrayLayers=1;
     image.samples=VK_SAMPLE_COUNT_1_BIT;
-    image.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    image.usage=usage;
     VK(vkCreateImage(d,&image,nullptr,&o.image));
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(d,o.image,&req);
@@ -526,7 +664,8 @@ static int check_depth(Driver& g) {
     VK(vkBindImageMemory(d,o.image,o.depth,0));
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image=o.image;view.format=format;view.viewType=VK_IMAGE_VIEW_TYPE_2D;
-    view.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT,0,1,0,1};
+    const VkImageAspectFlags aspect=velocity ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+    view.subresourceRange={guide ? aspect : aspect|VK_IMAGE_ASPECT_STENCIL_BIT,0,1,0,1};
     VK(vkCreateImageView(d,&view,nullptr,&o.view));
     VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer.size=total*sizeof(float);
@@ -540,10 +679,12 @@ static int check_depth(Driver& g) {
     attachment.format=format;attachment.samples=VK_SAMPLE_COUNT_1_BIT;
     attachment.loadOp=attachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
     attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.finalLayout=VK_IMAGE_LAYOUT_GENERAL;
-    VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    attachment.finalLayout=guide && !velocity ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    VkAttachmentReference ref{0,velocity ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL :
+                                          VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription sub{};
-    sub.pDepthStencilAttachment=&ref;
+    if(velocity) {sub.pColorAttachments=&ref;sub.colorAttachmentCount=1;}
+    else sub.pDepthStencilAttachment=&ref;
     VkRenderPassCreateInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     pass.pAttachments=&attachment;pass.attachmentCount=pass.subpassCount=1;pass.pSubpasses=&sub;
     VK(vkCreateRenderPass(d,&pass,nullptr,&o.pass));
@@ -553,7 +694,18 @@ static int check_depth(Driver& g) {
     VK(vkCreateFramebuffer(d,&fb,nullptr,&o.fb));
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VK(vkCreateFence(d,&fence,nullptr,&o.fence));
+    o.pool.props=g.props;
+    VkBuffer first{};
+    reconstruction::Pin inFlight;
     for(unsigned frame=0;frame<3;++frame) {
+        reconstruction::Pin pin;
+        if(guide) {
+            pin=o.pool.acquire(Api{},d,words*4ull);
+            CHECK(pin && (!first || first==pin->buffer));
+            first=pin->buffer;
+            if(!inFlight) inFlight=o.pool.acquire(Api{},d,words*4ull);
+            CHECK(inFlight && inFlight->buffer!=first);
+        }
         auto mapped=static_cast<float*>(o.data);
         std::fill_n(mapped,total,-1.f);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -566,7 +718,19 @@ static int check_depth(Driver& g) {
         vkCmdBeginRenderPass(g.cb,&rp,VK_SUBPASS_CONTENTS_INLINE);
         const auto value=[&](unsigned patch) {return float(1+patch+18*frame)/64.f;};
         unsigned patch{};
-        for(auto x0:{0,256}) for(auto y:{48,96,144}) for(auto x:{64,128,192}) {
+        if(guide) {
+            for(int tile=0;tile<2;++tile) {
+                VkClearAttachment a{};
+                a.aspectMask=aspect;
+                const bool bright=(frame+tile)%2;
+                if(velocity) {
+                    a.clearValue.color.float32[0]=bright ? .5f : .25f;
+                    a.clearValue.color.float32[1]=-.5f;
+                } else a.clearValue.depthStencil.depth=bright ? .5f : .25f;
+                VkClearRect r{{{int(eye.width)*tile,0},eye},0,1};
+                vkCmdClearAttachments(g.cb,1,&a,1,&r);
+            }
+        } else for(auto x0:{0,256}) for(auto y:{48,96,144}) for(auto x:{64,128,192}) {
             VkClearAttachment a{};
             a.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
             a.clearValue.depthStencil.depth=value(patch++);
@@ -574,7 +738,14 @@ static int check_depth(Driver& g) {
             vkCmdClearAttachments(g.cb,1,&a,1,&rect);
         }
         vkCmdEndRenderPass(g.cb);
-        atlas::record_depth_copy(g.cb,o.image,eye,o.buffer,prefix*sizeof(float),vkCmdPipelineBarrier,vkCmdCopyImageToBuffer);
+        if(guide) {
+            atlas::GuidePool::snapshot(Api{},g.cb,o.image,full,pin->buffer,!velocity);
+            VkBufferCopy copy{0,prefix*4,pin->bytes};
+            vkCmdCopyBuffer(g.cb,pin->buffer,o.buffer,1,&copy);
+            VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(g.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);
+        } else atlas::record_depth_copy(g.cb,o.image,eye,o.buffer,prefix*sizeof(float),vkCmdPipelineBarrier,vkCmdCopyImageToBuffer);
         VK(vkEndCommandBuffer(g.cb));
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount=1;submit.pCommandBuffers=&g.cb;
@@ -582,10 +753,22 @@ static int check_depth(Driver& g) {
         VK(vkWaitForFences(d,1,&o.fence,VK_TRUE,UINT64_MAX));
         VK(vkResetFences(d,1,&o.fence));
         VK(vkResetCommandBuffer(g.cb,0));
-        for(unsigned n=0;n<total;++n)
-            CHECK(mapped[n]==(n<prefix || n>=prefix+words ? -1.f : value((n-prefix)/16)));
+        for(unsigned n=0;n<total;++n) {
+            if(n<prefix || n>=prefix+words) CHECK(mapped[n]==-1.f);
+            else if(!guide) CHECK(mapped[n]==value((n-prefix)/16));
+            else {
+                const bool bright=(frame+((n-prefix)%full.width)/eye.width)%2;
+                if(velocity) {
+                    uint32_t word{};
+                    std::memcpy(&word,mapped+n,sizeof(word));
+                    CHECK(word==(bright ? 0xb8003800u : 0xb8003400u));
+                } else CHECK(mapped[n]==(bright ? .5f : .25f));
+            }
+        }
     }
-    std::puts("Both depth tiles: all 864 samples and both slot boundaries matched across three recordings");
+    if(guide) std::puts(velocity ? "Both RG16F motion tiles and slot reuse passed" :
+                                  "Both D32 depth tiles and slot reuse passed");
+    else std::puts("Both depth tiles: all 864 samples and both slot boundaries matched across three recordings");
     return 0;
 }
 
@@ -593,7 +776,9 @@ int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--depth")) {
         Driver gpu;
         if(int ret=gpu.init(Driver::Task::Depth)) return ret;
-        return check_depth(gpu);
+        for(auto format:{VK_FORMAT_D32_SFLOAT_S8_UINT,VK_FORMAT_D32_SFLOAT,VK_FORMAT_R16G16_SFLOAT})
+            if(auto result=check_depth(gpu,format)) return result;
+        return 0;
     }
     if(argc==4 && !strcmp(argv[1],"--multiview")) {
         Driver gpu;

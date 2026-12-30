@@ -184,7 +184,7 @@ struct Panel {
             if(i) ui::SameLine();
             auto p=ui::GetCursorScreenPos();
             const ImVec2 end{p.x+w,p.y+118*u};
-            if(ui::InvisibleButton(names[i],{w,118*u},ImGuiButtonFlags_EnableNav)) c.stereo=i;
+            if(ui::InvisibleButton(names[i],{w,118*u},ImGuiButtonFlags_EnableNav)) c.select_renderer(i);
             bool on=c.stereo==i;
             const ImU32 ink=on ? sea : muted;
             dl->AddRectFilled(p,end,on ? selected : ui::IsItemHovered() ? hover : tile,8*u);
@@ -322,8 +322,8 @@ struct Panel {
         space();ui::Separator();space();
         label("TRANSFER AND RESOLVE");
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
-        ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,int(std::size(resolves)));
-        if(c.resolve==4 || c.resolve==6) {
+        ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,c.stereo==1 ? int(std::size(resolves)) : 7);
+        if(c.resolve==4 || c.resolve==6 || c.resolve==8) {
             ui::SetNextItemWidth(200*u);ui::Combo("Budget reference (Hz)",&c.rate,rates,int(std::size(rates)));
             hint("Controls GPU time available for filtering. Does not change the headset refresh rate.");
         }
@@ -333,7 +333,9 @@ struct Panel {
         if(c.texture) hint("Only bounded repeat samplers already using AF. Leave at Game filters if the panel darkens.");
         hint(c.transfer ? "Compatibility path. Both eyes go through host memory." :
             "Prefers shared GPU buffers with automatic fallback to host memory.");
-        hint(c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
+        hint(c.resolve==7 ? "Native: reconstruct both dimensions with edge-aware filtering. No history." :
+            c.resolve==8 ? "Native test: depth-guided reconstruction on direct GPU transfers. Falls back to spatial filtering." :
+            c.resolve==0 ? "Same-eye stabilization and Native width reconstruction." :
             c.resolve==1 ? "Native width reconstruction only. No effect on other modes." :
             c.resolve==2 ? "Same-eye stabilization only. History resets at camera cuts." :
             c.resolve==4 ? "Adaptive sheds history under sustained XR upload pressure." :
@@ -359,7 +361,7 @@ struct Panel {
         ui::Checkbox("Show pair statistics in headset",&p.performance);
         hint("XR scale leaves desktop resolution alone. 100% avoids an extra resize where supported. F7, then F10 shows live timing in VR.");
         auto& d=p.current.detail;
-        ui::BeginDisabled(c.resolve==1 || c.resolve==3);
+        ui::BeginDisabled(c.resolve==1 || c.resolve==3 || c.resolve==7);
         int sharp=d.sharp, history=d.stability;
         ui::SetNextItemWidth(205*u);
         if(ui::Combo("Sharpening",&sharp,"Use preset\0Off\0Mild\0Clarity\0Strong\0")) d.sharp=int8_t(sharp);
@@ -599,6 +601,10 @@ struct Panel {
             if(s.vram_mib) ui::Text("Device-local usage %d MiB",s.vram_mib);
             ui::Text("Last 3D interval:  %.1f pairs/s     Queue p95 %d ms     Longest gap %.1f ms",s.rate(),s.queue_ms,s.gap_us*.001);
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
+            if(s.edge) {
+                ui::Text("Edge %d     Depth %d     Velocity %d     History %d",s.edge,s.depth,s.velocity,s.guided);
+                hint("Counts are pairs in the last sample. History may be rejected at cuts or on individual pixels.");
+            }
             if(s.targets) {
                 ui::Text("Pose target lag p50: %d ms before / %d ms after    Adjusted %d of %d",
                     s.base_ms,s.lag_ms,s.advanced,s.targets);

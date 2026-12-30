@@ -3,6 +3,8 @@
 #include "layer/StockAtlasMarker.hpp"
 #include "layer/StockAtlasPortal.hpp"
 #include "layer/StockDepthCopy.hpp"
+#include "layer/StockGuidePool.hpp"
+#include "common/QuanticShaderContract.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
 #include "common/NativeOutput.hpp"
@@ -47,6 +49,10 @@ struct Record {
     Program p;
     PortalStencil stencil;
     Ticket ticket;
+    Ticket motionDraw,motionOwner,depthOwner;
+    reconstruction::Pin depthPlane,motionPlane;
+    bool velocityProgram{},depthProgram{},motionAmbiguous{},rawDraw{};
+    int depthSign{};
     uint32_t draws{};
     mv::Count replaced{};
     bool reserved{},oneTime{},wroteDepth{},submitted{};
@@ -56,10 +62,13 @@ struct Record {
         if(ticket && ticket!=f) {ticket->conflict=true;f->conflict=true;}
         else {ticket=f;draws+=n;}
     }
-    void unset() {viewport.reset();scissor.reset();p={};stencil={};}
+    void unset() {viewport.reset();scissor.reset();p={};stencil={};velocityProgram=depthProgram=false;}
 };
 struct State {
     Api api;
+    GuidePool guides;
+    std::unordered_set<VkShaderModule> velocityModules,rawDepthModules,screenModules;
+    std::unordered_set<VkPipeline> velocityPrograms,rawDepthPrograms;
     VkDevice device{};
     uint64_t cloneUs{},pairedUs{};
     uint32_t maxCloneUs{},maxPairedUs{},pairedCount{};
@@ -118,9 +127,12 @@ struct State {
     }
     uint32_t created{},refused{},failures{},modules{},depthPasses{},missNotes{},maskNotes{};
 } state;
+std::atomic_bool acquireGuides{};
 std::mutex gate;
 void clear() {
     auto& s=state;
+    acquireGuides=false;
+    for(auto& entry:s.guides.entries) s.guides.free(s.api,s.device,entry);
     for(auto& [_,p]:s.programs) s.dispose(p);
     if(s.data) s.api.UnmapMemory(s.device,s.memory);
     if(s.stream) s.api.DestroyBuffer(s.device,s.stream,nullptr);
@@ -131,6 +143,10 @@ bool setup(const DeviceState& dev) {
     auto& s=state;
     if(!s.api.load(dev)) return false;
     s.device=dev.device;
+    wchar_t trial[2]{};
+    s.guides.props=dev.memory_properties;
+    acquireGuides=GetEnvironmentVariableW(L"DETROITVR_RECONSTRUCTION",trial,2)==1 && trial[0]=='2' &&
+        GetEnvironmentVariableW(L"DETROITVR_GPU_COPY",nullptr,0)!=0;
     wchar_t scale[4]{};
     if(GetEnvironmentVariableW(L"DETROITVR_SCENE_PERCENT",scale,4)==3 &&
        scale[0]>=L'1' && scale[0]<=L'2' && scale[1]>=L'0' && scale[1]<=L'9' &&
@@ -266,11 +282,14 @@ void pass(VkDevice d,VkRenderPass h,const VkRenderPassCreateInfo* p) noexcept tr
     ++state.depthPasses;
 } catch(...) {}
 void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) noexcept try {
+    auto guide=QuanticMotionShader::Unknown;
     std::shared_ptr<const Variant> v;
     std::shared_ptr<const Variant> pair;
     LightProgram fx{};
     if(info && !info->flags && !info->pNext && info->pCode && !(info->codeSize%4)) {
         const std::span<const uint32_t> words{info->pCode,info->codeSize/4};
+        if(acquireGuides && (info->codeSize==10428 || info->codeSize==908 || info->codeSize==2032))
+            guide=reflect_quantic_camera_contract(words).motion_shader;
         fx=light_program(words,true);
         auto adjusted=marker_coverage_variant(words);
         if(!adjusted) adjusted=fx==LightProgram::Reflection || light_program(words,false)==LightProgram::Reflection ?
@@ -284,6 +303,9 @@ void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) no
     if(d!=state.device) return;
     if(v) {state.variants[h]=std::move(v);++state.modules;}
     else state.variants.erase(h);
+    if(guide==QuanticMotionShader::VelocityReprojection) state.velocityModules.insert(h); else state.velocityModules.erase(h);
+    if(guide==QuanticMotionShader::RawDepthCopy) state.rawDepthModules.insert(h); else state.rawDepthModules.erase(h);
+    if(guide==QuanticMotionShader::ScreenTriangle) state.screenModules.insert(h); else state.screenModules.erase(h);
     if(pair) state.views[h]=std::move(pair);else state.views.erase(h);
     if(fx!=LightProgram::None) state.effects[h]=fx;
     else state.effects.erase(h);
@@ -293,10 +315,25 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     auto& s=state;
     if(d!=s.device) return;
     if(auto node=s.programs.extract(h);node) s.dispose(node.mapped());
+    s.velocityPrograms.erase(h);
+    s.rawDepthPrograms.erase(h);
     if(!p || !p->pStages) return;
     unsigned vs=0;
     while(vs<p->stageCount && p->pStages[vs].stage!=VK_SHADER_STAGE_VERTEX_BIT) ++vs;
     if(vs==p->stageCount) return;
+    const bool triangle=p->stageCount==2 && !p->pNext && !p->pStages[1-vs].pSpecializationInfo &&
+       !p->pStages[vs].pSpecializationInfo && p->pStages[1-vs].stage==VK_SHADER_STAGE_FRAGMENT_BIT &&
+       s.screenModules.contains(p->pStages[vs].module) && p->pInputAssemblyState &&
+       p->pInputAssemblyState->topology==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    if(triangle && s.rawDepthModules.contains(p->pStages[1-vs].module) && p->pDepthStencilState &&
+       p->pDepthStencilState->depthTestEnable && p->pDepthStencilState->depthWriteEnable &&
+       !p->pDepthStencilState->stencilTestEnable && !p->pDepthStencilState->depthBoundsTestEnable &&
+       p->pDepthStencilState->depthCompareOp==VK_COMPARE_OP_ALWAYS) s.rawDepthPrograms.insert(h);
+    if(triangle &&
+       s.velocityModules.contains(p->pStages[1-vs].module) && p->pColorBlendState &&
+       p->pColorBlendState->attachmentCount==1 && p->pColorBlendState->pAttachments &&
+       !p->pColorBlendState->pAttachments[0].blendEnable &&
+       (p->pColorBlendState->pAttachments[0].colorWriteMask&3)==3) s.velocityPrograms.insert(h);
     auto entry=s.variants.find(p->pStages[vs].module);
     if(entry==s.variants.end()) {++s.refused;return;}
     auto vertex=entry->second;
@@ -462,7 +499,25 @@ void bind(VkCommandBuffer cb,VkPipeline p) noexcept {
     if(auto i=state.recordings.find(cb);i!=state.recordings.end()) {
         const auto it=state.programs.find(p);
         i->second.p=it==state.programs.end() ? Program{} : it->second;
+        i->second.velocityProgram=state.velocityPrograms.contains(p);
+        i->second.depthProgram=state.rawDepthPrograms.contains(p);
     }
+}
+void motion_triangle(VkCommandBuffer cb) noexcept {
+    if(!acquireGuides.load(std::memory_order_relaxed)) return;
+    std::scoped_lock guard(gate);
+    const auto i=state.recordings.find(cb);
+    if(i==state.recordings.end() || (!i->second.velocityProgram && !i->second.depthProgram)) return;
+    auto& r=i->second;
+    auto f=Recorder::active.load();
+    if(!f || !f->valid() || !r.viewport || !r.scissor) return;
+    auto& v=*r.viewport;auto& c=*r.scissor;
+    if(v.x!=0 || std::min(v.y,v.y+v.height)!=0 || v.width!=f->size.width ||
+        std::abs(v.height)!=f->size.height || c.offset.x || c.offset.y ||
+        c.extent.width!=f->size.width || c.extent.height!=f->size.height) return;
+    if(r.motionDraw) r.motionAmbiguous=true;
+    r.rawDraw=r.depthProgram;
+    r.motionDraw=std::move(f);
 }
 void executed(VkCommandBuffer cb,std::span<const VkCommandBuffer> seconds) noexcept {
     std::scoped_lock guard(gate);
@@ -473,6 +528,12 @@ void executed(VkCommandBuffer cb,std::span<const VkCommandBuffer> seconds) noexc
     for(auto h:seconds) if(auto j=db.find(h);j!=db.end()) {
         i->second.inherit(j->second.ticket,j->second.draws);
         i->second.wroteDepth|=j->second.wroteDepth;
+        if(j->second.depthSign) i->second.depthSign=j->second.depthSign;
+        if(j->second.motionDraw) {
+            i->second.motionAmbiguous|=j->second.motionAmbiguous || bool(i->second.motionDraw);
+            i->second.motionDraw=j->second.motionDraw;
+            i->second.rawDraw=j->second.rawDraw;
+        }
     }
 }
 void replaced(VkCommandBuffer cb,mv::Count n) noexcept {
@@ -483,8 +544,42 @@ void replaced(VkCommandBuffer cb,mv::Count n) noexcept {
         c.passes+=n.passes;c.depth+=n.depth;c.opaque+=n.opaque;
     }
 }
+static void sample_guides(VkCommandBuffer cb,bool probing) {
+    Ticket f;
+    bool depth{};
+    {
+        std::scoped_lock guard(gate);
+        auto i=state.recordings.find(cb);
+        if(i==state.recordings.end()) return;
+        auto& r=i->second;
+        f=std::exchange(r.motionDraw,{});
+        const bool ambiguous=std::exchange(r.motionAmbiguous,false);
+        // Several partial geometry passes write D32/S8. Only the verified
+        // full-size D32 copy feeds camera velocity, not the last writer.
+        depth=std::exchange(r.rawDraw,false);
+        if(!probing) r.wroteDepth=false;
+        if(!r.oneTime || ambiguous || (depth ? bool(r.depthPlane) : bool(r.motionPlane))) return;
+        if(!f || !f->valid() || (f->size.width&1u)) return;
+    }
+    auto& db=LayerState::instance().private_camera_resources();
+    const auto target=db.stock_motion_target(cb,f->size,depth);
+    if(!target) return;
+    if(!(target->image.usage&VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+       (target->image.usage&VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)) {++f->guideUnsupported;return;}
+    std::scoped_lock guard(gate);
+    auto i=state.recordings.find(cb);
+    if(i==state.recordings.end() || !f->valid()) return;
+    auto& r=i->second;
+    auto plane=state.guides.acquire(state.api,state.device,4ull*f->size.width*f->size.height);
+    if(!plane) {++f->guideBusy;return;}
+    if(depth) {++f->depthCopies;r.depthPlane=plane;r.depthOwner=f;}
+    else {++f->velocityCopies;r.motionPlane=plane;r.motionOwner=f;}
+    GuidePool::snapshot(state.api,cb,target->image.image,f->size,plane->buffer,depth);
+}
 void sample_depth(VkCommandBuffer cb) noexcept try {
-    if(!Recorder::probing.load(std::memory_order_relaxed)) return;
+    const bool probing=Recorder::probing.load(std::memory_order_relaxed);
+    if(acquireGuides.load(std::memory_order_relaxed)) sample_guides(cb,probing);
+    if(!probing) return;
     auto& s=state;
     Ticket f;
     bool oneTime{};
@@ -534,10 +629,26 @@ void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
     std::scoped_lock guard(gate);
     auto& db=state.recordings;
     for(auto& sub:info) for(unsigned n=0;n<sub.commandBufferCount;++n) {
-        if(auto i=db.find(sub.pCommandBuffers[n]);i!=db.end() && i->second.ticket) {
+        if(auto i=db.find(sub.pCommandBuffers[n]);i!=db.end()) {
+            auto& rec=i->second;
+            const auto id=reinterpret_cast<uintptr_t>(queue);
+            if(rec.depthOwner && rec.depthPlane) {
+                auto& f=*rec.depthOwner;
+                if(f.fullDepth.exchange(rec.depthPlane) || f.velocityQueue) f.depthConflict=true;
+                f.depthQueue=id;
+            }
+            if(rec.motionOwner && rec.motionPlane) {
+                auto& f=*rec.motionOwner;
+                if(f.velocity.exchange(rec.motionPlane)) f.velocityConflict=true;
+                f.velocityQueue=reinterpret_cast<uintptr_t>(queue);
+            }
+            if(!rec.ticket) continue;
             i->second.submitted=true;
             auto& frame=*i->second.ticket;
-            const auto id=reinterpret_cast<uintptr_t>(queue);
+            if(rec.depthSign) {
+                if(auto last=frame.worldSign.exchange(rec.depthSign);last && last!=rec.depthSign)
+                    frame.depthConflict=true;
+            }
             if(frame.graphics && frame.graphics!=id) frame.conflict=true;
             frame.graphics=id;
             frame.submitted+=i->second.draws;
@@ -607,8 +718,10 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
         if(r.p.depth) {
             const auto& v=tiles->front().viewport;
             f->depthEye.observe(v);
-            if(v.x==0 && std::min(v.y,v.y+v.height)==0 && v.minDepth==0 && v.maxDepth==1)
+            if(v.x==0 && std::min(v.y,v.y+v.height)==0 && v.minDepth==0 && v.maxDepth==1) {
                 r.wroteDepth=true;
+                if(v.width*2==f->size.width && std::abs(v.height)==f->size.height) r.depthSign=v.height<0 ? -1:1;
+            }
         }
         if(r.p.color) f->colorEye.observe(tiles->front().viewport);
     }

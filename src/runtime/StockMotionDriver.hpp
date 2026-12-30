@@ -34,6 +34,8 @@ struct Hand {
     XrVector2f stick{};
     float trigger{};
     bool squeeze{}, click{};
+    // Logical X/Y/A/B. Frame has all four on the right; Touch splits them.
+    std::array<bool,4> face{};
 };
 
 struct Frame {
@@ -42,6 +44,7 @@ struct Frame {
     XrTime time{};
     uint64_t epoch{};
     bool head_valid{};
+    std::array<bool,5> auxiliaries{}; // Frame left D-pad and View
 };
 
 enum class Content { None, Panel, World };
@@ -98,7 +101,8 @@ struct Surface {
 
 enum Key : uint32_t {
     Forward=1, Reverse=2, Left=4, Right=8, Camera=16, Focus=32, Space=64, Primary=128, Secondary=256,
-    MenuBack=512
+    MenuBack=512, Digit1=1024, Digit2=2048, Digit3=4096, Digit4=8192,
+    KeyQ=16384, KeyE=32768, KeyF=65536, KeyTab=131072, LastKey=KeyTab
 };
 struct Command {
     uint32_t down{};
@@ -117,6 +121,27 @@ class Driver {
     XrTime time{};
     uint32_t held{}, buttons{};
     bool armed{};
+    bool choiceMode{},neutralLook{};
+    int direction{-1};
+    // Aliases (e.g. S and walking backwards) share one physical key.
+    static uint32_t choice_key(int8_t binding) noexcept {
+        switch(binding) {
+        case Options::One:return Digit1;
+        case Options::Two:return Digit2;
+        case Options::Three:return Digit3;
+        case Options::Four:return Digit4;
+        case Options::Q:return KeyQ;
+        case Options::E:return KeyE;
+        case Options::S:return Reverse;
+        case Options::W:return Forward;
+        case Options::A:return Left;
+        case Options::D:return Right;
+        case Options::F:return KeyF;
+        case Options::Tab:return KeyTab;
+        case Options::Space:return Space;
+        default:return 0;
+        }
+    }
     glm::vec2 remainder{};
     struct Gesture {
         int owner{-1};
@@ -172,13 +197,16 @@ public:
         options=opt;
         const float dead=.1f*opt.deadzone;
         if(!armed) {
+            if(std::find(frame.auxiliaries.begin(),frame.auxiliaries.end(),true)!=frame.auxiliaries.end()) return {};
             for(auto& h:frame.hands)
-                if(h.click || h.squeeze || h.trigger>.28f || std::hypot(h.stick.x,h.stick.y)>dead) return {};
+                if(h.click || h.squeeze || std::find(h.face.begin(),h.face.end(),true)!=h.face.end() || h.trigger>.28f ||
+                   std::hypot(h.stick.x,h.stick.y)>dead) return {};
             armed=true;
             return {};
         }
         Command cmd;
         int grab=-1,point=-1;
+        bool choices=false;
         uint32_t next{};
         for(unsigned i=0;i<4;++i) {
             const auto& h=frame.hands[i%2];
@@ -192,13 +220,42 @@ public:
             case Options::Inspect: cmd.down|=Secondary;point=int(i%2);break;
             case Options::Switch: cmd.down|=Camera;break;
             case Options::Focus: cmd.down|=Focus;break;
-            case Options::Space: cmd.down|=Space;break;
-            default: break;
+            case Options::Choices: choices=true;break;
+            default: cmd.down|=choice_key(opt.bindings[i]); break;
             }
         }
-        buttons=next;
         const auto walk=frame.hands[opt.swap_sticks].stick;
         const auto look=frame.hands[1-opt.swap_sticks].stick;
+        // Controllers without X/Y/A/B can use a configurable modifier and
+        // the look stick. Latch the first direction until it returns to centre.
+        const float excursion=std::max(std::abs(look.x),std::abs(look.y));
+        if(choices!=choiceMode) {
+            choiceMode=choices;
+            neutralLook=true;
+            direction=-1;
+            remainder={};
+        }
+        if(excursion<.30f) {neutralLook=false;direction=-1;}
+        if(choices && !neutralLook && direction<0 && excursion>.72f)
+            direction=std::abs(look.x)>std::abs(look.y) ? (look.x<0 ? 0 : 3) : (look.y>0 ? 1 : 2);
+        for(int i=0;i<4;++i) {
+            const bool right=frame.hands[1].face[i];
+            if(!right && !frame.hands[0].face[i] && i!=direction) continue;
+            const auto key=choice_key(opt.face[i]);
+            const auto bit=16u<<i;
+            next|=bit;
+            cmd.down|=key;
+            if(key && !(buttons&bit)) cmd.feedback|=uint8_t(1u<<(direction==i ? 1-opt.swap_sticks : int(right)));
+        }
+        constexpr Key aux[]{KeyQ,KeyE,KeyF,Space,KeyTab};
+        for(unsigned i=0;i<std::size(aux);++i) if(frame.auxiliaries[i]) {
+            cmd.down|=aux[i];
+            next|=256u<<i;
+            if(!(buttons&(256u<<i))) cmd.feedback|=1;
+        }
+        // Do not turn the camera modifier into an application shortcut.
+        if(cmd.down&Camera) cmd.down&=~(KeyTab|KeyF);
+        buttons=next;
         const auto step=[&](float value,Key key) {
             if(value>dead*((held&key) ? .77f : 1.f)) cmd.down|=key;
         };
@@ -211,7 +268,7 @@ public:
            !gesture(inspect,grab>=0 ? -1 : point,frame,opt.pointing,true,delta,cmd.feedback)) {
             cancel();return {};
         }
-        if((grab<0 || !opt.drag) && (point<0 || !opt.pointing)) {
+        if(!choices && !neutralLook && (grab<0 || !opt.drag) && (point<0 || !opt.pointing)) {
             const float n=std::hypot(look.x,look.y);
             if(n>dead && opt.turn) {
                 const float speed=(std::min(1.f,n)-dead)/(1.f-dead);

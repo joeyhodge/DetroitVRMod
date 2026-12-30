@@ -77,6 +77,7 @@ void draw_panel(const Model& model) {
         model.page==Page::Cinema ? "Cinematic comfort" :
         model.page==Page::Hands ? "Motion controllers" :
         model.page==Page::Bindings ? "Hands / gestures" :
+        model.page==Page::Choices ? "Dialogue / face buttons" :
         model.page==Page::Comfort ? "Motion / inset" :
         model.page==Page::Detail ? "Detail / reading" :
         model.page==Page::Rig ? "Rig / motion" :
@@ -108,11 +109,23 @@ void draw_panel(const Model& model) {
             list->AddRectFilled({x,y+pitch-9},{end,y+pitch-4},IM_COL32(255,155,55,255));
         }
     };
-    if(model.page==Page::Hands || model.page==Page::Bindings) {
+    if(model.page==Page::Hands || model.page==Page::Bindings || model.page==Page::Choices) {
         const auto& h=model.hands;
         if(!h.valid()) { ImGui::End();return; }
         char text[40];
-        if(model.page==Page::Hands) {
+        constexpr const char* names[]{"< Off >","< Use / drag >","< Inspect >","< Camera >","< Shift >","< Space >",
+            "< 1 >","< 2 >","< 3 >","< 4 >","< Q >","< E >","< S >","< W >","< A >","< D >",
+            "< F >","< Tab >","< Choices >"};
+        static_assert(std::size(names)==StockMotionOptions::Count);
+        if(model.page==Page::Choices) {
+            row(Row::ChoicePage,"  Settings page","< Choices >");
+            row(Row::ChoiceX,"  X / left",names[h.face[0]]);
+            row(Row::ChoiceY,"  Y / up",names[h.face[1]]);
+            row(Row::ChoiceA,"  A / down",names[h.face[2]]);
+            row(Row::ChoiceB,"  B / right",names[h.face[3]]);
+            row(Row::ChoiceReset,"  Reset choice keys","Enter / A");
+            row(Row::ChoiceClose,"  Close settings","Back / B");
+        } else if(model.page==Page::Hands) {
             row(Row::HandsPage,"  Settings page","< Hands >");
             row(Row::Pointer,"  Menu ray",h.pointer==2 ? "< Left >" : h.pointer ? "< Right >" : "< Stick only >");
             row(Row::SwapSticks,"  Walk stick",h.swap_sticks ? "< Right >" : "< Left >");
@@ -126,7 +139,6 @@ void draw_panel(const Model& model) {
             row(Row::HandsReset,"  Reset hand settings","Enter / A");
             row(Row::HandsClose,"  Close settings","Back / B");
         } else {
-            constexpr const char* names[]{"< Off >","< Use / drag >","< Inspect >","< Camera >","< Shift >","< Space >"};
             row(Row::BindPage,"  Settings page","< Bindings >");
             row(Row::TriggerL,"  Left trigger",names[h.bindings[0]]);
             row(Row::TriggerR,"  Right trigger",names[h.bindings[1]]);
@@ -394,6 +406,8 @@ void draw_panel(const Model& model) {
         if((native || mono) && model.row==Row::Spectator) help="Hold last image across short gaps.";
     }
     if(model.page==Page::Cinema) help="F5 levels shots. Offsets stay until reset.";
+    if(model.page==Page::Choices) help=model.controllers==2 ? "Face buttons or Choices + look stick." :
+        "Enable controller play at launch.";
     if(model.page==Page::Hands || model.page==Page::Bindings)
         help=model.controllers==2 ? (model.tracking==3 ? "Game menus: stick or hold grip to aim." :
             model.tracking==1 ? "Waiting for right controller tracking." :

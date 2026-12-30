@@ -105,6 +105,26 @@ It cannot replace missing geometry. Cuts, pose jumps and misses still reset
 both eyes. If extra history allocation fails it uses the single-buffer
 path. Disable history on the Detail page if you see trails.
 
+For **Native** with Auto transfer, **Edge** uses a two-axis spatial
+filter independently inside each eye tile. **Reconstruct** also uses
+the same eye's previous frame when the camera, depth and GPU transfer
+match. Detroit's velocity pass can veto a history sample. A cut, missing
+depth or incompatible guide drops history; the spatial pass does not
+need a previous frame. These modes do not add render samples or raise
+Detroit's source resolution. Try Ultra (1440p), Game scene scale and
+100% XR scale with multiview off. Compare Edge first, then Reconstruct.
+If moving objects leave trails, use Edge. Return to Balanced if the
+extra GPU work affects delivery. WMR multiview still requires Balanced.
+Reconstruct slows recovery after a sustained GPU overrun. It can reduce
+the expansion above tile size to half, then a quarter, then zero before
+pausing history. This does not resize the game or change your field of view.
+
+For simulator comparisons only, `-SimulatorG2` requests 2472x2416 per
+eye in the isolated simulator settings. It does not emulate WMR optics,
+head tracking or controller hardware. Check the actual resolved size
+and `guidedPairs` in the session log rather than assuming every pair
+used history.
+
 **Distance detail** defaults to `Game`. `-Textures AF8` and `AF16` raise
 anisotropy up to the supported limit for repeating, linearly filtered
 mip chains that already use at least 2x anisotropy and have a bounded
@@ -359,6 +379,26 @@ standard keyboard/mouse bindings.
 | Right trigger | Hold left mouse; move the hand in the direction of the prompt, then release |
 | Left grip | Shift |
 | Right grip | Hold right mouse to investigate. Rotate the controller from the starting direction to move the cursor |
+| X / Y / B / A | Dialogue 1 / 2 / 3 / 4 respectively (top keyboard number row) |
+| Frame left D-pad left / right / up / down | Q / E / F / Space, with the Valve Frame profile |
+| Frame left View | Tab (exit context), with the Valve Frame profile |
+
+For **Quest Touch, Touch Plus and Touch Pro**, X/Y are on the left and
+A/B are on the right. **Steam Frame** has all four on the right. Index
+uses left A/B in place of X/Y. These are OpenXR suggested bindings, not
+gamepad emulation. The game shows keyboard prompts. If SteamVR is using
+a compatibility profile, check its controller layout. Profiles that do
+not expose spare buttons can use the stick option below.
+
+Open **Choices** in the headset settings to remap X/Y/A/B independently
+to a number, Q/E, WASD, F, Tab, Space or Off. **S** is also left stick
+back with the default walking hand. For a Q + S prompt, for example,
+assign Q to a grip and pull the walk stick back while holding that grip.
+To keep all four dialogue numbers without face buttons, assign **Choices**
+to a grip or trigger on **Bindings**. Hold it with the look stick centred,
+then tilt left/up/right/down for X/Y/B/A. Centre the stick before changing
+choices or looking again. A held choice sends one key down until release,
+not a stream of taps. The mapping is shared with the face buttons.
 
 An investigation movement is **relative**, not an absolute hit test against
 game objects. While holding the right grip, pull the trigger to use/drag.
@@ -368,7 +408,8 @@ hands, automatic QTEs or changes to game files are involved.
 
 On **Hands**, change the walking hand, deadzone, look speed, vertical
 inversion and vibration. On **Bindings**, each trigger and grip can be
-Off, Use/drag, Inspect, Camera, Shift or Space. Setting a gesture gain to
+Off, Use/drag, Inspect, Camera, Shift, a keyboard binding or Choices.
+Setting a gesture gain to
 zero leaves its button active. Feedback marks menu actions, button presses
 and crossing the gesture threshold, **not** an in-game success report.
 Zero vibration disables it. Choices persist per profile without turning
@@ -379,7 +420,8 @@ If a hand loses tracking, Detroit loses focus, settings open, or fresh
 game images stop arriving, release both hands' controls before resuming.
 If controllers are not available, keyboard and gamepad shortcuts still work.
 Suggested profiles include Microsoft motion controllers, HP when the runtime
-offers the extension, Oculus Touch, Index, Vive wands (menu and trackpad)
+offers the extension, Oculus Touch, optional Touch Plus, Touch Pro and
+Valve Frame when advertised by the PC OpenXR runtime, Index, Vive wands (menu and trackpad)
 and Khronos Simple (menu and select only). Availability and haptics depend
 on the active PC runtime. These are tracked controller poses, not optical
 finger tracking.
@@ -420,7 +462,7 @@ finger tracking.
   select Menu, Recenter, Framing, Stats or Off. Hold time is 0.5-1.5 seconds.
   Shortcuts and stats are shared between the three slots, not between runtimes.
 - **Rendering:** Hold F7 briefly with Detroit
-  focused. Or from the first row of Quick settings press Left eight times, or press F10
+  focused. Or from Quick settings press F10
   four times. The Route status row lets you inspect AFR, synchronized
   sequential and native status. It does **not** change rendering method.
   Desktop (in AFR: left eye or alternating engine
@@ -430,7 +472,7 @@ finger tracking.
   These options are shared by all three slots in the profile. Pair stats changes immediately.
   This page requires the stock AFR profile with safe defaults and a writable
   preference path. A preference cannot enable an unavailable shader option.
-- **Headset:** From Rendering press F10, or go left seven times from the first Quick row.
+- **Headset:** From Rendering press F10.
   Shows runtime, headset, Vulkan binding, channel order, allocated targets
   and profile. Display Hz comes from the runtime if available; otherwise XR
   cadence uses the predicted display period. Neither is the game's frame rate.
@@ -440,12 +482,13 @@ finger tracking.
   Detroit's render resolution or menus. A non-default setting uses an extra
   blit, so smaller is not necessarily faster. The runtime's maximum sizes
   still apply. Try 100% first.
-- **Motion / inset:** From Headset press F10, or go left six times from the first
-  Quick row. Start with all controls off. Horizon assist reduces small authored
+- **Motion / inset:** From Headset press F10. Start with all controls off.
+  Horizon assist reduces small authored
   banks about the chosen up axis (Y or Z); leave it off if the shot tilts the
   wrong way. Damping reduces small game-camera movements, tapering out by
   6 cm or 3 degrees. It does not smooth your tracked head pose. Vignette
-  dims the edges only with Balanced, Clarity, Adaptive, Reproject or Temporal resolve. In Full lens,
+  dims the edges with Balanced, Clarity, Adaptive, Reproject, Temporal,
+  Edge or Reconstruct. Leave it off to use Reconstruct history. In Full lens,
   try one step of HUD or subtitle inset if the outer edges are hard to see.
   Each step shrinks that screen-space group by 5% of its starting width;
   it does not move world markers or affect the game controls.
@@ -455,7 +498,7 @@ finger tracking.
   in both views. Extra inspection zoom increases recognized prompts while
   holding LB or right-click, capped at 200% including the reading zoom.
   HUD plane adjusts the Full lens reading plane from 180 to 300 cm.
-- **Rig:** From Detail press F10, or go left four times from Quick. Side and
+- **Rig:** From Detail press F10. Side and
   dolly offsets add to the normal camera controls. These can clip into
   scenery or the player model; they are not a first-person head attachment.
   Yaw assist adds or subtracts a small angle near center. The bump filter
@@ -478,8 +521,8 @@ finger tracking.
   side, forward and guard controls edit the same values as Camera and Rig.
   These offsets apply to all 3D scenes until reset; try 1 cm at a time.
   Reset these controls does not change Dolly, Horizon assist or world scale.
-- **Hands / Bindings:** From Cinema press F10 once or twice. See
-  [Tracked controllers](#tracked-controllers). F10 from Bindings returns
+- **Hands / Bindings / Choices:** From Cinema press F10 once, twice or three
+  times. See [Tracked controllers](#tracked-controllers). F10 from Choices returns
   to Quick.
 
 ## Desktop profiles
@@ -497,6 +540,8 @@ The launcher refuses to replace changed or unreadable headset preferences.
 `Desktop.ini` (Steam) and `Desktop-Epic.ini` store launch choices only.
 `Installation.ini` stores the edition and optional manual path. The shortcuts
 ignore those files. Keep the previous build and preferences together.
+Custom face buttons and extended bindings use version 12. r178 can read
+older preferences; do not copy version 12 preferences back to r173.
 r163 reads prior headset preferences. It writes version 9 for Shot guard,
 8 for a custom dialogue size or dialogue shortcut, and 7 for Native HUD
 plane prompts, including saved slots. Keep newer preferences in this
