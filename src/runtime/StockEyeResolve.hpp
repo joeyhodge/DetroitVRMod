@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/StockFraming.hpp"
 #include "common/StockReconstruction.hpp"
+#include "common/StockRegions.hpp"
 #include <vulkan/vulkan.h>
 #include <algorithm>
 #include <array>
@@ -54,6 +55,36 @@ struct Shape {
     uint32_t motion{},weight{},contrast{},strip[2]{};
     uint32_t native_light{};
     uint32_t dst_height{},out_stride{},guidance{},reserved{};
+    stock_regions::Pair hud{},mirror{},prior_hud{},prior_mirror{};
+    uint32_t full_width{},full_height{};
+    stock_regions::Pair overlay{};
+    VkRect2D overlay_rect(unsigned eye) const noexcept {
+        return stock_regions::rect(overlay[eye],full_width,full_height);
+    }
+    // Extra high-resolution pixels use only the unused part of each eye's
+    // allocation. The last half-atlas remains reserved for its own depth.
+    bool plan_hud(uint32_t w,uint32_t h) noexcept {
+        full_width=full_height=0;
+        overlay={};
+        if(!dst_height || !out_stride || !w || !h || w>16384 || h>16384 ||
+           w<dst_width || h<dst_height || (w==dst_width && h==dst_height)) return false;
+        stock_regions::Pair next{};
+        for(unsigned i=0;i<2;++i) {
+            const auto band=stock_regions::bounds(width,height,0,strip[i]&65535,width,strip[i]>>16);
+            // Prefer text over a union spanning unrelated opposite corners.
+            const auto room=[&](uint32_t mask) {
+                const auto e=stock_regions::rect(mask,w,h).extent;
+                const uint64_t count=uint64_t(e.width)*e.height;
+                return count && count*4<=uint64_t(w)*h &&
+                    uint64_t(dst_width)*dst_height+count+stride/2<=out_stride;
+            };
+            next[i]=stock_regions::unite(hud[i],band);
+            if(!room(next[i])) next[i]=band;
+            if(!room(next[i])) return false;
+        }
+        overlay=next;full_width=w;full_height=h;
+        return true;
+    }
     uint32_t rows() const noexcept {return dst_height ? dst_height : height;}
     uint32_t spacing() const noexcept {return dst_height ? out_stride : stride;}
     bool extend(uint32_t limit,VkDeviceSize capacity,bool depth) noexcept {
@@ -94,15 +125,25 @@ struct Shape {
     }
 };
 
-static_assert(sizeof(Shape)==80);
+static_assert(sizeof(Shape)==128);
 struct History {
     Shot last{};
     Shape layout{};
     bool accepted{};
     reconstruction::Camera camera{};
     reconstruction::Transform transform{};
-    bool begin(Shot next,Shape shape,const reconstruction::Camera* view=nullptr) noexcept {
-        const bool reuse=accepted && shape==layout && next.follows(last,shape.guidance!=0) &&
+    bool begin(Shot next,Shape shape,const reconstruction::Camera* view=nullptr,Shape* dispatch=nullptr) noexcept {
+        // Changes to masks invalidate the covered pixels, not the entire scene.
+        // Also reject a reprojected tap inside the last delivered footprint.
+        Shape check=layout;
+        if(dispatch && shape.dst_height) {
+            dispatch->prior_hud=layout.hud;
+            dispatch->prior_mirror=layout.mirror;
+            check.hud=shape.hud; check.mirror=shape.mirror;
+            check.overlay=shape.overlay;
+            check.full_width=shape.full_width;check.full_height=shape.full_height;
+        }
+        const bool reuse=accepted && shape==check && next.follows(last,shape.guidance!=0) &&
             (!shape.guidance || (view && transform.make(*view,camera)));
         camera=view ? *view : reconstruction::Camera{};
         accepted=false;
@@ -118,25 +159,48 @@ struct History {
 // Adapt only post-render work. Never resize Detroit or change its lenses
 // during a shot. Reduce Native reconstruction in steps, not below source.
 struct ResolveBudget {
+    enum class Profile {Auto,Quality,Performance};
     bool adaptive{},paused{};
     uint32_t expensive{},light{};
     uint32_t reference_hz{},step{};
     uint32_t rebounds{},probation{};
+    Profile profile{};
+    bool wide{};
+    uint32_t pressure{};
+    void configure(Profile selected,bool horizontal,bool guided) noexcept {
+        paused=false;
+        profile=selected; wide=horizontal;
+        expensive=light=rebounds=probation=pressure=0;
+        step=adaptive && guided && profile==Profile::Performance ? 1u:0u;
+    }
     void limit(Shape& s) const noexcept {
         if(!adaptive || !step) return;
         // A one-to-one 2D resolve skips the reconstruction kernel. Preserve
         // a quarter-size increment before that discontinuity. The original
         // width-only filter keeps its existing two steps.
         const auto part=step==1 ? 2u : step==2 && s.dst_height ? 1u : 0u;
-        if(s.dst_height>s.height) s.dst_height=s.height+(s.dst_height-s.height)*part/4;
-        if(s.dst_width>s.width) s.dst_width=s.width+(s.dst_width-s.width)*part/4;
+        // A packed eye is short of horizontal samples. Trade part of the
+        // vertical expansion for width without growing the total pixel budget.
+        const uint32_t old_w=s.dst_width,old_h=s.dst_height;
+        if(old_h>s.height) s.dst_height=s.height+(old_h-s.height)*part/4;
+        if(old_w>s.width) s.dst_width=s.width+(old_w-s.width)*part/4;
+        if(wide && part && old_h>s.height && old_w>s.width) {
+            const uint64_t pixels=uint64_t(s.dst_width)*s.dst_height;
+            const auto more=s.dst_width+(old_w-s.width)/8;
+            s.dst_width=uint32_t(std::min<uint64_t>(more,pixels/s.height));
+            s.dst_height=uint32_t(pixels/s.dst_width);
+        }
     }
     void sample(double ms,uint32_t hz_x10,bool guided_output=false) noexcept {
         if(!adaptive) return;
-        if(!(ms>0 && ms<1000)) {expensive=light=0;return;}
+        if(!(ms>0 && ms<1000)) {expensive=light=pressure=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
-        const auto threshold=hz_x10>=450 && hz_x10<=1440 ? 1800.0/hz_x10 : 2.0;
+        const double share=profile==Profile::Quality ? .23 : profile==Profile::Performance ? .14 : .18;
+        const auto threshold=10000.*share/(hz_x10>=450 && hz_x10<=1440 ? hz_x10 : 900);
         expensive=ms>threshold ? expensive+1 : 0;
+        // Also catch repeated two-slow/one-fast GPU bursts. A single loading
+        // spike costs just one vote regardless of its duration.
+        pressure=ms>threshold ? pressure+1 : pressure ? pressure-1 : 0;
         // At source size, a fast sample says little about the cost of
         // restoring twelve taps. Require extra headroom for that jump.
         const double headroom=guided_output && step==3 && !paused ? .40 : .62;
@@ -147,14 +211,15 @@ struct ResolveBudget {
         // A full-height resolve can exceed the temporal budget even with
         // history disabled. Reduce its output first; otherwise a costly
         // opening leaves us stuck in a spatial-only state indefinitely.
-        if(expensive>=((paused || (guided_output && step)) ? 24u : 8u)) {
+        const auto votes=(paused || (guided_output && step)) ? 24u : 8u;
+        if(expensive>=votes || pressure>=votes*2) {
             if(probation) {rebounds=std::min(rebounds+1,2u);probation=0;}
             if(guided_output && !paused && step<3) ++step;
             else {
                 if(paused && step<2) ++step;
                 paused=true;
             }
-            expensive=0;
+            expensive=pressure=0;
         } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
             if(guided_output && paused) paused=false;
             else if(step) --step;
@@ -163,7 +228,7 @@ struct ResolveBudget {
             // seconds before falling back. Don't forget a recent rebound
             // after just one second of valid measurements.
             probation=guided_output ? 1800u : 60u;
-            light=0;
+            light=pressure=0;
         }
         light=std::min(light,guided_output ? 1440u : 720u);
     }
@@ -177,6 +242,7 @@ struct Resolve {
     VkDeviceSize bytes{};
     VkDeviceSize output_bytes{};
     unsigned reconstruction_mode{};
+    bool full_hud{};
     VkBuffer source{},result{},previous{};
     VkDeviceMemory input_mem{},output_mem{},previous_mem{};
     VkDescriptorPool pool{};

@@ -239,6 +239,10 @@ accepts two independent, process-local switches, for example:
 - Native only: `-Resolve Edge` reconstructs both axes per eye. `-Resolve Reconstruct`
   adds budgeted history with depth and motion checks on supported GPU transfers.
   Both are opt-in. See [r178 setup and limitations](docs/Native-r178.md).
+- **Native Wide** and **Wide+** prioritize horizontal detail without changing
+  the camera. With Reconstruct, try the optional full-resolution HUD regions
+  and the Auto, Quality or Performance GPU budget. See [r182 comparisons,
+  restrictions and counters](docs/Native-r182.md).
 - **Graphics > Distance detail** or `-Textures AF16` requests up to 16x
   anisotropy on eligible repeating materials. Try this without a negative
   mip bias first. It cannot move mesh LOD transitions or change draw distance.

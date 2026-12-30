@@ -97,11 +97,14 @@ int main() {
         for(unsigned n=0;n<8;++n) policy.missed(targets,2);
         policy.missed(targets,68);
         policy.missed(targets,69);
+        CHECK(!policy.saturated(targets.pass));
         CHECK(!policy.blocked(targets));
         policy.missed(targets,71);
+        CHECK(policy.saturated(targets.pass));
         CHECK(policy.blocked(targets));
         auto z=targets;
         z.pass.colors=0;
+        CHECK(!policy.saturated(z.pass));
         CHECK(!policy.blocked(z));
         targets.size={1920,1080};
         CHECK(!policy.blocked(targets));

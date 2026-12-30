@@ -226,6 +226,13 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
     descriptor(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout,0,1,&set,0,nullptr);
     push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);
     dispatch(cmd,(shape.dst_width+15)/16,(shape.rows()+7)/8,mono ? 1u : 2u);
+    if(shape.dst_height && shape.full_width && packed && !mono) {
+        // Disjoint output ranges: no cross-dispatch dependency or new image.
+        const auto l=shape.overlay_rect(0).extent,r=shape.overlay_rect(1).extent;
+        shape.reserved=1;
+        push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);
+        dispatch(cmd,(std::max(l.width,r.width)+15)/16,(std::max(l.height,r.height)+7)/8,2);
+    }
     order(compute,transfer,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
 }
 } // namespace detroitvr::gpu

@@ -8,6 +8,7 @@
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
 #include "common/NativeOutput.hpp"
+#include "common/StockProfile.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -50,7 +51,7 @@ struct Record {
     PortalStencil stencil;
     Ticket ticket;
     Ticket motionDraw,motionOwner,depthOwner;
-    reconstruction::Pin depthPlane,motionPlane;
+    reconstruction::Producer depthPlane,motionPlane;
     bool velocityProgram{},depthProgram{},motionAmbiguous{},rawDraw{};
     int depthSign{};
     uint32_t draws{};
@@ -243,11 +244,15 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
         viewStages[vs].module=viewModule;
         auto both=ci;
         both.renderPass=paired->pass;both.pViewportState=&doubleViewport;both.pStages=viewStages;
+        DVR_ZONE("Native paired pipeline compile");
         result=mv::create_pair(s.api,s.device,ci,both,paired->handle);
         s.api.DestroyShaderModule(s.device,viewModule,nullptr);
-    } else if(s.api.CreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&ci,nullptr,&result)!=VK_SUCCESS) {
-        if(result) s.api.DestroyPipeline(s.device,result,nullptr);
-        result={};
+    } else {
+        DVR_ZONE("Native packed pipeline compile");
+        if(s.api.CreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&ci,nullptr,&result)!=VK_SUCCESS) {
+            if(result) s.api.DestroyPipeline(s.device,result,nullptr);
+            result={};
+        }
     }
     if(pixel) s.api.DestroyShaderModule(s.device,pixel,nullptr);
     s.api.DestroyShaderModule(s.device,module,nullptr);
@@ -572,8 +577,9 @@ static void sample_guides(VkCommandBuffer cb,bool probing) {
     auto& r=i->second;
     auto plane=state.guides.acquire(state.api,state.device,4ull*f->size.width*f->size.height);
     if(!plane) {++f->guideBusy;return;}
-    if(depth) {++f->depthCopies;r.depthPlane=plane;r.depthOwner=f;}
-    else {++f->velocityCopies;r.motionPlane=plane;r.motionOwner=f;}
+    auto writer=std::make_shared<reconstruction::Writer>(plane);
+    if(depth) {++f->depthCopies;r.depthPlane=writer;r.depthOwner=f;}
+    else {++f->velocityCopies;r.motionPlane=writer;r.motionOwner=f;}
     GuidePool::snapshot(state.api,cb,target->image.image,f->size,plane->buffer,depth);
 }
 void sample_depth(VkCommandBuffer cb) noexcept try {
@@ -634,13 +640,17 @@ void submitted(VkQueue queue,std::span<const VkSubmitInfo> info) noexcept {
             const auto id=reinterpret_cast<uintptr_t>(queue);
             if(rec.depthOwner && rec.depthPlane) {
                 auto& f=*rec.depthOwner;
-                if(f.fullDepth.exchange(rec.depthPlane) || f.velocityQueue) f.depthConflict=true;
+                if(f.fullDepth.exchange(rec.depthPlane->plane.load()) || f.velocityQueue) f.depthConflict=true;
                 f.depthQueue=id;
+                reconstruction::producers.submitted(rec.depthPlane,id);
+                rec.depthOwner.reset();
             }
             if(rec.motionOwner && rec.motionPlane) {
                 auto& f=*rec.motionOwner;
-                if(f.velocity.exchange(rec.motionPlane)) f.velocityConflict=true;
+                if(f.velocity.exchange(rec.motionPlane->plane.load())) f.velocityConflict=true;
                 f.velocityQueue=reinterpret_cast<uintptr_t>(queue);
+                reconstruction::producers.submitted(rec.motionPlane,id);
+                rec.motionOwner.reset();
             }
             if(!rec.ticket) continue;
             i->second.submitted=true;
@@ -781,6 +791,9 @@ std::optional<Raster> resolve(VkCommandBuffer cb,const StockHudDraw* marker) noe
             }
         }
         if(clip==ReflectionClip::Paired || clip==ReflectionClip::Projected) {
+            if(linked && target.area.offset.x==0 && target.area.offset.y==0 &&
+               target.area.extent.width==f->size.width && target.area.extent.height==f->size.height)
+                f->reflection_regions.observe(f->size,raster.tiles,true);
             // Same fullscreen variant and probe constants, disjoint scissors.
             raster.left=raster.offset;
             raster.fullscreen=false;

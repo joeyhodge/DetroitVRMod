@@ -179,7 +179,9 @@ swapchain resolution. Native still divides the width between two eyes.
 | Balanced (default) | `Desktop` | Desktop client size | Half the active scene width |
 | Quality | `1296` | 2304x1296 | 1152x1296 |
 | Ultra | `1440` | 2560x1440 | 1280x1440 |
+| Wide | `1512` | 2688x1512 | 1344x1512 |
 | Detail | `1620` | 2880x1620 | 1440x1620 |
+| Wide+ | `1728` | 3072x1728 | 1536x1728 |
 | Ultra+ | `1800` | 3200x1800 | 1600x1800 |
 | 4K test | `2160` | 3840x2160 | 1920x2160 |
 
@@ -198,7 +200,7 @@ For a 1920x1080 source, Quality shades about 44% more pixels and Ultra
 about 78% more. The cost depends on the scene and hardware. Step down if
 motion is less smooth. Keep headset scale fixed for comparisons.
 
-The last three tiers require device-local capacity / available budget of
+Detail, Ultra+ and 4K require device-local capacity / available budget of
 at least 6 GiB / 3840 MiB, 7 GiB / 4864 MiB or 10 GiB / 6656 MiB,
 respectively. DetroitVR selects a tier once at device creation. Check
 `Native budget:` for the result. Missing budget data caps these requests
@@ -206,8 +208,28 @@ at Ultra. This is headroom, not protection against later streaming loads.
 Ultra+ processes 56% more scene pixels than Ultra. Try Detail if camera
 motion or frame delivery suffers. Textures and resolve are independent.
 
+Wide requires 6 GiB / 3456 MiB; Wide+ requires 7 GiB / 4608 MiB.
+These two follow a separate ladder (Wide+ to Wide to Ultra), not the
+Ultra+ ladder. They preserve the aspect ratio and lens projection. With
+Reconstruct, Wide keeps extra horizontal samples when the GPU budget
+requires reducing the resolved image. Neither Wide tier uses multiview.
+Above Wide+ (3072x1728), the snapshot pool does not capture depth and
+velocity; use a smaller tier to test history.
+
+**GPU budget** is the share of a display period targeted for XR upload,
+not a limit on total game frame time. Start with Auto (18%). Quality
+(23%) spends more time on the resolve, and Performance (14%) starts
+Reconstruct at a reduced size. These profiles require Adaptive,
+Reproject or Reconstruct.
+
+**Full-resolution HUD regions** is optional with Native Reconstruct.
+It replaces eligible text regions directly from that eye's source
+when the world resolve steps down. Look for `hudComposite` in the log;
+zero is normal if already at full resolution or out of budget. This
+does not increase the source font resolution. To compare on WMR:
+
 ```powershell
-.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput 1440 -Textures AF16 -Resolve Reproject
+.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput 1512 -Textures Game -Resolve Reconstruct -PerformanceProfile Auto -FullHud
 ```
 
 The launcher checks for Vulkan surface scaling support. If preflight

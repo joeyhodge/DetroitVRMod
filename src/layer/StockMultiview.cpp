@@ -530,6 +530,10 @@ Program candidate(const VkGraphicsPipelineCreateInfo& p) noexcept try {
     std::scoped_lock lock(gate);
     const auto i=state.passes.find(p.renderPass);
     if(i==state.passes.end() || !i->second.eligible()) return {};
+    // A capacity-limited pass cannot use another two-view clone. Don't
+    // compile one on the streaming thread just to reject it at submission.
+    // Already-created pairs stay valid; the packed pipeline is always built.
+    if(state.pressure.saturated(i->second)) return {};
     const auto& ds=*p.pDepthStencilState;
     const auto writes=[](const VkStencilOpState& face) {
         return face.failOp!=VK_STENCIL_OP_KEEP || face.depthFailOp!=VK_STENCIL_OP_KEEP ||

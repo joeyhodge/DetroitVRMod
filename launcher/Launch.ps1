@@ -9,9 +9,11 @@ param(
     [switch]$SimulatorG2,
     [ValidateSet('Game','AF8','AF16','Fine','FinePlus')][string]$Textures='Game',
     [ValidateSet('Auto','45','60','72','80','90','120')][string]$BudgetHz='Auto',
+    [ValidateSet('Auto','Quality','Performance')][string]$PerformanceProfile='Auto',
+    [switch]$FullHud,
     [ValidateSet('Game','110','120','125','150')][string]$SceneScale='Game',
     [switch]$TemporarySdr,
-    [ValidateSet('Desktop','1296','1440','1620','1800','2160')][string]$NativeOutput='Desktop',
+    [ValidateSet('Desktop','1296','1440','1620','1800','2160','1512','1728')][string]$NativeOutput='Desktop',
     [ValidatePattern('^[A-F0-9]{16}$')][string]$ExpectedProfile,
     [string]$GameDir=$env:DETROITVR_GAME_DIR,
     [string]$SimulatorManifest=$env:DETROITVR_SIMULATOR_MANIFEST,
@@ -34,6 +36,8 @@ $Mode=@{openxr='OpenXR';steamvr='SteamVR';wmr='WMR';simulator='Simulator'}[$Mode
 $sim=$Mode -eq 'Simulator'
 if ($SimulatorG2 -and (!$sim -or $FlatOnly)) {throw 'SimulatorG2 needs the isolated simulator.'}
 if ($Resolve -in 'Edge','Reconstruct' -and $Stereo -ne 'Native') {throw 'Edge and Reconstruct require Native.'}
+if ($FullHud -and $Resolve -ne 'Reconstruct') {throw 'FullHud requires Native Reconstruct.'}
+if ($PerformanceProfile -ne 'Auto' -and $Resolve -notin 'Adaptive','Reproject','Reconstruct') {throw 'Select an adaptive resolve for performance profiles.'}
 if ($SimulatorSeconds -and (!$sim -or $FlatOnly -or $SimulatorSeconds -lt 60)) {
     throw 'SimulatorSeconds requires a simulator session and at least 60 seconds.'
 }
@@ -573,12 +577,16 @@ function New-DetroitLaunch {
     if ($Resolve -in 'Adaptive','Reproject','Reconstruct') {
         $vars['DETROITVR_ADAPTIVE_COLOR']='1'
         if ($BudgetHz -and $BudgetHz -ne 'Auto') {$vars['DETROITVR_BUDGET_HZ']=$BudgetHz}
+        if (!$ProbeOnly -and $PerformanceProfile -and $PerformanceProfile -ne 'Auto') {
+            $vars['DETROITVR_PERF_PROFILE']=$PerformanceProfile
+        }
     }
     if ($Resolve -eq 'Reproject') {$vars['DETROITVR_REPROJECT']='1'}
     if ($render -eq 'Native' -and $Resolve -in 'Edge','Reconstruct') {
         $vars['DETROITVR_EXPAND_TILES']='1'
         $vars['DETROITVR_RECONSTRUCTION']=if ($Resolve -eq 'Reconstruct') {'2'} else {'1'}
         if ($Resolve -eq 'Reconstruct') {$vars['DETROITVR_STABLE_COLOR']='1'}
+        if (!$ProbeOnly -and $Resolve -eq 'Reconstruct' -and $FullHud) {$vars['DETROITVR_FULL_HUD']='1'}
     }
     if ($Resolve -in 'Clarity','Reproject') {$vars['DETROITVR_CLARITY']='1'}
     if ($Resolve -in 'Balanced','Adaptive','Clarity','Temporal','Reproject') {$vars['DETROITVR_STABLE_COLOR']='1'}

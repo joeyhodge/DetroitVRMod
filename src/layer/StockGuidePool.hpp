@@ -13,7 +13,7 @@ struct GuidePool {
         VkDeviceMemory memory{};
         VkDeviceSize allocation{};
     };
-    std::array<Entry,8> entries{};
+    std::array<Entry,reconstruction::plane_count> entries{};
     VkPhysicalDeviceMemoryProperties props{};
     Clock::time_point retry{};
     static constexpr VkDeviceSize budget=128ull<<20;
@@ -23,7 +23,7 @@ struct GuidePool {
         e={};
     }
     template<class Api> reconstruction::Pin acquire(const Api& a,VkDevice device,VkDeviceSize bytes) {
-        if(!bytes || bytes>budget/8 || Clock::now()<retry) return {};
+        if(!bytes || bytes>reconstruction::maximum_plane || Clock::now()<retry) return {};
         Entry* idle{};
         VkDeviceSize used{};
         for(auto& e:entries) {
@@ -37,6 +37,7 @@ struct GuidePool {
         if(!idle) return {};
         auto& e=*idle;
         used-=e.allocation;
+        if(bytes>budget-used) return {};
         free(a,device,e);
         auto p=std::make_shared<reconstruction::Plane>();
         auto fail=[&]() -> reconstruction::Pin {
@@ -51,7 +52,7 @@ struct GuidePool {
         e.plane=p;
         VkMemoryRequirements req{};
         a.GetBufferMemoryRequirements(device,p->buffer,&req);
-        if(!req.size || req.size>budget-used) return fail();
+        if(!req.size || req.size>budget-used) {free(a,device,e);return {};}
         for(uint32_t n=0;n<props.memoryTypeCount;n++) {
             auto flags=props.memoryTypes[n].propertyFlags;
             if(!(req.memoryTypeBits&(1u<<n)) || !(flags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||

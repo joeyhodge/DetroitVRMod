@@ -1,6 +1,7 @@
 #pragma once
 #include "common/StockAtlasPlan.hpp"
 #include "common/StockReconstruction.hpp"
+#include "common/StockRegions.hpp"
 #include "common/StockDepthGuard.hpp"
 #include "engine/StockHud.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
@@ -101,6 +102,7 @@ struct Frame {
     Clock::time_point until{};
     std::atomic_uint32_t depth{},color{},alpha{},cloth{},missed{},submitted{};
     std::atomic_uint32_t recorded{},hud{},billboards{},flares{},reflections{},portalMasks{};
+    stock_regions::Coverage screen_regions,reflection_regions;
     std::atomic_uint32_t portalWorld{},portalMatched{};
     std::atomic_uint32_t mvPasses{},mvDepth{},mvOpaque{};
     // A second lighting draw can target the same attachment. Do not infer
@@ -258,6 +260,13 @@ struct Recorder {
         std::scoped_lock guard(lock);
         if(probing.exchange(f->guard.cut!=0,std::memory_order_relaxed) && !f->guard.cut)
             depth_guard.reset();
+        // The old ticket can no longer be found for a new copy. A recorder
+        // may still retain the frame for accounting, not for its snapshots.
+        // The writer and any already queued transfer stay pinned separately.
+        if(auto& prior=slots[pair%8]) {
+            prior->fullDepth.store({});
+            prior->velocity.store({});
+        }
         slots[pair%8]=f;
         active.store(f);
     } catch(...) {active.store({});}

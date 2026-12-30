@@ -1115,6 +1115,22 @@ struct OpenXRRuntimeTestHarness {
             !r.sample_private_camera_pose(stale) && !f.locates && !f.waits && !f.begins && !f.ends &&
             r.m_stock_outcomes.tick_gaps==1,
             "keep only a new, pose-free reservation through the 158 ms tick gap");
+        auto parked=std::move(r.m_private_schedule);
+        r.m_private_schedule.reset();
+        const auto observed=r.m_display_observed,interest=r.m_stock_pose_interest_until;
+        r.m_display_observed=now-milliseconds(3357);
+        r.m_stock_pose_interest_until=now-milliseconds(3207);
+        r.m_stock_panel_pending=true;
+        require(!r.restart_stock_tick_locked(now),"a panel owns the return from a long camera stall");
+        r.m_stock_panel_pending=false;
+        require(r.m_stock_worker_active && r.restart_stock_tick_locked(now) && r.m_private_schedule->stock_tick_gap &&
+            !r.m_private_schedule->pose.sequence && r.m_private_schedule->pose.schedule>parked->pose.schedule &&
+            r.m_private_schedule->stock_expiry>now && !r.restart_stock_tick_locked(now) &&
+            !f.locates && !f.waits && !f.begins && !f.ends,
+            "first returning Native tick reserves once without reusing a pre-cut image or pose");
+        r.m_private_schedule=std::move(parked);
+        r.m_display_observed=observed;
+        r.m_stock_pose_interest_until=interest;
     }
     static void wmr_rescan(OpenXRRuntime& r) {
         using namespace std::chrono;

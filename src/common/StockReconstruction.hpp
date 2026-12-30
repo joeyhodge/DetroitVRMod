@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <atomic>
+#include <mutex>
 #include <cstdint>
 
 namespace detroitvr::reconstruction {
@@ -47,6 +49,56 @@ struct Plane {
     VkDeviceSize bytes{};
 };
 using Pin=std::shared_ptr<const Plane>;
+constexpr size_t plane_count=8;
+constexpr VkDeviceSize maximum_plane=3072ull*1728*4;
+
+// The producer command is ONE_TIME_SUBMIT. A reset can retire it, but
+// Detroit may also leave that recording untouched across a camera cut.
+// A subsequent *game queue* copy fence proves all preceding writes on
+// that queue finished. The frame and every GPU reader own separate Pins.
+struct Writer {
+    explicit Writer(Pin p) noexcept:plane(std::move(p)) {}
+    std::atomic<Pin> plane;
+    uintptr_t queue{};
+};
+using Producer=std::shared_ptr<Writer>;
+struct FenceBatch {
+    std::array<std::weak_ptr<Writer>,plane_count> writers;
+    void complete() noexcept {
+        for(auto& item:writers) {
+            if(auto writer=item.lock()) writer->plane.store({});
+            item.reset();
+        }
+    }
+};
+struct Producers {
+    std::mutex lock;
+    std::array<std::weak_ptr<Writer>,plane_count> writers;
+    // Called only after a successful queue submit, never on recording.
+    void submitted(const Producer& writer,uintptr_t queue) noexcept {
+        if(!writer || !queue) return;
+        std::scoped_lock guard(lock);
+        if(writer->queue) return;
+        writer->queue=queue;
+        for(auto& item:writers) {
+            if(auto old=item.lock();old && old->plane.load()) continue;
+            item=writer;
+            return;
+        }
+        // If full, the command reset remains the conservative release.
+    }
+    FenceBatch before_submit(uintptr_t queue) noexcept {
+        FenceBatch batch;
+        std::scoped_lock guard(lock);
+        size_t index=0;
+        for(auto& item:writers) {
+            if(auto old=item.lock();old && old->queue==queue && old->plane.load())
+                batch.writers[index++]=old;
+        }
+        return batch;
+    }
+};
+inline Producers producers;
 struct Inputs {
     Pin depth,velocity;
     Camera camera;

@@ -221,6 +221,23 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     quarter.dst_height=2416;
     guided.limit(quarter);
     CHECK(quarter.dst_width==1578 && quarter.dst_height==1684);
+    {
+        gpu::ResolveBudget quality{true},perf{true};
+        quality.configure(gpu::ResolveBudget::Profile::Quality,true,true);
+        perf.configure(gpu::ResolveBudget::Profile::Performance,true,true);
+        for(unsigned i=0;i<25;++i) {quality.sample(2.,900,true);perf.sample(2.,900,true);}
+        CHECK(!quality.step && perf.step==2);
+        auto wide=gpu::Shape::make({2560,1440},{{},{2560,1440}},true,2472,true);
+        wide.dst_height=2416;
+        perf.limit(wide);
+        CHECK(wide.dst_width>quarter.dst_width && wide.dst_height>=wide.height &&
+            wide.dst_width*wide.dst_height<=quarter.dst_width*quarter.dst_height);
+        quality.sample(290,900,true);
+        for(unsigned i=0;i<12;++i) quality.sample(1.,900,true);
+        CHECK(!quality.step && !quality.pressure);
+        for(unsigned i=0;i<48;++i) quality.sample(i%3 ? 3.:1.,900,true);
+        CHECK(quality.step==1 && !quality.paused);
+    }
     for(unsigned n=0;n<24;++n) guided.sample(2.3,900,true);
     CHECK(guided.step==3 && !guided.paused);
     for(unsigned n=0;n<24;++n) guided.sample(2.3,900,true);
@@ -532,7 +549,14 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         if(pass==4) ++stamp.cut;
         // Use an actual movement that would invalidate unregistered color.
         if(pass==1) stamp.eyes[0].position[0]=.02f;
-        job.reuse=job.guidance && resolve.history.begin(stamp,job,&cam);
+        if(pass==0) job.hud[0]=stock_regions::bounds(nx/2,ny,3,14,7,18);
+        if(pass==1) job.mirror[1]=stock_regions::bounds(nx/2,ny,20,14,25,18);
+        if(pass==5) {
+            job.dst_width=48;job.dst_height=40;
+            CHECK(!job.plan_hud(48,40) && !job.plan_hud(8192,8192));
+            CHECK(job.plan_hud(nx,ny*2));
+        }
+        job.reuse=job.guidance && resolve.history.begin(stamp,job,&cam,&job);
         CHECK(bool(job.reuse)==(pass==1 || pass==2 || pass==3));
         std::array<uint32_t,3*count> planes{};
         for(unsigned k=0;k<count;k++) {
@@ -564,13 +588,21 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         for(unsigned eye=0;eye<2;++eye) {
             const auto* samples=static_cast<const uint32_t*>(ptr)+eye*outPixels;
             const auto now=planes[eye*nx/2];
-            const auto mid=samples[ny*nx+nx/2];
-            CHECK(samples[2*ny*nx-1]==now);
+            const auto mid=samples[job.rows()/2*job.dst_width+job.dst_width/2];
+            CHECK(samples[job.rows()*job.dst_width-1]==now);
             CHECK(samples[0]==mid);
+            if(pass==5) {
+                const auto area=job.overlay_rect(eye);
+                const auto count=area.extent.width*area.extent.height;
+                const auto offset=job.rows()*job.dst_width;
+                CHECK(count && offset+count<=2*ny*nx);
+                CHECK(samples[offset+count/2]==(eye ? 0xff505050u : 0xff707070u));
+            }
             if(pass==1 || (pass==2 && eye)) CHECK(mid<now && mid>=now-3);
             else CHECK(mid==now);
             if(pass==1) {
                 const auto pulse=samples[10*nx+nx/2];
+                CHECK(samples[ny*nx+(eye ? 45:10)]==now); // current mirror or departed UI
                 CHECK(eye ? pulse==0xff545454u : pulse==0xff6c6c6cu);
                 CHECK(samples[16*nx+nx/2]==(eye ? 0xff505050u:0xff707070u));
                 CHECK(samples[43*nx+nx/2]==0xff808080u);

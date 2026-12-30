@@ -12,8 +12,10 @@ inline constexpr const char* modes[]{"Synced","Native","AFR","Mono"};
 inline constexpr const char* transfers[]{"Auto","Host"};
 inline constexpr const char* resolves[]{"Balanced","Spatial","Temporal","Off","Adaptive","Clarity","Reproject","Edge","Reconstruct"};
 inline constexpr const char* sceneScales[]{"Game","110","120","125","150"};
-inline constexpr const char* nativeOutputs[]{"Desktop","1296","1440","1620","1800","2160"};
-inline constexpr const char* perEye[]{"Desktop","1152 x 1296","1280 x 1440","1440 x 1620","1600 x 1800","1920 x 2160"};
+inline constexpr const char* nativeOutputs[]{"Desktop","1296","1440","1620","1800","2160","1512","1728"};
+inline constexpr const char* perEye[]{"Desktop","1152 x 1296","1280 x 1440","1440 x 1620","1600 x 1800","1920 x 2160",
+    "1344 x 1512","1536 x 1728"};
+inline constexpr const char* budgets[]{"Auto","Quality","Performance"};
 static_assert(std::size(nativeOutputs)==std::size(perEye));
 inline constexpr const char* textures[]{"Game","AF8","AF16","Fine","FinePlus"};
 inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
@@ -90,6 +92,8 @@ struct Options {
     bool motion_menu{};
     bool motion_play{};
     bool temporary_sdr{};
+    int budget{};
+    bool full_hud{};
     void select_renderer(int index) {
         stereo=index;
         if(stereo!=1 && resolve>=7) resolve=0;
@@ -115,7 +119,7 @@ struct Options {
             texture>=0 && texture<int(std::size(textures)) && rate>=0 && rate<int(std::size(rates)) &&
             transfer<2 && resolve>=0 && resolve<int(std::size(resolves)) && (resolve<7 || stereo==1) &&
             scene>=0 && scene<int(std::size(sceneScales)) &&
-            output>=0 && output<int(std::size(nativeOutputs));
+            output>=0 && output<int(std::size(nativeOutputs)) && budget>=0 && budget<int(std::size(budgets));
     }
     static Options read(const fs::path& file,bool* accepted=nullptr) {
         if(accepted) *accepted=false;
@@ -123,12 +127,14 @@ struct Options {
         std::string tag;
         Options state;
         if(!(in>>tag>>state.runtime>>state.stereo>>state.transfer>>state.resolve)) return {};
-        const bool v6=tag=="DetroitVR-Desktop-6";
+        const bool v7=tag=="DetroitVR-Desktop-7";
+        const bool v6=v7 || tag=="DetroitVR-Desktop-6";
         const bool v5=v6 || tag=="DetroitVR-Desktop-5";
         if(!v5 && (state.resolve>5 || (tag!="DetroitVR-Desktop-4" && state.stereo>=3))) return {};
         if(v5) {
             if(!(in>>state.scene>>state.output>>state.mono_ui>>state.texture>>state.rate)) return {};
             if(v6 && !(in>>state.start_client)) return {};
+            if(v7 && !(in>>state.budget>>state.full_hud)) return {};
         } else if(tag=="DetroitVR-Desktop-4") {
             if(!(in>>state.scene>>state.output>>state.mono_ui)) return {};
         } else if(tag=="DetroitVR-Desktop-3") {
@@ -136,7 +142,7 @@ struct Options {
         } else if(tag=="DetroitVR-Desktop-2") {
             if(!(in>>state.scene)) return {};
         } else if(tag!="DetroitVR-Desktop-1") return {};
-        if(!state.valid() || (!v5 && state.output>2)) return {};
+        if(!state.valid() || (!v5 && state.output>2) || (!v7 && state.output>5)) return {};
         in>>std::ws;
         if(!in.eof()) return {};
         if(accepted) *accepted=true;
@@ -147,8 +153,8 @@ struct Options {
         auto tmp=file;
         tmp+=L".new";
         std::ofstream out(tmp);
-        out<<"DetroitVR-Desktop-6 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui
-           <<' '<<texture<<' '<<rate<<' '<<start_client<<'\n';
+        out<<"DetroitVR-Desktop-7 "<<runtime<<' '<<stereo<<' '<<transfer<<' '<<resolve<<' '<<scene<<' '<<output<<' '<<mono_ui
+           <<' '<<texture<<' '<<rate<<' '<<start_client<<' '<<budget<<' '<<full_hud<<'\n';
         out.close();
         std::error_code ec;
         if(!out) return false;
@@ -171,6 +177,8 @@ struct Options {
             if(stereo==3 && mono_ui) s+=" -MonoUI Projection";
             if(texture) s+=" -Textures "+std::string(textures[texture]);
             if(rate && (resolve==4 || resolve==6 || resolve==8)) s+=" -BudgetHz "+std::string(rates[rate]);
+            if(budget && (resolve==4 || resolve==6 || resolve==8)) s+=" -PerformanceProfile "+std::string(budgets[budget]);
+            if(full_hud && resolve==8) s+=" -FullHud";
             if(large_native()) s+=" -NativeOutput "+std::string(nativeOutputs[output]);
             else if(scene) s+=" -SceneScale "+std::string(sceneScales[scene]);
             if(multiview && can_multiview()) s+=" -Multiview On";
@@ -326,6 +334,7 @@ struct Interval {
     int returned_ms{},targets{},advanced{},advance_us{},base_ms{},lag_ms{},ahead{};
     int stale{},retry{},fallback{},paced{},woke{},paced_us{},fences{},fence_us{};
     int edge{},depth{},velocity{},guided{},jitter{};
+    int hud{},composite{},mirror{},restarts{};
     float rate() const {return ms>0 ? 1000.f*pairs/ms : 0;}
     static std::optional<Interval> parse(std::string_view line) {
         auto pos=line.find("Stock XR interval ms=");
@@ -345,6 +354,8 @@ struct Interval {
         i.vram_mib=field(" localUseMiB=");
         i.edge=field(" edge2D="); i.depth=field(" depthPairs=");
         i.velocity=field(" velocityPairs="); i.guided=field(" guidedPairs="); i.jitter=field(" jitterPairs=");
+        i.hud=field(" hudExcluded="); i.composite=field(" hudComposite=");
+        i.mirror=field(" mirrorExcluded="); i.restarts=field(" coldRestarts=");
         i.returned_ms=field(" returnP95Ms=");
         i.targets=field(" poseTargets=");i.advanced=field(" poseAdvance=");
         i.advance_us=field(" poseLeadUs=");i.base_ms=field(" poseBaseP50Ms=");

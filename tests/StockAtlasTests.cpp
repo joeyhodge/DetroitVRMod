@@ -180,6 +180,10 @@ int main(int argc,char** argv) {
         l.maxViewportDimensions[0]=l.maxViewportDimensions[1]=4096;
         l.maxStorageBufferRange=128*1024*1024;
         CHECK(output::affordable(2160,10240*mib,6656*mib,l)==2160);
+        CHECK(output::size(1512).width==2688 && output::size(1728).width==3072);
+        CHECK(output::affordable(1728,8192*mib,5000*mib,l)==1728);
+        CHECK(output::affordable(1728,8192*mib,3800*mib,l)==1512);
+        CHECK(output::affordable(1512,8192*mib,3000*mib,l)==1440);
         CHECK(output::affordable(2160,8192*mib,7000*mib,l)==1800);
         CHECK(output::affordable(1800,8192*mib,4200*mib,l)==1620);
         CHECK(output::affordable(1620,8192*mib,7000*mib,l)==1620);
@@ -808,6 +812,33 @@ int main(int argc,char** argv) {
         frame.fullDepth=plane(1);frame.velocity=plane(2);frame.velocityQueue=2;
         auto z=frame.take_planes(1);
         CHECK(z.matches(64) && !z.velocity);
+        // A hallway cut left one-time command buffers recorded indefinitely.
+        // Only a successful, later fence on the same queue can shorten the pin.
+        reconstruction::Producers producers;
+        const auto writer=[&](int i) {return std::make_shared<reconstruction::Writer>(plane(i));};
+        auto w=writer(12),other=writer(13),later=writer(14),unsubmitted=writer(15);
+        producers.submitted(w,1);producers.submitted(other,2);
+        auto fence=producers.before_submit(1);
+        auto lateFence=producers.before_submit(1);
+        producers.submitted(later,1);
+        auto reader=w->plane.load();
+        CHECK(reader && w->plane.load());
+        fence.complete();
+        CHECK(!w->plane.load() && reader->bytes==64 && other->plane.load() && later->plane.load() && unsubmitted->plane.load());
+        w=writer(12);producers.submitted(w,1);
+        lateFence.complete();
+        CHECK(w->plane.load() && later->plane.load());
+        producers.before_submit(1).complete();
+        CHECK(!w->plane.load() && !later->plane.load() && other->plane.load());
+        for(unsigned pass=0;pass<16;++pass) {
+            std::array<reconstruction::Producer,7> locked;
+            for(auto& item:locked) {item=writer(40);producers.submitted(item,1);}
+            producers.before_submit(1).complete();
+            for(auto& item:locked) CHECK(!item->plane.load());
+        }
+        CHECK(other->plane.load());
+        producers.before_submit(2).complete();
+        CHECK(!other->plane.load() && unsubmitted->plane.load());
         for(bool depth:{true,false}) {
             std::vector<VkImageMemoryBarrier> barriers;
             VkImageLayout layout{};
@@ -843,6 +874,23 @@ int main(int argc,char** argv) {
         CHECK(m && m->adjusted.x==0);
         m->clip=StockHudDraw::Clip{area,area};
         CHECK(!pack_hud(frame,*m)); // Never duplicate a marker as an ordinary screen draw.
+        std::array<Tile,2> tiles{};
+        for(int i=0;i<2;++i) {
+            tiles[i].viewport={float(i*1280),0,1280,1440,0,1};
+            tiles[i].scissor={{i*1280+200,50},{160,80}};
+        }
+        frame.screen_regions.observe({2560,1440},tiles,true);
+        auto both=frame.screen_regions.read();
+        CHECK(both[0] && both[0]==both[1]);
+        auto exclusion=stock_regions::rect(both[0],1280,1440);
+        CHECK(exclusion.offset.y<=1310 && exclusion.offset.y>1290 && exclusion.offset.y+exclusion.extent.height>=1390);
+        tiles[0].scissor.offset.x=0;
+        tiles[1].scissor.offset.x=12;
+        frame.screen_regions.observe({2560,1440},tiles,true);
+        CHECK(both==frame.screen_regions.read());
+        tiles[1].scissor.offset.x=1280;
+        frame.screen_regions.observe({2560,1440},tiles,true);
+        CHECK(!stock_regions::rect(frame.screen_regions.read()[0],1280,1440).offset.x);
         CHECK(stock_hud_kind(0x2ec882adc667363fULL,0xe7b640a029214777ULL)==StockHudKind::Marker);
         CHECK(stock_hud_kind(0x88f62a3735e712bcULL,0xa811efadd5240e65ULL)==StockHudKind::Marker);
         CHECK(stock_hud_kind(0x9abc4e22cc8090f5ULL,0xa811efadd5240e65ULL,true)==StockHudKind::Marker);

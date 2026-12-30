@@ -18,12 +18,17 @@ struct ColorPressure {
     std::array<Entry,16> entries{};
     VkExtent2D extent{};
     uint64_t bypasses{};
+    bool saturated(const Pass& pass) const noexcept {
+        if(pass.colors) for(const auto& e:entries)
+            if(e.strikes>=3 && e.pass.compatible(pass)) return true;
+        return false;
+    }
     bool blocked(const Targets& target) noexcept {
         if(!target.pass.colors) return false;
         if(extent.width!=target.size.width || extent.height!=target.size.height) {
             entries={};extent=target.size;
         }
-        for(auto& e:entries) if(e.strikes>=3 && e.pass.compatible(target.pass)) {
+        if(saturated(target.pass)) {
             ++bypasses;
             return true;
         }

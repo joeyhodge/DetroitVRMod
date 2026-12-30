@@ -282,11 +282,13 @@ struct Panel {
         auto& c=app.choice;
         if(c.stereo==1) {
             constexpr const char* outputs[]{"Balanced  /  Desktop","Quality  /  2304 x 1296","Ultra  /  2560 x 1440",
-                "Detail  /  2880 x 1620","Ultra+  /  3200 x 1800","4K test  /  3840 x 2160"};
+                "Detail  /  2880 x 1620","Ultra+  /  3200 x 1800","4K test  /  3840 x 2160",
+                "Wide  /  2688 x 1512","Wide+  /  3072 x 1728"};
             static_assert(std::size(outputs)==std::size(nativeOutputs));
             ui::SetNextItemWidth(260*u);ui::Combo("Native output",&c.output,outputs,int(std::size(outputs)));
             if(c.large_native()) {
                 ui::Text("Requested per eye: %s",perEye[c.output]);
+                if(c.output>=6) hint("Wide prioritizes horizontal detail under adaptive load. Use Reconstruct. The camera FOV stays unchanged.");
                 if(c.output>2) hint("Experimental. The startup memory check may select a lower tier. Return to Ultra if motion stutters.");
                 hint("Needs 100% resolution scaling in Detroit. Desktop size stays the same. Check Diagnostics for actual resolution.");
             }
@@ -324,6 +326,11 @@ struct Panel {
         ui::SetNextItemWidth(200*u);ui::Combo("Eye transfer",&c.transfer,transfers,2);
         ui::SetNextItemWidth(200*u);ui::Combo("Color resolve",&c.resolve,resolves,c.stereo==1 ? int(std::size(resolves)) : 7);
         if(c.resolve==4 || c.resolve==6 || c.resolve==8) {
+            ui::SetNextItemWidth(200*u);ui::Combo("GPU budget",&c.budget,budgets,int(std::size(budgets)));
+            if(c.resolve==8) {
+                ui::Checkbox("Full-resolution HUD regions",&c.full_hud);
+                if(c.full_hud) hint("Uses extra GPU time for current-frame text on reduced world frames. Requires compatible eye buffers.");
+            }
             ui::SetNextItemWidth(200*u);ui::Combo("Budget reference (Hz)",&c.rate,rates,int(std::size(rates)));
             hint("Controls GPU time available for filtering. Does not change the headset refresh rate.");
         }
@@ -603,8 +610,10 @@ struct Panel {
             ui::Text("GPU sources %d      Host sources %d      Direct resolves %d",s.gpu,s.host,s.direct);
             if(s.edge) {
                 ui::Text("Edge %d     Depth %d     Velocity %d     History %d",s.edge,s.depth,s.velocity,s.guided);
+                ui::Text("HUD regions %d     Full-size overlays %d     Mirror regions %d",s.hud,s.composite,s.mirror);
                 hint("Counts are pairs in the last sample. History may be rejected at cuts or on individual pixels.");
             }
+            if(s.restarts) ui::Text("Fresh camera reservations after an idle gap: %d",s.restarts);
             if(s.targets) {
                 ui::Text("Pose target lag p50: %d ms before / %d ms after    Adjusted %d of %d",
                     s.base_ms,s.lag_ms,s.advanced,s.targets);

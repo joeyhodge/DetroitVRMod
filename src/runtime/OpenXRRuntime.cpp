@@ -1330,21 +1330,33 @@ bool OpenXRRuntime::create_scene_upload(VkExtent2D extent, VkFormat format) {
         } else if(prepared) m_resolve.reconstruction_mode=mode;
         if(prepared) {
             m_resolve.temporal=stable;
+            m_resolve.full_hud=GetEnvironmentVariableW(L"DETROITVR_FULL_HUD",nullptr,0)!=0;
             m_resolve.clarity=stable && GetEnvironmentVariableW(L"DETROITVR_CLARITY",nullptr,0)!=0;
             m_resolve.budget.adaptive=stable &&
                 GetEnvironmentVariableW(L"DETROITVR_ADAPTIVE_COLOR",nullptr,0)!=0;
             m_resolve.expand=expand;
+            auto profile=gpu::ResolveBudget::Profile::Auto;
             if(m_resolve.budget.adaptive) {
+                wchar_t value[16]{};
+                const auto length=GetEnvironmentVariableW(L"DETROITVR_PERF_PROFILE",value,16);
+                if(length && length<16) {
+                    const std::wstring_view setting(value,length);
+                    if(setting==L"Quality") profile=gpu::ResolveBudget::Profile::Quality;
+                    if(setting==L"Performance") profile=gpu::ResolveBudget::Profile::Performance;
+                }
                 wchar_t hz[5]{};
                 const auto n=GetEnvironmentVariableW(L"DETROITVR_BUDGET_HZ",hz,5);
                 if(n && n<5) for(unsigned rate : {45u,60u,72u,80u,90u,120u}) {
                     if(std::wstring_view(hz,n)==std::to_wstring(rate)) m_resolve.budget.reference_hz=rate;
                 }
             }
+            const bool wide=(extent.width==2688 && extent.height==1512) || (extent.width==3072 && extent.height==1728);
+            m_resolve.budget.configure(profile,wide,m_resolve.reconstruction_mode==2);
             if(mode && m_resolve.reconstruction_mode) {
                 std::ostringstream status;
                 status<<"Native reconstruction: mode="<<mode<<" target="<<target_width<<'x'<<target_height
-                      <<" outputBytes="<<m_resolve.output_bytes<<" history="<<bool(m_resolve.previous);
+                      <<" outputBytes="<<m_resolve.output_bytes<<" history="<<bool(m_resolve.previous)
+                      <<" wide="<<wide<<" profile="<<int(profile)<<" fullHud="<<m_resolve.full_hud;
                 log::write(log::Level::Info,status.str());
             }
             if(motion && !mode) log::write(m_resolve.previous ? log::Level::Info : log::Level::Warning,m_resolve.previous ?
@@ -2359,9 +2371,15 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
     if(stock) {
         const auto now=std::chrono::steady_clock::now();
         if(m_stock_world_visible && m_stock_last_tick_frame && key.engine_frame>m_stock_last_tick_frame) {
-            if(frame_lock.mutex()==&m_frame_call_mutex && !defer_left && renew_idle_stock_tick(now))
-                ++m_stock_outcomes.idle_renewals;
+            if(frame_lock.mutex()==&m_frame_call_mutex && !defer_left) {
+                if(renew_idle_stock_tick(now)) ++m_stock_outcomes.idle_renewals;
+                else if(!m_private_schedule && cadence==CameraRenderCadence::AlternateSimulation &&
+                        atlas::enabled() && (!m_private_last_frame || key.scope>m_private_last_frame->scope) &&
+                        restart_stock_tick_locked(now)) ++m_stock_outcomes.cold_restarts;
+            }
             const auto us=std::chrono::duration_cast<std::chrono::microseconds>(now-m_stock_last_tick).count();
+            DVR_PLOT("Camera update gap us",us);
+            if(us>250000) DVR_MISS("Camera gap > 250 ms");
             if(us>m_stock_outcomes.max_tick_us) {
                 m_stock_outcomes.max_tick_us=us;
                 m_stock_outcomes.max_tick_frames=key.engine_frame-m_stock_last_tick_frame;
@@ -2626,6 +2644,23 @@ bool OpenXRRuntime::renew_idle_stock_tick(std::chrono::steady_clock::time_point 
     fresh.stock_predecessor=s.stock_predecessor;
     fresh.stock_deferred_ticks=s.stock_deferred_ticks;
     s=std::move(fresh);
+    return true;
+}
+
+bool OpenXRRuntime::restart_stock_tick_locked(std::chrono::steady_clock::time_point now) noexcept {
+    // The worker may have retired during a long streaming stall. Don't wait an
+    // extra engine frame to request an empty ticket. The normal claim must
+    // still locate both eyes, without extrapolating the pre-cut pose.
+    using namespace std::chrono;
+    if(!m_pair_pacing || !m_private_scheduling || m_private_schedule || m_stock_ahead || m_atlas_tail ||
+       m_private_pair_active || m_turn_pending.load() || m_expected_right_tick.load() ||
+       !m_stock_pose_interest_until.time_since_epoch().count() || now<m_stock_pose_interest_until+unclaimed_tick_grace ||
+       now<m_display_observed || now-m_display_observed>seconds(5) || stop_requested_locked()) return false;
+    ScheduledCameraFrame fresh;
+    if(!reserve_stock_render_locked(fresh) || !stock_world_context(fresh) || !start_stock_worker_locked()) return false;
+    fresh.stock_tick_gap=true;
+    m_stock_pose_requested=false;
+    m_private_schedule=std::move(fresh);
     return true;
 }
 
@@ -3982,7 +4017,7 @@ void OpenXRRuntime::select_stock_transfer(const GameVulkanCopyContext& game,Stoc
         std::shared_ptr<gpu::Lane> lane;
         if(m_xr_access.storage && game.gpu_access.storage) {
             if(m_resolve.reconstruction_mode==2 && m_resolve.previous && m_resolve.write_constants &&
-               m_game_scene_capture.cmd_copy_buffer && m_game_scene_capture.byte_size<=(16ull<<20))
+               m_game_scene_capture.cmd_copy_buffer && m_game_scene_capture.byte_size<=reconstruction::maximum_plane)
                 lane=prepare(true,true);
             if(!lane) lane=prepare(true);
         }
@@ -4063,6 +4098,8 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
             if(eye->eye && spectator_can_follow(target,spectator_cut,eye->pair)) mirror=MirrorCopy::RestoreAfterRight;
         }
         slot.gpu_copy=false;
+        // Reuse here already proved the previous acquisition's fence.
+        if(slot.acquisition) slot.producers.complete();
         slot.guides={};
         // A normal GPU transfer maps only sparse continuity probes on the
         // host. Request a complete host copy only for simulator exports,
@@ -4090,6 +4127,9 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
         }
         // The copy waits on the game's exact finished-image waits. For a
         // reused slot these follow reacquisition of this very WSI image.
+        reconstruction::FenceBatch written;
+        if(eye && m_resolve.reconstruction_mode==2 && game.queue==m_game_scene_capture.queue)
+            written=reconstruction::producers.before_submit(reinterpret_cast<uintptr_t>(game.queue));
         if(!capture_scene_from_game_impl(target.image,wait_count,waits,true,&attempted,&slot,mirror)) {
 #ifdef DETROITVR_PROFILE
             if(!attempted) slot.timing.pending=false;
@@ -4098,6 +4138,7 @@ OpenXRRuntime::StockCopySubmission OpenXRRuntime::queue_stock_copy_locked(const 
             slot.poisoned=slot.submission_uncertain=true;
             return {PrivateSceneCaptureResult::SubmissionUncertain};
         }
+        slot.producers=std::move(written);
         slot.serial=gap ? 0 : ++m_stock_serial;slot.kind=kind;
         slot.acquisition=target.acquisition;slot.queued=std::chrono::steady_clock::now();
         s.held_for=0;
@@ -4207,6 +4248,8 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                     if(eye.paired_atlas) {
                         eye.world_depth=f->depthEye.read();
                         eye.world_color=f->colorEye.read();
+                        eye.hud=f->screen_regions.read();
+                        eye.mirror=f->reflection_regions.read();
                         if(slot.guides.depth && eye.lane && eye.lane->guides && eye.world_depth.width*2==r.width &&
                            eye.world_depth.height==r.height && eye.world_color.width*2==r.width &&
                            eye.world_color.height==r.height) {
@@ -4577,9 +4620,12 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
     const auto gpu_us=uint32_t(o.gpu_upload_samples ? o.gpu_upload_us/o.gpu_upload_samples : 0);
     out<<" uploadGpuUs="<<gpu_us<<" gpuSources="<<o.gpu_sources<<" hostSources="<<o.host_sources
        <<" probeBytes="<<o.probe_bytes<<" resolvePairs="<<o.resolved<<" temporalPairs="<<o.blended
-       <<" directResolves="<<o.direct_resolves<<" expandedTiles="<<o.wide_tiles<<" idleRenewals="<<o.idle_renewals
+        <<" directResolves="<<o.direct_resolves<<" expandedTiles="<<o.wide_tiles<<" idleRenewals="<<o.idle_renewals
+        <<" coldRestarts="<<o.cold_restarts
        <<" edge2D="<<o.edge_pairs<<" depthPairs="<<o.depth_pairs<<" velocityPairs="<<o.velocity_pairs
        <<" guidedPairs="<<o.guided_pairs<<" jitterPairs="<<o.jitter_pairs
+       <<" hudExcluded="<<o.hud_exclusions<<" hudComposite="<<o.hud_composites
+       <<" mirrorExcluded="<<o.mirror_exclusions
        <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits
        <<" motionPairs="<<o.motion_pairs<<" contrastPairs="<<o.contrast_pairs;
     // Approximate process usage, not free VRAM or the game's draw time.
@@ -4876,7 +4922,10 @@ void OpenXRRuntime::finish_stock_copies() {
                 transfers.lock();
                 // The XR lane now owns copies. A retired WSI slot must not
                 // pin the guide pool until the same image is acquired again.
-                if(ready==VK_SUCCESS) slot.guides={};
+                if(ready==VK_SUCCESS) {
+                    slot.producers.complete();
+                    slot.guides={};
+                }
                 slot.receipt.reset();slot.serial=0;
                 if(published) {
                     m_private_schedule->timing.stage[eye]=std::chrono::duration_cast<Micros>(
@@ -5210,7 +5259,17 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     }
     // An RGBA-only headset needs the blit's channel conversion for Detroit's
     // BGRA pixels. Matching orders keep the existing direct-copy fast path.
-    const bool direct=stock && m_pair_pacing && m_headset.scale==100 &&
+    if(resolve && paired_atlas && shape.dst_height && !shape.left0 && shape.width*2==source.width &&
+       shape.height==source.height && !m_scene_upload.stock[0].menu_painted) {
+        shape.hud=m_scene_upload.stock[0].hud;
+        shape.mirror=m_scene_upload.stock[0].mirror;
+        const auto& l=m_swapchains[0];const auto& r=m_swapchains[1];
+        if(m_resolve.full_hud && !m_resolve.budget.paused && m_resolve.budget.step<3 &&
+           l.width==r.width && l.height==r.height &&
+           xr_vk::transfer_format(m_scene_upload.format,m_color_format)==m_color_format)
+            shape.plan_hud(l.width,l.height);
+    }
+    const bool direct=stock && m_pair_pacing && m_headset.scale==100 && !shape.full_width &&
         xr_vk::transfer_format(m_scene_upload.format,m_color_format)==m_color_format &&
         std::ranges::all_of(m_swapchains,[&](const auto& swap) {
         return (resolve ? shape.dst_width : scene.extent.width)<=swap.width &&
@@ -5264,7 +5323,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             shape.guidance=guide.guidance;
         }
         if(shape.dst_height && !shape.guidance) m_resolve.history={};
-        else shape.reuse=temporal && m_resolve.history.begin(shot,shape,shape.guidance ? &guide.camera:nullptr);
+        else shape.reuse=temporal && m_resolve.history.begin(shot,shape,shape.guidance ? &guide.camera:nullptr,&shape);
         std::array<VkBuffer,2> inputs{};
         std::array<VkDeviceSize,2> offsets{};
         for(unsigned i=0;i<2;++i) {
@@ -5357,6 +5416,21 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             m_vk_cmd_blit_image(m_command_buffer,m_scene_upload.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 eye_to_destination.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
             layout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            if(shape.full_width) {
+                // The world blit already contains the original HUD. Replace
+                // that area, never alpha-blend the same text over itself.
+                const auto rect=shape.overlay_rect(eye);
+                auto overlay=upload_region;
+                overlay.bufferOffset+=4ull*shape.dst_width*shape.dst_height;
+                overlay.imageOffset={rect.offset.x,rect.offset.y,0};
+                overlay.imageExtent={rect.extent.width,rect.extent.height,1};
+                auto after=eye_to_destination;
+                after.oldLayout=after.newLayout;
+                after.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+                m_vk_cmd_pipeline_barrier(m_command_buffer,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&after);
+                m_vk_cmd_copy_buffer_to_image(m_command_buffer,m_resolve.result,after.image,after.newLayout,1,&overlay);
+            }
         }
 
         VkImageMemoryBarrier eye_to_color = eye_to_destination;
@@ -5394,6 +5468,9 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             stats.contrast_pairs+=shape.contrast!=0;
             stats.wide_tiles+=shape.dst_width>shape.width;
             stats.edge_pairs+=shape.dst_height!=0;
+            stats.hud_exclusions+=bool(shape.hud[0] || shape.strip[0]);
+            stats.hud_composites+=shape.full_width!=0;
+            stats.mirror_exclusions+=shape.mirror[0]!=0;
             stats.depth_pairs+=shape.guidance>0;
             stats.velocity_pairs+=shape.guidance==2;
             stats.guided_pairs+=shape.guidance && shape.reuse;

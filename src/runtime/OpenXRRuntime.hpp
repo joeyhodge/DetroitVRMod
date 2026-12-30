@@ -244,6 +244,7 @@ private:
     };
     struct StockReadback {
         reconstruction::Inputs guides;
+        reconstruction::FenceBatch producers;
         std::shared_ptr<gpu::Lane> lane;
         std::array<std::shared_ptr<gpu::Lane>,2> spares;
         bool gpu_copy{},export_atlas{};
@@ -622,6 +623,7 @@ private:
     bool stock_world_active(const ScheduledCameraFrame&) const noexcept;
     bool defer_stock_deadline_locked();
     bool renew_idle_stock_tick(std::chrono::steady_clock::time_point now) noexcept;
+    bool restart_stock_tick_locked(std::chrono::steady_clock::time_point now) noexcept;
     void observe_display_clock(const XrFrameState&) noexcept;
     XrTime stock_tracking_time(std::chrono::steady_clock::time_point) const noexcept;
     bool reserve_stock_render_locked(ScheduledCameraFrame&) noexcept;
@@ -924,8 +926,9 @@ private:
         uint64_t gpu_upload_us{},gpu_upload_samples{};
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
         uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{};
+        uint64_t hud_exclusions{},hud_composites{},mirror_exclusions{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
-        uint64_t idle_renewals{},gpu_naps{},gpu_hits{};
+        uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
         uint64_t guard_samples{},guard_claim_us{},guard_render_us{},guard_tail_us{};
         uint64_t delivery_timed{},delivery_past_target{},delivery_max_past_us{};
         uint64_t delivery_no_render{},delivery_bad_clock{},delivery_pose_old{},delivery_pose_ahead{},delivery_wall_expired{};
@@ -988,6 +991,7 @@ private:
             VkRect2D scene{};
             VkExtent2D world_depth{},world_color{};
             StockEyeContinuity::Lighting lighting{};
+            stock_regions::Pair hud{},mirror{};
             StockEyeContinuity::Grid sample{};
             size_t sampled{};
             bool menu_painted{};

@@ -297,7 +297,7 @@ if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_SCENE_PERCENT']) 
 $ProbeOnly=$false
 $SceneScale='Game'
 $env:DETROITVR_NATIVE_OUTPUT='1440'
-foreach($NativeOutput in 'Desktop','1296','1440','1620','1800','2160') {
+foreach($NativeOutput in 'Desktop','1296','1440','1620','1800','2160','1512','1728') {
     foreach($renderer in 'Native','Synced','AFR','Mono') {
         $e=(New-DetroitLaunch $renderer).EnvironmentVariables
         if ($renderer -eq 'Native' -and $NativeOutput -ne 'Desktop') {
@@ -309,6 +309,24 @@ foreach($NativeOutput in 'Desktop','1296','1440','1620','1800','2160') {
 }
 $ProbeOnly=$true
 if ((New-DetroitLaunch Native).EnvironmentVariables['DETROITVR_NATIVE_OUTPUT']) {throw 'Probe inherited Native output'}
+$savedResolve=$Resolve
+$Resolve='Reconstruct'
+$FullHud=$true
+$env:DETROITVR_FULL_HUD='1'
+$env:DETROITVR_PERF_PROFILE='Performance'
+foreach ($PerformanceProfile in 'Quality','Performance') {
+    $ProbeOnly=$true
+    $e=(New-DetroitLaunch Native).EnvironmentVariables
+    if ($e['DETROITVR_FULL_HUD'] -or $e['DETROITVR_PERF_PROFILE']) {throw 'Probe inherited filter options'}
+    $ProbeOnly=$false
+    $e=(New-DetroitLaunch Native).EnvironmentVariables
+    if ($e['DETROITVR_FULL_HUD'] -ne '1' -or $e['DETROITVR_PERF_PROFILE'] -ne $PerformanceProfile) {throw 'Missing filter options'}
+}
+$FullHud=$false
+$PerformanceProfile='Auto'
+$e=(New-DetroitLaunch Native).EnvironmentVariables
+if ($e['DETROITVR_FULL_HUD'] -or $e['DETROITVR_PERF_PROFILE']) {throw 'Inherited filter options'}
+$Resolve=$savedResolve
 $NativeOutput='Desktop'
 $ProbeOnly=$false
 $SceneScale='Game'

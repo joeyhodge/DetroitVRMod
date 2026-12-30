@@ -791,6 +791,8 @@ void draw_stock_hud(VkDevice device,detroitvr::PrivateCameraResources& resources
                     draw();
                 }
                 ++f->hud;
+                if(hud->kind==detroitvr::StockHudKind::Screen)
+                    f->screen_regions.observe(f->size,packed->tiles,true);
                 if(sample.pair) sample_graded_hud(sample,indexed,count,true,subrange);
                 clip(cb,0,1,&hud->clip->original);
                 set(cb,0,1,&hud->original);
@@ -2101,6 +2103,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchai
             ? dispatch.function(device, swapchain, timeout, semaphore, fence, image_index)
             : VK_ERROR_INITIALIZATION_FAILED;
     }
+    DVR_ZONE("Detroit acquire image");
     detroitvr::flat_recorder::Scope acquire_timer(detroitvr::flat_recorder::Phase::Acquire);
     if(fence && g_upload_fences.active(device)) g_upload_fences.forget(device,fence);
     if (auto* resources = private_resource_observer(device)) resources->forget_semaphore(semaphore);
@@ -2169,6 +2172,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice device,VkFence fence) {
 
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device,uint32_t count,const VkFence* fences,
     VkBool32 wait_all,uint64_t timeout) {
+    DVR_ZONE("Detroit wait fences");
     detroitvr::flat_recorder::Scope wait_timer(detroitvr::flat_recorder::Phase::WaitFences);
     bool observe=g_upload_fences.active(device) && !detroitvr::PrivateCommandForward<vkWaitForFences>::active;
     detroitvr::StockTextureUploadFences::Observations observed;
@@ -2651,6 +2655,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
     VkPipeline* pipelines) {
     auto* private_resources = private_resource_observer(device);
     const auto observe=[&](PFN_vkCreateGraphicsPipelines fn,bool metadata_only) -> VkResult {
+        DVR_ZONE("Detroit graphics pipelines");
         // A new stock pipeline isn't visible to other game threads until we
         // return. Serialize publication, not the driver's shader compilation.
         const bool stock=private_resources && LayerState::instance().config().uses_stock_stereo();

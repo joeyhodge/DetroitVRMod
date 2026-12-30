@@ -118,6 +118,17 @@ int main() {
             CHECK(sdr.args(task,{},Installation{true,dir}).find(L"-TemporarySdr")==std::wstring::npos);
         CHECK(sdr.save(config) && !Options::read(config).temporary_sdr);
     }
+    Options wide{2,1,0,8,0,7};
+    wide.budget=1;wide.full_hud=true;
+    CHECK(wide.save(config) && Options::read(config)==wide && !wide.can_multiview());
+    CHECK(wide.args(Task::Check).find(L"-PerformanceProfile Quality -FullHud -NativeOutput 1728")!=std::wstring::npos);
+    wide.select_renderer(0);
+    CHECK(wide.args(Task::Check).find(L"-FullHud")==std::wstring::npos &&
+        wide.args(Task::Check).find(L"-PerformanceProfile")==std::wstring::npos);
+    wide.budget=3;CHECK(!wide.save(config));
+    std::ofstream(config)<<"DetroitVR-Desktop-6 2 1 0 8 0 2 0 0 0 1\n";
+    auto old=Options::read(config);
+    CHECK(old.start_client && old.output==2 && old.resolve==8 && !old.full_hud && !old.budget);
     Options motion{0,1};
     motion.motion_menu=true;
     CHECK(motion.args(Task::Launch,id).find(L"-MotionMenu")!=std::wstring::npos);
@@ -256,6 +267,9 @@ int main() {
     profile.load(dir,Options{3});
     CHECK(profile.writable && profile.file.filename()==L"Preferences-Simulator.ini");
     auto edge=Interval::parse("Stock XR interval ms=2001 panels=0 newAfrPairs=90 edge2D=90 depthPairs=87 velocityPairs=74 guidedPairs=64 jitterPairs=7");
+    CHECK(edge && !edge->hud && !edge->composite && !edge->mirror && !edge->restarts);
+    auto regions=Interval::parse("Stock XR interval ms=2000 panels=0 newAfrPairs=110 hudExcluded=60 hudComposite=42 mirrorExcluded=5 coldRestarts=1");
+    CHECK(regions && regions->hud==60 && regions->composite==42 && regions->mirror==5 && regions->restarts==1);
     if(!edge || edge->edge!=90 || edge->depth!=87 || edge->velocity!=74 || edge->guided!=64 || edge->jitter!=7) return 1;
     auto i=Interval::parse("log Stock XR interval ms=2000 panels=0 newAfrPairs=121 longestGapUs=110000 directResolves=110");
     CHECK(i && i->rate()==60.5f && i->gap_us==110000 && i->direct==110);
