@@ -213,6 +213,15 @@ public:
         const auto early=pressure(now) ? 2100 : 1400;
         return std::chrono::microseconds(std::clamp<int64_t>(tail_us-early,1500,8000));
     }
+    // A single GPU copy can take well over 8 ms. Spending both 1 ms
+    // waits at 8 and 9 ms leaves no fence wake at the actual tail. Keep
+    // polling/servicing work normally until we are within one scan of it.
+    std::chrono::microseconds single_assist(Clock::time_point now,Clock::duration slack) const noexcept {
+        using namespace std::chrono;
+        if(!fence_calibrated() || slack<=24ms || pressure(now) || late_queue(now))
+            return assist_start(now);
+        return microseconds(std::clamp<int64_t>(tail_us-750,1500,18000));
+    }
     // If the oldest of two outstanding Native frames is nearly done,
     // let the worker release it before we predict the third view. Don't
     // spend a frame interval waiting, and don't pace fast/unknown lanes.

@@ -22,7 +22,7 @@ include(cmake/Shaders.cmake)
 include(cmake/Renderer.cmake)
 
 set(bundle "${CMAKE_BINARY_DIR}/bin")
-set(DETROITVR_SERIES 195)
+set(DETROITVR_SERIES 198)
 file(GENERATE OUTPUT "${bundle}/Series.txt" CONTENT "r${DETROITVR_SERIES}\n")
 set(DETROITVR_LAYER_NAME "VK_LAYER_DETROIT_VR")
 # The Windows Vulkan loader needs a backslash to resolve a relative DLL

@@ -795,6 +795,17 @@ struct OpenXRRuntimeTestHarness {
             m.tail_window(now,now-28ms,20000,now+72ms)==0us,"only pace near a measured fence with slack");
         m={};
         require(!m.fence_calibrated(),"panel discards the old fence calibration");
+        for(int n=0;n<8;++n) m.observe_fence(13000);
+        require(m.single_assist(now,60ms)==12250us && m.assist_start(now)==8000us,
+            "slow Native GPUs reserve fence wakeups for the measured tail without altering AFR");
+        require(m.single_assist(now,23ms)==8000us,"do not defer urgent copies");
+        m.record(80,'X',0,85000,100000,now);
+        m.record(81,'X',0,85000,100000,now);
+        require(m.single_assist(now,60ms)==8000us &&
+            m.single_assist(now+600ms,60ms)==12250us,"pressure temporarily restores the conservative path");
+        m={};
+        for(int n=0;n<8;++n) m.observe_fence(24000);
+        require(m.single_assist(now,60ms)==18000us,"long GPU tail remains bounded");
     }
     static void native_overlap() {
         using Check=OpenXRRuntime::StockSubtitleContinuity;
@@ -875,6 +886,10 @@ struct OpenXRRuntimeTestHarness {
         require(!assist.available(start+4ms,start,1,31ms) && !assist.available(start+6ms,start,1,46ms) &&
             assist.available(start+5ms,start,1,31ms),"target the actual fence tail on slow renders only");
         assist.record(start+5ms,1ms,1);
+        require(!assist.available(start+6ms,start,1,30ms,5ms,true,true) &&
+            assist.available(start+6ms,start,1,20ms,5ms,true,true) &&
+            assist.available(start+6ms,start,2,30ms,5ms,true,true),
+            "one steady single-source wait per image, keep the urgent rescue and independent serials");
         require(assist.available(start+6ms,start,1,30ms),"second tail attempt after a timeout");
         assist.record(start+6ms,1ms,1);
         require(!assist.available(start+7ms,start,1,29ms) && assist.available(start+7ms,start,2,29ms),

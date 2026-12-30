@@ -1877,8 +1877,8 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice device, const VkAllocationCa
         g_sample_route.device.store(VK_NULL_HANDLE,std::memory_order_release);
         if (auto* runtime = LayerState::instance().openxr_if_started()) runtime->release_game_device(device);
         if(g_upload_fences.active(device)) g_upload_fences.end_device(device);
-        if(mv::observing()) mv::close(device);
         if(atlas::enabled()) atlas::shutdown(device);
+        if(mv::observing()) mv::close(device);
         if(detroitvr::stock_display_launch.load()==detroitvr::StockDisplayLaunch::Geometry) {
             auto guard=LayerState::instance().private_camera_resources().lock();
             detroitvr::StockGeometryLab::instance().shutdown(device);
@@ -2668,11 +2668,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
         const bool stock=private_resources && LayerState::instance().config().uses_stock_stereo();
         auto private_resource_lock = private_resources && !stock ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
         const bool timing=stock && atlas::enabled();
+        if(timing) ++detroitvr::native_timing::originals;
         const auto start=timing ? std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
         const auto result = fn != nullptr
             ? fn(device, pipeline_cache, create_info_count, create_infos, allocator, pipelines)
             : VK_ERROR_INITIALIZATION_FAILED;
-        if(timing) detroitvr::native_timing::game.record(std::chrono::steady_clock::now()-start);
+        if(timing) {
+            --detroitvr::native_timing::originals;
+            detroitvr::native_timing::game.record(std::chrono::steady_clock::now()-start);
+        }
         if(stock && result==VK_SUCCESS && create_infos && pipelines && atlas::enabled())
             for(uint32_t i=0;i<create_info_count;++i) if(pipelines[i])
                 atlas::pipeline(device,pipelines[i],create_infos+i);
@@ -3049,6 +3053,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreatePipelineLayout(
         LayerState::instance().camera_binding_probe()
             .on_create_pipeline_layout(*pipeline_layout, create_info);
     }
+    if (result == VK_SUCCESS && pipeline_layout && atlas::enabled())
+        atlas::layout(device,*pipeline_layout,create_info);
     if (private_resources && result == VK_SUCCESS && create_info && pipeline_layout) private_resources->pipeline_layout(*pipeline_layout, *create_info);
     return result;
 }
@@ -3060,6 +3066,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyPipelineLayout(
     auto* private_resources = private_resource_observer(device);
     const auto fn=recording_call<vkDestroyPipelineLayout>(device,"vkDestroyPipelineLayout",private_resources);
     if(fn.forward_only()) { return fn(device, pipeline_layout, allocator); }
+    if(atlas::enabled()) atlas::layout(device,pipeline_layout,nullptr);
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
     if (LayerState::instance().is_primary_device(device) &&

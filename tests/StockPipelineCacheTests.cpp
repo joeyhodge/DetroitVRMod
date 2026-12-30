@@ -75,9 +75,15 @@ int main() {
         struct Driver {
             unsigned mask{};
             mutable unsigned attempts{},destroyed{};
+            bool backfill{};
             VkResult CreateGraphicsPipelines(VkDevice,VkPipelineCache key,uint32_t n,
                     const VkGraphicsPipelineCreateInfo* ci,const void*,VkPipeline* out) const {
                 ++attempts;
+                if(backfill && attempts==2) {
+                    if(!key || n!=1 || ci[0].flags!=0 || ci[0].subpass!=2) return VK_ERROR_UNKNOWN;
+                    out[0]=reinterpret_cast<VkPipeline>(uintptr_t(2));
+                    return VK_SUCCESS;
+                }
                 for(unsigned i=0;i<n;++i) {
                     if(bool(key)!=bool(ci[i].flags&VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT))
                         return VK_ERROR_UNKNOWN;
@@ -91,6 +97,14 @@ int main() {
         VkGraphicsPipelineCreateInfo one{},two{};
         one.subpass=1;two.subpass=2;
         const auto key=reinterpret_cast<VkPipelineCache>(uintptr_t(1));
+        {
+            Driver api{1};
+            api.backfill=true;
+            WarmPipelines w;
+            const auto status=w.probe(api,{},key,one,&two);
+            VkPipeline second{};
+            CHECK(w.complete(api,{},status,one,&two,second,key) && second && api.attempts==2);
+        }
         for(unsigned mask:{0u,1u,2u,3u,5u}) {
             const Driver api{mask};
             WarmPipelines w;
@@ -138,12 +152,24 @@ int main() {
         cache.probed(1,1,i%32==0 ? 12000:15,2100);
     }
     CHECK(cache.ready==275 && cache.cooldowns==1);
+    for(int i=0;i<8;++i) {
+        CHECK(cache.try_begin(2101));
+        cache.probed(2,2,11000,2101,false,true);
+    }
+    CHECK(cache.ready==291 && cache.cooldowns==1);
     for(int i=0;i<5;++i) {
         CHECK(cache.try_begin(2200));
         cache.probed(1,1,9000,2200);
     }
     CHECK(cache.cooldowns==2 && !cache.try_begin(4199) && cache.try_begin(4200));
     cache.probed(1,1,2,4200);
+    CHECK(cache.try_begin(4220));
+    cache.probed(0,1,50,4220,true);
+    CHECK(!cache.try_begin(4221)); // Still owned across probe -> private fill.
+    cache.filled(true);
+    CHECK(cache.try_begin(4222));
+    cache.finish(false,0);
+    cache.flush();CHECK(cache.persisted==blob.size());
     cache.close();
     cache.open(d,load,p,file);CHECK(!cache.expensive && !cache.missing);
     CHECK(cache.try_begin() && !cache.try_begin());

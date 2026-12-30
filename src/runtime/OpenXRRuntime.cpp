@@ -4376,7 +4376,7 @@ bool OpenXRRuntime::publish_rendered_pixels(const CameraRenderReceipt& r,const S
                     const auto file=std::filesystem::path(m_simulator_stop_file).parent_path()/
                         ("atlas-"+std::to_string(r.pair)+"-"+std::to_string(r.eye)+"-"+
                          std::to_string(r.width)+"x"+std::to_string(r.height)+".raw");
-                    std::ofstream(file,std::ios::binary).write(reinterpret_cast<const char*>(pixels),bytes);
+                    m_atlas_exports.enqueue(file,pixels,bytes);
                 } catch(...) {} // Optional comparison data, never required for presentation.
             }
             eye.sampled=std::min(bytes,eye.sample.size());
@@ -4650,6 +4650,16 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" entryGapUs="<<o.entry_gap_us<<" admissionUs="<<o.admission_us<<" warmReturns="<<o.warm_returns
        <<" gameCompileUs="<<native_timing::game.take()<<" packedCompileUs="<<native_timing::packed.take()
        <<" mvCompileUs="<<native_timing::multiview.take()
+       <<" workerCompileUs="<<native_timing::worker.take()<<" firstBindUs="<<native_timing::firstBind.take()
+       <<" prepQueued="<<native_timing::queued.exchange(0)<<" prepShared="<<native_timing::coalesced.exchange(0)
+       <<" prepDone="<<native_timing::completed.exchange(0)<<" prepFailed="<<native_timing::failed.exchange(0)
+       <<" bindClaimed="<<native_timing::claimed.exchange(0)<<" bindJoined="<<native_timing::joined.exchange(0)
+       <<" bindReady="<<native_timing::ready.exchange(0)<<" prepNoPass="<<native_timing::noPass.exchange(0)
+       <<" prepNoLayout="<<native_timing::noLayout.exchange(0)<<" prepNoShader="<<native_timing::noModule.exchange(0)
+       <<" prepSync="<<native_timing::otherSync.exchange(0)
+       <<" prepHelpers="<<native_timing::helpers.exchange(0)<<" prepSlow="<<native_timing::slow.exchange(0)
+       <<" prepHit="<<native_timing::hits.exchange(0)<<" prepMiss="<<native_timing::misses.exchange(0)
+       <<" prepFill="<<native_timing::fills.exchange(0)<<" prepBypass="<<native_timing::bypasses.exchange(0)
        <<" monitorIsolated="<<m_gap_isolated.exchange(0)<<" monitorBridge="<<m_gap_bridge.exchange(0)
        <<" busyBegin="<<m_stock_busy_begin.exchange(0)<<" busyClaim="<<m_stock_busy_claim.exchange(0)
        <<" beginRetry="<<m_stock_begin_retries.exchange(0)<<" beginAcquired="<<m_stock_begin_acquired.exchange(0)
@@ -4717,6 +4727,8 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" mirrorExcluded="<<o.mirror_exclusions
        <<" effectExcluded="<<o.effect_exclusions
        <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits
+       <<" gpuWaitUs="<<o.gpu_wait_us<<" gpuTimeouts="<<o.gpu_timeouts
+       <<" tailDeferrals="<<o.tail_deferrals
        <<" motionPairs="<<o.motion_pairs<<" contrastPairs="<<o.contrast_pairs;
     // Approximate process usage, not free VRAM or the game's draw time.
     // Poll once per telemetry interval; no extra submission or fence wait.
@@ -4808,8 +4820,17 @@ VkResult OpenXRRuntime::stock_copy_status_locked(const StockReadback& slot,int p
     if(single && !m_legacy_pacing && !m_delivery_monitor.fence_calibrated()) return ready;
     // A Native or Mono frame finishes on its only producer. A GPU lane no longer
     // needs to reserve time for the CPU's full image copy after that fence.
-    const auto tail=slot.gpu_copy && m_legacy_pacing ? 2500us : m_delivery_monitor.assist_start(start);
-    if(!m_stock_fence_assist.available(start,slot.queued,slot.serial,slack,tail,slot.gpu_copy) ||
+    auto tail=slot.gpu_copy && m_legacy_pacing ? 2500us : m_delivery_monitor.assist_start(start);
+    if(single && !m_legacy_pacing) {
+        const auto calibrated=m_delivery_monitor.single_assist(start,slack);
+        if(start-slot.queued<calibrated &&
+           m_stock_fence_assist.available(start,slot.queued,slot.serial,slack,tail,true))
+            ++m_stock_outcomes.tail_deferrals;
+        tail=calibrated;
+    }
+    const bool steady=single && !m_legacy_pacing && !m_delivery_monitor.pressure(start) &&
+        !m_delivery_monitor.late_queue(start);
+    if(!m_stock_fence_assist.available(start,slot.queued,slot.serial,slack,tail,slot.gpu_copy,steady) ||
         slack<=m_stock_delivery_budget.guard(m_private_schedule->state.predictedDisplayPeriod)+1ms ||
         !readback_receipt_current(*slot.receipt)) return ready;
 
@@ -4825,7 +4846,11 @@ VkResult OpenXRRuntime::stock_copy_status_locked(const StockReadback& slot,int p
     transfers.lock();
     auto& o=m_stock_outcomes;
     ++o.fence_naps;
-    if(slot.gpu_copy) {++o.gpu_naps;o.gpu_hits+=result==VK_SUCCESS;}
+    if(slot.gpu_copy) {
+        ++o.gpu_naps;o.gpu_hits+=result==VK_SUCCESS;
+        o.gpu_timeouts+=result==VK_TIMEOUT;
+        o.gpu_wait_us+=duration_cast<microseconds>(elapsed).count();
+    }
     o.max_nap_us=std::max<uint64_t>(o.max_nap_us,duration_cast<microseconds>(elapsed).count());
     if(result==VK_SUCCESS) ++o.fence_hits;
     // Back off for slow wakes without turning the rest of the session
@@ -7513,6 +7538,10 @@ void OpenXRRuntime::shutdown_runtime_locked() {
     m_display_clock={XR_TYPE_FRAME_STATE};
     m_stock_delivery_budget={};
     m_display_observed={};
+    const auto exports=m_atlas_exports.close();
+    if(exports.saved || exports.failed || exports.skipped)
+        log::write(log::Level::Info,"Simulator atlas exports: saved="+std::to_string(exports.saved)+
+            " failed="+std::to_string(exports.failed)+" skipped="+std::to_string(exports.skipped));
     m_simulator_stop_file.clear();
     m_clipped_samples=0;
     m_simulator_stop_signal.reset();

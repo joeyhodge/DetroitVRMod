@@ -209,6 +209,8 @@ Quality and Ultra are experimental. Only compatible geometry batches use multivi
 It does not increase per-eye resolution. Leave it unchecked for regular Native.
 See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
 pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
+The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native
+compiler worker, first-bind checks, resolution filter and GPU waits.
 
 Both paths use [r146 lighting stabilization](docs/Native-r146.md) to correct
 the scissor bounds of supported reflection passes and smooth small brightness changes on low-detail

@@ -664,6 +664,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&bar,0,nullptr,0,nullptr);
         resolve.record(xr.cb,{host,{}},{},true,job,direct,false,hud);
         CHECK(resolve.fx_dispatched==(fx && job.reuse));
+        CHECK(resolve.fx_row==(fx && job.reuse && horizontal));
         VkBufferCopy copy{0,0,8*outPixels};
         vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&copy);
         bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;

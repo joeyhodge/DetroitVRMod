@@ -61,11 +61,11 @@ struct WarmPipelines {
     }
     template<class Api> VkPipeline complete(const Api& api,VkDevice device,VkResult status,
             const VkGraphicsPipelineCreateInfo& native,const VkGraphicsPipelineCreateInfo* paired,
-            VkPipeline& stereo) noexcept {
+            VkPipeline& stereo,VkPipelineCache fill={}) noexcept {
         // If both are missing the caller uses the usual batched compiler.
         if(status==VK_PIPELINE_COMPILE_REQUIRED && ready==1 && paired) {
             const unsigned missing=out[0] ? 1u:0u;
-            status=api.CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,missing ? paired:&native,nullptr,&out[missing]);
+            status=api.CreateGraphicsPipelines(device,fill,1,missing ? paired:&native,nullptr,&out[missing]);
         }
         if(!out[0] || status==VK_ERROR_DEVICE_LOST) {
             for(auto p:out) if(p) api.DestroyPipeline(device,p,nullptr);

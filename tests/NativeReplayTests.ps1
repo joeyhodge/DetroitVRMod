@@ -20,6 +20,14 @@ try {
     $left='Stock XR interval ms=2000 panels=0 newAfrPairs=106 flickerL=1 flickerR=0'
     $right=$left.Replace('flickerL=1 flickerR=0','flickerL=0 flickerR=3')
     $four=@($right)*4
+    $prepared=Inspect ($base+@('Native atlas pipelines: warmReady=4 needsCompile=0 over10ms=1',
+        'Stock XR interval ms=2000 panels=1 prepQueued=9 prepDone=8 prepShared=3 prepHit=8 prepMiss=2 prepSlow=1',
+        "$left bindReady=3 bindJoined=2 bindClaimed=1 prepDone=1 workerCompileUs=72000 firstBindUs=11300 gpuWaitUs=7050 gpuHits=2 gpuNaps=8 prepHit=3 prepHelpers=1 prepSlow=2"))
+    if ($prepared.MaxWorkerMs -ne 72 -or $prepared.MaxFirstBindMs -ne 11.3 -or
+        $prepared.FirstReady -ne 3 -or $prepared.Built -ne 9 -or $prepared.Duplicates -ne 3 -or
+        $prepared.WarmReady -ne 11 -or $prepared.NeedsCompile -ne 2 -or $prepared.SlowCompiles -ne 4 -or
+        $prepared.HelperStarts -ne 1 -or $prepared.GpuWaitMs -ne 7.05) {throw 'Pipeline wait accounting failed.'}
+    Inspect ($base+@('Stock XR interval ms=2000 panels=1 prepFailed=1',$left)) '*background pipeline*'
     $warm=Inspect ($base+@('Native pipeline cache: ready=1 prewarmBytes=32768',
         'Native atlas pipelines: privateCalls=52 defaultCalls=347 privateBackoff=1 over10ms=4 warmReady=32 needsCompile=26',
         'Native depth guard: samples=204 accepted=201 floorSamples=8 floorConfirmed=5 floorLifts=4',

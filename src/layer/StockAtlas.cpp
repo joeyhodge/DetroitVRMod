@@ -6,6 +6,8 @@
 #include "layer/StockGuidePool.hpp"
 #include "layer/StockPipelineCache.hpp"
 #include "layer/StockPipelineProbe.hpp"
+#include "layer/StockPipelineRecipe.hpp"
+#include "layer/StockPipelineWork.hpp"
 #include "common/QuanticShaderContract.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
@@ -25,7 +27,8 @@ constexpr unsigned vertexSlot=15,capacity=4096;
 #define ATLAS_API(X) X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) \
     X(FreeMemory) X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(CreateShaderModule) X(DestroyShaderModule) \
     X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) X(CmdSetScissor) X(CmdSetViewport) \
-    X(CmdBindVertexBuffers) X(CmdPipelineBarrier) X(CmdCopyImageToBuffer)
+    X(CmdBindVertexBuffers) X(CmdPipelineBarrier) X(CmdCopyImageToBuffer) \
+    X(CreatePipelineLayout) X(DestroyPipelineLayout) X(CreateRenderPass) X(DestroyRenderPass)
 struct Api {
 #define FIELD(fn) PFN_vk##fn fn{};
     ATLAS_API(FIELD)
@@ -38,12 +41,15 @@ struct Api {
     }
 };
 #undef ATLAS_API
-struct Pass {bool z{};uint32_t colors{};};
+struct Pass {bool z{};uint32_t colors{};VkRenderPass sibling{};};
+struct Compiler;
+Compiler* compiler{};
+void stop_compiler() noexcept;
 PipelineCache pipelineCache;
 struct Program {
     VkPipeline original{},alternate{};
     mv::Program multiview{};
-    bool depth{},color{},blend{},cloth{};
+    bool depth{},color{},blend{},cloth{},scheduled{},published{};
     LightProgram light{};
     PortalRead portal{};
     PortalWrite writer{};
@@ -130,6 +136,7 @@ struct State {
         }
     }
     void dispose(const Program& p) noexcept {
+        if(p.scheduled) return; // Private handles owned by a shared compilation.
         if(p.alternate) api.DestroyPipeline(device,p.alternate,nullptr);
         if(p.multiview.handle) api.DestroyPipeline(device,p.multiview.handle,nullptr);
     }
@@ -139,6 +146,7 @@ std::atomic_bool acquireGuides{};
 std::mutex gate;
 void clear() {
     auto& s=state;
+    stop_compiler();
     pipelineCache.close();
     acquireGuides=false;
     for(auto& entry:s.guides.entries) s.guides.free(s.api,s.device,entry);
@@ -184,7 +192,7 @@ bool setup(const DeviceState& dev) {
 }
 
 VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Variant& vertex,const Variant* fragment,
-                 mv::Program* paired=nullptr,const Variant* stereo=nullptr) {
+                 mv::Program* paired=nullptr,const Variant* stereo=nullptr,bool worker=false) {
     const auto* input=src.pVertexInputState;
     const auto* viewport=src.pViewportState;
     const auto* dyn=src.pDynamicState;
@@ -247,6 +255,8 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
     using CompileClock=std::chrono::steady_clock;
     const auto compile=[&](const VkGraphicsPipelineCreateInfo* both) {
         auto cache=pipelineCache.try_begin();
+        if(!cache) ++native_timing::bypasses;
+        bool filling=false;
         const auto begin=CompileClock::now();
         const auto us=[&] {
             return std::chrono::duration_cast<std::chrono::microseconds>(CompileClock::now()-begin).count();
@@ -254,20 +264,33 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
         if(cache && pipelineCache.onlyReady) {
             WarmPipelines warm;
             const auto status=warm.probe(s.api,s.device,cache,ci,both);
-            pipelineCache.probed(warm.ready,both ? 2u:1u,us());
+            const auto requested=both ? 2u:1u;
+            native_timing::hits+=warm.ready;
+            native_timing::misses+=requested-warm.ready;
+            filling=worker && status==VK_PIPELINE_COMPILE_REQUIRED && warm.ready<requested;
+            pipelineCache.probed(warm.ready,requested,us(),GetTickCount64(),filling,worker);
             if(warm.ready || status!=VK_PIPELINE_COMPILE_REQUIRED) {
                 VkPipeline unused{};
-                result=warm.complete(s.api,s.device,status,ci,both,both ? paired->handle:unused);
+                result=warm.complete(s.api,s.device,status,ci,both,both ? paired->handle:unused,
+                                     filling ? cache : VK_NULL_HANDLE);
+                if(filling) {
+                    const bool ok=result && (!both || paired->handle);
+                    native_timing::fills+=unsigned(ok);
+                    pipelineCache.filled(ok);
+                }
                 return;
             }
-            cache={};
+            if(!filling) cache={};
         }
         if(both) result=mv::create_pair(s.api,s.device,ci,*both,paired->handle,cache);
         else if(s.api.CreateGraphicsPipelines(s.device,cache,1,&ci,nullptr,&result)!=VK_SUCCESS) {
             if(result) s.api.DestroyPipeline(s.device,result,nullptr);
             result={};
         }
-        if(cache) pipelineCache.finish(bool(result),us());
+        if(filling) {
+            if(result) native_timing::fills+=1u+unsigned(both && paired->handle);
+            pipelineCache.filled(bool(result));
+        } else if(cache) pipelineCache.finish(bool(result),us());
     };
     if(viewModule) {
         auto doubleViewport=*viewport;
@@ -288,6 +311,146 @@ VkPipeline clone(const VkGraphicsPipelineCreateInfo& src,uint32_t vs,const Varia
     s.api.DestroyShaderModule(s.device,module,nullptr);
     return result;
 }
+
+struct Job {
+    prewarm::Once once;
+    std::unique_ptr<prewarm::Recipe> recipe;
+    std::shared_ptr<const prewarm::Layout> layout;
+    std::shared_ptr<const Variant> vertex,pixel,stereo;
+    unsigned vs{};
+    VkRenderPass paired{};
+    VkPipeline result{},both{};
+
+    ~Job() {
+        if(result) state.api.DestroyPipeline(state.device,result,nullptr);
+        if(both) state.api.DestroyPipeline(state.device,both,nullptr);
+    }
+    prewarm::Start run(bool demand) noexcept {
+        using Clock=std::chrono::steady_clock;
+        const auto start=Clock::now();
+        const auto status=once.run(demand,[&]() noexcept {
+            mv::Program views{};
+            views.pass=paired;
+            result=clone(recipe->info,vs,*vertex,pixel.get(),&views,stereo.get(),!demand);
+            both=views.handle;
+            layout=std::move(recipe->layout);
+            vertex.reset();pixel.reset();stereo.reset();recipe.reset();
+            const auto elapsed=Clock::now()-start;
+            if(!demand) native_timing::worker.record(elapsed);
+            if(elapsed>=std::chrono::milliseconds(10)) ++native_timing::slow;
+            if(result) ++native_timing::completed;
+            else ++native_timing::failed;
+        });
+        if(demand) {
+            native_timing::firstBind.record(Clock::now()-start,1);
+            if(status==prewarm::Start::Demand) ++native_timing::claimed;
+            else if(status==prewarm::Start::Joined) ++native_timing::joined;
+            else ++native_timing::ready;
+        }
+        return status;
+    }
+};
+
+// Registry operations hold gate. Only Job::run and final resource releases
+// happen on the workers. No original handles or app pointers cross that line.
+struct Compiler {
+    struct Module {uint64_t id{};std::shared_ptr<const Variant> pixel;};
+    uint64_t next{};
+    std::atomic_size_t bytes{};
+    std::unordered_map<VkShaderModule,Module> modules;
+    std::unordered_map<VkPipelineLayout,std::shared_ptr<prewarm::Layout>> layouts;
+    prewarm::PassPool passes;
+    std::unordered_map<VkPipeline,std::shared_ptr<Job>> jobs;
+    std::unordered_map<std::string,std::weak_ptr<Job>> index;
+    prewarm::Queue<Job> queue{2};
+
+    void remember(VkShaderModule h,const VkShaderModuleCreateInfo* ci,bool vertex) noexcept try {
+        modules.erase(h);
+        if(!ci || ci->flags || ci->pNext || !ci->pCode || ci->codeSize%4) return;
+        if(vertex) {modules[h].id=++next;return;}
+        // Retain only ordinary fragment modules, up to a fixed resident
+        // budget (including shaders queued after their original was freed).
+        const size_t size=ci->codeSize;
+        if(size<24 || size>(512u<<10) || bytes.load()+size>(96u<<20)) return;
+        const auto* code=ci->pCode;
+        if(code[0]!=0x07230203) return;
+        for(size_t i=5;i<size/4;) {
+            const unsigned words=code[i]>>16;
+            if(!words || words>size/4-i) return;
+            if((code[i]&65535)==15 && words>=4 && code[i+1]==4) { // OpEntryPoint Fragment
+                auto v=std::make_unique<Variant>();
+                v->code.assign(code,code+size/4);
+                bytes+=size;
+                std::shared_ptr<const Variant> keep(v.release(),[this,size](const Variant* p){
+                    delete p;bytes-=size;
+                });
+                modules[h]={++next,std::move(keep)};
+                return;
+            }
+            i+=words;
+        }
+    } catch(...) {}
+
+    bool schedule(Program prog,const VkGraphicsPipelineCreateInfo& ci,unsigned vs,
+                  const std::shared_ptr<const Variant>& vertex,
+                  const std::shared_ptr<const Variant>& stereo) noexcept try {
+        const auto pass=state.passes.find(ci.renderPass);
+        if(pass==state.passes.end() || !pass->second.sibling) {++native_timing::noPass;return false;}
+        const auto l=layouts.find(ci.layout);
+        if(l==layouts.end()) {++native_timing::noLayout;return false;}
+        const auto v=modules.find(ci.pStages[vs].module);
+        const auto f=ci.stageCount==2 ? modules.find(ci.pStages[1-vs].module) : modules.end();
+        if(v==modules.end() || (ci.stageCount==2 && (f==modules.end() || !f->second.pixel))) {
+            ++native_timing::noModule;return false;
+        }
+        auto recipe=std::make_unique<prewarm::Recipe>();
+        if(!recipe->capture(ci,vs,pass->second.colors,l->second,pass->second.sibling)) {
+            ++native_timing::otherSync;return false;
+        }
+        auto key=recipe->key(v->second.id,f==modules.end()?0:f->second.id,prog.multiview.pass);
+        std::shared_ptr<Job> task;
+        if(auto i=index.find(key);i!=index.end()) task=i->second.lock();
+        const bool shared=bool(task);
+        if(!task) {
+            task=std::make_shared<Job>();
+            task->recipe=std::move(recipe);
+            task->vs=vs;
+            task->vertex=vertex;
+            if(f!=modules.end()) task->pixel=f->second.pixel;
+            task->paired=prog.multiview.pass;
+            if(task->paired) task->stereo=stereo;
+            if(index.size()>=16384) index.clear(); // jobs owns every live result
+            index[std::move(key)]=task;
+        }
+        prog.scheduled=true;
+        if(!jobs.emplace(prog.original,task).second) return false;
+        try {
+            if(!state.programs.emplace(prog.original,prog).second) {jobs.erase(prog.original);return false;}
+        } catch(...) {jobs.erase(prog.original);throw;}
+        // Never put an idle delay in front of a possible first bind. Back
+        // off the helper instead while Detroit is creating its own pipelines.
+        const auto backlog=native_timing::originals.load() ? 32u : 8u;
+        bool helper=false;
+        if(!shared && !queue.submit(task,backlog,&helper)) {
+            state.programs.erase(prog.original);
+            jobs.erase(prog.original);
+            ++native_timing::otherSync;
+            return false;
+        }
+        if(helper) ++native_timing::helpers;
+        if(shared) ++native_timing::coalesced;
+        else ++native_timing::queued;
+        return true;
+    } catch(...) {return false;}
+};
+void stop_compiler() noexcept {
+    if(!compiler) return;
+    compiler->queue.stop();
+    compiler->jobs.clear();
+    compiler->passes.close(state.api,state.device);
+    delete compiler;
+    compiler=nullptr;
+}
 } // namespace
 
 void open(const DeviceState& dev,PFN_vkGetPhysicalDeviceProperties properties,bool useProbe) noexcept try {
@@ -299,6 +462,9 @@ void open(const DeviceState& dev,PFN_vkGetPhysicalDeviceProperties properties,bo
         return;
     }
     log::write(log::Level::Info,"Native atlas: private vertex stream ready; scenePercent="+std::to_string(state.scenePercent));
+    wchar_t opt[2]{};
+    if(GetEnvironmentVariableW(L"DETROITVR_PIPELINE_WORKERS",opt,2)!=1 || opt[0]!=L'0')
+        compiler=new(std::nothrow) Compiler;
     if(properties && dev.physical_device) {
         VkPhysicalDeviceProperties p{};
         properties(dev.physical_device,&p);
@@ -306,7 +472,7 @@ void open(const DeviceState& dev,PFN_vkGetPhysicalDeviceProperties properties,bo
         wchar_t root[MAX_PATH]{};
         const auto n=GetEnvironmentVariableW(L"LOCALAPPDATA",root,MAX_PATH);
         if(n && n<MAX_PATH && std::filesystem::path(root).is_absolute())
-            path=std::filesystem::path(root)/L"DetroitVR"/L"Cache"/L"native-v1.cache";
+            path=std::filesystem::path(root)/L"DetroitVR"/L"Cache"/L"native-v2.cache";
         pipelineCache.open(dev.device,dev.next_get_device_proc_addr,p,std::move(path));
         pipelineCache.onlyReady=useProbe && pipelineCache.loaded;
         log::write(log::Level::Info,"Native pipeline cache: ready="+std::to_string(bool(pipelineCache.handle))+
@@ -320,6 +486,20 @@ void shutdown(VkDevice d) noexcept {
         depth_guard.reset();clear();
     }
 }
+void layout(VkDevice d,VkPipelineLayout h,const VkPipelineLayoutCreateInfo* ci) noexcept try {
+    std::scoped_lock guard(gate);
+    if(!compiler || d!=state.device) return;
+    compiler->layouts.erase(h);
+    if(!ci || ci->pNext || ci->flags || compiler->layouts.size()>=4096) return;
+    auto pin=std::make_shared<prewarm::Layout>();
+    pin->id=++compiler->next;
+    pin->device=d;
+    pin->destroy=state.api.DestroyPipelineLayout;
+    VkPipelineLayout copy{};
+    if(state.api.CreatePipelineLayout(d,ci,nullptr,&copy)!=VK_SUCCESS) return;
+    pin->handle=copy;
+    compiler->layouts[h]=std::move(pin);
+} catch(...) {}
 void pass(VkDevice d,VkRenderPass h,const VkRenderPassCreateInfo* p) noexcept try {
     std::scoped_lock guard(gate);
     if(d!=state.device) return;
@@ -330,6 +510,7 @@ void pass(VkDevice d,VkRenderPass h,const VkRenderPassCreateInfo* p) noexcept tr
     if(!z || z->attachment>=p->attachmentCount || p->pAttachments[z->attachment].format!=VK_FORMAT_D32_SFLOAT_S8_UINT) return;
     state.passes[h]={true,sub.colorAttachmentCount};
     ++state.depthPasses;
+    if(compiler) state.passes[h].sibling=compiler->passes.pin(state.api,d,*p);
 } catch(...) {}
 void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) noexcept try {
     auto guide=QuanticMotionShader::Unknown;
@@ -351,6 +532,7 @@ void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) no
     }
     std::scoped_lock guard(gate);
     if(d!=state.device) return;
+    if(compiler) compiler->remember(h,info,v && v->light==LightProgram::None);
     if(v) {state.variants[h]=std::move(v);++state.modules;}
     else state.variants.erase(h);
     if(guide==QuanticMotionShader::VelocityReprojection) state.velocityModules.insert(h); else state.velocityModules.erase(h);
@@ -365,6 +547,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     auto& s=state;
     if(d!=s.device) return;
     if(auto node=s.programs.extract(h);node) s.dispose(node.mapped());
+    if(compiler) compiler->jobs.erase(h);
     s.velocityPrograms.erase(h);
     s.rawDepthPrograms.erase(h);
     if(!p || !p->pStages) return;
@@ -443,6 +626,11 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     const auto start=Clock::now();
     if(pair && !fragment && !prog.blend && prog.light==LightProgram::None)
         prog.multiview=mv::candidate(*p);
+    if(prog.light==LightProgram::None && !fragment) {
+        guard.lock();
+        if(compiler && compiler->schedule(prog,*p,vs,vertex,pair)) return;
+        guard.unlock();
+    }
     prog.alternate=clone(*p,vs,*vertex,fragment.get(),&prog.multiview,pair.get());
 
     // Never lose stereo placement just because an optional coverage shader
@@ -551,7 +739,23 @@ void stencil(VkCommandBuffer cb,VkDynamicState which,VkStencilFaceFlags faces,ui
     if(auto it=state.recordings.find(cb);it!=state.recordings.end()) it->second.stencil.set(which,faces,value);
 }
 void bind(VkCommandBuffer cb,VkPipeline p) noexcept {
-    std::scoped_lock guard(gate);
+    std::unique_lock guard(gate);
+    if(compiler) {
+        const auto it=state.programs.find(p);
+        if(it!=state.programs.end() && it->second.scheduled && !it->second.published) {
+            auto job=compiler->jobs.find(p)->second;
+            guard.unlock();
+            job->run(true);
+            guard.lock();
+            const auto owner=compiler->jobs.find(p);
+            if(owner!=compiler->jobs.end() && owner->second==job) {
+                auto& prog=state.programs.find(p)->second;
+                prog.alternate=job->result;
+                prog.multiview.handle=job->both;
+                prog.published=true;
+            }
+        }
+    }
     if(auto i=state.recordings.find(cb);i!=state.recordings.end()) {
         const auto it=state.programs.find(p);
         i->second.p=it==state.programs.end() ? Program{} : it->second;

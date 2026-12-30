@@ -27,6 +27,9 @@ vec3 LoadPreparedInputColor(ivec2 p) {return RGBToYCoCg(tap(p).rgb);}
 // scanline. Keep AMD's weights, rectification and accumulation without
 // filtering two extra rows into thin lines at the source height.
 layout(constant_id=0) const bool horizontalFx=false;
+// Three packed samples from this invocation's monotone cubic footprint.
+// Specialization removes this state from the two-axis pipeline.
+uvec3 rowTaps;
 vec4 upsampleRow(AccumulationPassCommonParams params,inout RectificationBox box,float reactive) {
     float center=params.fHrUv.x*float(size.x);
     int x=int(floor(center));
@@ -37,7 +40,7 @@ vec4 upsampleRow(AccumulationPassCommonParams params,inout RectificationBox box,
     for(int i=-1;i<=1;++i) {
         int col=x+i;
         float delta=float(col)+.5-center;
-        vec3 c=LoadPreparedInputColor(ivec2(col,params.iPxHrPos.y));
+        vec3 c=RGBToYCoCg(unpackUnorm4x8(rowTaps[i+1]).rgb);
         RectificationBoxAddSample(i==-1,box,c,exp(curve*delta*delta));
         if(col>=0 && col<size.x) sum+=vec4(c,1.)*GetUpsampleLanczosWeight(vec2(delta,0.),bias);
     }

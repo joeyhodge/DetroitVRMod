@@ -54,7 +54,8 @@ vec4 spatial(vec2 uv,bool text,out vec3 lo,out vec3 hi,out bool sameCoverage) {
     bool oneRow=FIXED_ROW || (s.reserved==0 && s.dh==s.height && s.dw>s.width);
     if(oneRow) {p.y=int(gl_GlobalInvocationID.y);f.y=0.;}
     const ivec2 x=ivec2(1,0),y=ivec2(0,1);
-    vec4 a=tap(p),b=tap(p+x),c=tap(p+y),d=tap(p+x+y);
+    uint left=pixels[at(p)],right=pixels[at(p+x)];
+    vec4 a=unpackUnorm4x8(left),b=unpackUnorm4x8(right),c=tap(p+y),d=tap(p+x+y);
     // Detroit's depth and motion describe the opaque surface behind a
     // particle. A filtered alpha of 1 at the silhouette isn't sufficient.
     sameCoverage=all(equal(vec3(a.a),vec3(b.a,c.a,d.a)));
@@ -64,7 +65,14 @@ vec4 spatial(vec2 uv,bool text,out vec3 lo,out vec3 hi,out bool sameCoverage) {
     if(text || (s.reserved==0 && all(equal(size,ivec2(s.dw,s.dh))))) return r;
     float gain=s.clarity==2 ? .75 : s.clarity==3 ? 1.25 : 1.;
     if(oneRow) {
-        vec3 dx=slope(tap(p-x).rgb,a.rgb,b.rgb,tap(p+2*x).rgb,f.x);
+        uint before=pixels[at(p-x)],after=pixels[at(p+2*x)];
+#ifdef DVR_FIDELITYFX
+        // floor(center) is either p.x or p.x+1. Select before clamping;
+        // at() clamps each sample independently inside the active eye.
+        if(horizontalFx) rowTaps=int(floor(uv.x*float(size.x)))==p.x
+            ? uvec3(before,left,right) : uvec3(left,right,after);
+#endif
+        vec3 dx=slope(unpackUnorm4x8(before).rgb,a.rgb,b.rgb,unpackUnorm4x8(after).rgb,f.x);
         return vec4(clamp(r.rgb+gain*dx,lo,hi),r.a);
     }
     vec3 dx=slope(mix(tap(p-x),tap(p-x+y),f.y).rgb,mix(a,c,f.y).rgb,
@@ -103,7 +111,8 @@ vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
     // partially covered sprites, or highlights crossing a silhouette.
     if((now.a>.002 && now.a<.998) || covered(uv,s.hud[eye]) || covered(uv,s.mirror[eye]) ||
        (peak(hi)>.88 && peak(hi-lo)>.18)) return now.rgb;
-    float depth=uintBitsToFloat(pixels[s.stride+at(p)]);
+    uint centerIndex=at(p);
+    float depth=uintBitsToFloat(pixels[s.stride+centerIndex]);
     if(!(depth>0. && depth<1.)) return now.rgb;
     vec2 centre=(vec2(p)+.5)/vec2(size);
     vec4 clip=previous[eye]*vec4(centre*2.-1.,depth,1.);
@@ -112,11 +121,12 @@ vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
     vec2 velocity=centre-(oldNdc.xy*.5+.5);
     if(!(oldNdc.z>0. && oldNdc.z<1.) || !(dot(velocity,velocity)<.025)) return now.rgb;
     float confidence=1.;
+    vec2 centerMotion=vec2(0.);
     if(s.guidance==2) {
         // Detroit's velocity pass can contain flat camera motion. It is
         // never allowed to redirect the other eye or drag a moving model.
-        vec2 engine=unpackHalf2x16(pixels[2*s.stride+at(p)]);
-        vec2 err=abs(engine-velocity)*vec2(size);
+        centerMotion=unpackHalf2x16(pixels[2*s.stride+centerIndex]);
+        vec2 err=abs(centerMotion-velocity)*vec2(size);
         if(!(max(err.x,err.y)<1.5)) return now.rgb;
         confidence=1.-smoothstep(.45,1.5,max(err.x,err.y));
     }
@@ -140,9 +150,9 @@ vec3 accumulate(vec2 uv,ivec2 p,vec4 now,vec3 lo,vec3 hi) {
         // Dampen thin, independently moving features, not distant texture
         // merely because its colors are high contrast.
         ivec2 a=ivec2(floor(uv*vec2(size)-.5));
-        vec2 centerMotion=unpackHalf2x16(pixels[2*s.stride+at(p)]);
         for(int y=0;y<2;y++) for(int x=0;x<2;x++) {
             uint n=at(a+ivec2(x,y));
+            if(n==centerIndex) continue; // Already validated, including edge duplicates.
             if(!sameDepth(uintBitsToFloat(pixels[s.stride+n]),depth)) return now.rgb;
             vec2 drift=(unpackHalf2x16(pixels[2*s.stride+n])-centerMotion)*vec2(size);
             if(!(dot(drift,drift)<1.)) return now.rgb;

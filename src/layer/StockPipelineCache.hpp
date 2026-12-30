@@ -106,7 +106,11 @@ public:
         if(!create || !get || !destroy) return;
         device=d;properties=props;path=std::move(file);
         std::vector<uint8_t> seed;
-        if(!path.empty()) try {seed=PipelineSeed::load(path,properties);} catch(...) {}
+        if(!path.empty()) try {
+            seed=PipelineSeed::load(path,properties);
+            if(seed.empty() && path.filename()==L"native-v2.cache")
+                seed=PipelineSeed::load(path.parent_path()/L"native-v1.cache",properties);
+        } catch(...) {}
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         ci.initialDataSize=seed.size();ci.pInitialData=seed.empty()?nullptr:seed.data();
         VkPipelineCache created{};
@@ -132,13 +136,17 @@ public:
         }
         return handle;
     }
-    void probed(unsigned hits,unsigned requested,uint64_t us,uint64_t now=GetTickCount64()) noexcept {
+    // A miss on the worker that acquired busy may populate this same cache.
+    // The caller then owns busy through filled(); render threads still bypass.
+    void probed(unsigned hits,unsigned requested,uint64_t us,uint64_t now=GetTickCount64(),
+                bool filling=false,bool background=false) noexcept {
         ready+=hits;
         missing+=requested-hits;
         consecutiveMisses=hits ? 0 : consecutiveMisses+1;
-        // A hit can be preempted by another driver worker. Isolated outliers
-        // shouldn't disable every future chapter's ready pipelines.
-        if(us>=4000) stalls+=4;
+        // A background hit includes time spent waiting on unrelated driver
+        // work. Don't drop a warm cache for two seconds on that evidence.
+        // Foreground stalls and sustained misses still trip the breaker.
+        if(us>=4000 && !(background && hits==requested)) stalls+=4;
         else if(stalls) --stalls;
         if(consecutiveMisses>=64 || stalls>=20) {
             retryAfter=now+2000;
@@ -146,6 +154,11 @@ public:
             ++cooldowns;
         }
         ++serviced;
+        if(filling) return;
+        busy.clear();
+    }
+    void filled(bool success) noexcept {
+        if(success) used();
         busy.clear();
     }
     void finish(bool success,uint64_t us) noexcept {
