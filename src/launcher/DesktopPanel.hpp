@@ -653,14 +653,6 @@ struct Panel {
         ui::EndDisabled();
         if(app.task==Task::EpicInventory) hint("Epic inventory only. This does not switch the game used for VR.");
         if(!app.output.empty()) {
-            const auto block=launch_script_block(app.output);
-            if(block!=ScriptBlock::None) {
-                if(block==ScriptBlock::Unsigned) {
-                    hint("Only for a verified, trusted download: right-click Launch.ps1 in the package folder, then Properties > Unblock > Apply. Retry the check.");
-                    if(ui::Button("Open package folder")) app.open(app.root);
-                }
-                hint("If policy requires signed scripts or disallows scripts, use an approved package or ask your administrator. No headset was tested.");
-            }
             ui::PushTextWrapPos(0);ui::TextUnformatted(app.output.c_str());ui::PopTextWrapPos();
         }
     }

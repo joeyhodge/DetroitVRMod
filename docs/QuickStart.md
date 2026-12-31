@@ -8,7 +8,7 @@
 <li>Start <strong>Detroit: Become Human</strong> from Steam or Epic without DetroitVR. Wait for shader compilation to finish and the main menu to appear. This can take several minutes.</li>
 <li>In Detroit's video settings, turn <strong>HDR off</strong>. For a first test, try a 1920 &times; 1080 window at 100% resolution scaling.</li>
 <li>Quit Detroit through its menu. Leave the store client open and signed in. Remove any old capture or simulator commands you added to the game's launch options.</li>
-<li>Extract the <strong>compiled DetroitVR ZIP</strong> to a new writable folder. Keep the launcher, scripts and <code>layers</code> folder together. Don't copy anything into the game folder. GitHub's source ZIP does not contain the launcher.</li>
+<li>Extract the <strong>compiled DetroitVR ZIP</strong> to a new writable folder. Keep both launcher executables, the base profile and <code>layers</code> folder together. Don't copy anything into the game folder. GitHub's source ZIP does not contain the launcher.</li>
 </ol>
 
 <h2>2. Connect your headset</h2>
@@ -67,6 +67,6 @@
 
 <h2>If something goes wrong</h2>
 
-<p>If detection stops at an unsigned <code>Launch.ps1</code> message, Windows stopped the script before it checked the headset. Only for a verified, trusted download and where permitted, use the file's <strong>Properties &gt; Unblock &gt; Apply</strong> if offered. Don't weaken system policy.</p>
+<p>Start <strong>DetroitVRLauncher.exe</strong> normally, not as administrator. Keep <code>DetroitVRSession.exe</code> beside it. No PowerShell or policy changes are needed. If an older shortcut asks about a script, open the launcher from the newly extracted folder instead. Use only a verified package.</p>
 
 <p>For a black headset, check Detroit's HDR setting and try <strong>Game filters</strong> under Graphics &gt; Distance detail. For help, include the chapter, headset, runtime, renderer and latest <code>runs\...\detroitvr.log</code> from the launcher folder. See <a href="DetroitVRStockProfiles.md">Controls and settings</a> for more options.</p>

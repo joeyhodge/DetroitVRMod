@@ -40,7 +40,7 @@ if (!$Revision) {
 }
 $root=(Get-Item -LiteralPath $Bin).FullName
 $files=@(
-    'DetroitVRLauncher.exe','Launch.ps1','detroitvr.toml','Controls.md','THIRD_PARTY_NOTICES.md'
+    'DetroitVRLauncher.exe','DetroitVRSession.exe','detroitvr.toml','Controls.md','THIRD_PARTY_NOTICES.md'
     'layers/DetroitVRLayer.dll','layers/DetroitVRLayer.json','layers/openxr_loader.dll'
     'layers/DetroitVRHeadset.exe','layers/ImGui-LICENSE.txt','layers/OpenXR-LICENSE.txt'
 )
@@ -56,11 +56,33 @@ foreach ($file in $files) {
 $manifest=(Get-Content -LiteralPath "$root\layers\DetroitVRLayer.json" -Raw | ConvertFrom-Json).layer
 if ($manifest.name -cne 'VK_LAYER_DETROIT_VR' -or $manifest.library_path -cne '.\DetroitVRLayer.dll') {throw 'Invalid layer manifest'}
 $profile=Get-PackageHash "$root\detroitvr.toml"
-if (!(Select-String -LiteralPath "$root\Launch.ps1" -SimpleMatch $profile -Quiet)) {throw 'Base profile does not match launcher'}
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$dest=[IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)).FullName
 $series=(Get-Content -LiteralPath "$root\Series.txt" -Raw).Trim()
 if ($series -cnotmatch '^r[1-9][0-9]{2,4}$') {throw 'Invalid build series. Reconfigure the project.'}
+# Inspect the embedded pin without executing a binary from the input directory.
+$session=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$root\DetroitVRSession.exe"))
+if (!$session.Contains($profile.ToLowerInvariant())) {throw 'Base profile does not match launcher'}
+foreach ($app in $files -like '*.exe') {
+    $info=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $root $app))
+    if ($info.ProductVersion -cne $series -or $info.OriginalFilename -cne [IO.Path]::GetFileName($app)) {
+        throw "Mismatched launcher series or component: $app"
+    }
+}
+# MSVC source_location can retain an absolute build path even without a PDB.
+foreach ($file in $files -match '\.(exe|dll)$') {
+    $raw=[IO.File]::ReadAllBytes((Join-Path $root $file))
+    if ([Text.Encoding]::ASCII.GetString($raw) -match '[a-z]:[\\/]Users[\\/]' -or
+        [Text.Encoding]::Unicode.GetString($raw) -match '[a-z]:[\\/]Users[\\/]') {
+        Write-Warning "$file contains a Windows user directory. Rebuild from a neutral path before sharing."
+    }
+}
+foreach ($shortcut in $files -like '*.cmd') {
+    $body=[IO.File]::ReadAllText((Join-Path $root $shortcut))
+    if (!$body.Contains('"%~dp0DetroitVRSession.exe"') -or $body -match '(powershell|pwsh|\.ps1)') {
+        throw "Expected native session shortcut: $shortcut"
+    }
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$dest=[IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)).FullName
 $name="DetroitVR-$series-win64-"+$Revision.Substring(0,12)+'.zip'
 $target=Join-Path $dest $name
 $temp="$target.$([Guid]::NewGuid().ToString('N')).tmp"

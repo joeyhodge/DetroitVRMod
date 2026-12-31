@@ -58,7 +58,7 @@ the original developer workspace to compile it.
    3.24 or newer). Install the [Windows Vulkan SDK](https://vulkan.lunarg.com/sdk/home)
    with `glslangValidator` and `spirv-val`. Reopen the terminal after installation.
 2. Authenticate Git with the account that can read this private repository.
-   In PowerShell, in a short, writable local folder:
+   In a terminal, in a short, writable local folder:
 
    ```powershell
    git clone https://github.com/joeyhodge/DetroitVRMod.git
@@ -69,7 +69,7 @@ the original developer workspace to compile it.
    The first configure needs internet for pinned source dependencies. For a
    custom SDK path use `.\Build.cmd "D:\VulkanSDK\1.4.350.0\Bin"` instead.
    This builds **one** Release package in `build\bin`, including the Khronos
-   loader, graphical launcher and headset probe. Keep that directory together. Do not launch the source templates
+   loader, graphical launcher, session companion and headset probe. Keep that directory together. Do not launch the source templates
    inside `launcher`. No separate OpenXR SDK install is needed.
 3. For Epic, follow [the Epic steps](docs/StorefrontCheck.md) instead of steps 3-4.
    For Steam, install Detroit (App ID 1222140). Run it flat once to compile
@@ -79,16 +79,14 @@ the original developer workspace to compile it.
 4. From the project root run `.\build\bin\Start-OpenXR.cmd --check` to check
    game identity, package files and active runtime manifest **without starting
    Detroit or a headset session**. Then open `.\build\bin\DetroitVRLauncher.exe`.
-   Windows PowerShell 5.1 must be allowed to run local scripts. No administrator
-   rights, system-wide mod install or game directory changes are required.
+   Run it as a **normal user**. You do not need an administrator terminal,
+   a PowerShell execution-policy change, or a system-wide mod install.
 
-If **Detect headset** reports that `Launch.ps1` is not digitally signed,
-PowerShell stopped the script before it tested OpenXR. Verify the download
-and its source first. For a trusted package, right-click the extracted
-`Launch.ps1` > **Properties > Unblock > Apply** if offered, then retry.
-If policy requires a signature or prohibits scripts, use an approved
-package rather than changing system policy. See
-[Microsoft's PowerShell guidance](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/unblock-file?view=powershell-5.1).
+The r199 graphical launcher starts its native C++ companion,
+`DetroitVRSession.exe`, directly. Keep both executables, the profile and
+the layers folder together. Extract each update into a **new** writable
+folder, not over an older build. If a script prompt appears, check which
+folder or shortcut you opened. See [native launcher and release signing](docs/Native-r199.md).
 
 Choose **Steam / Automatic** or **Epic Games / Automatic**. If discovery
 fails, select **Browse** and choose the original `DetroitBecomeHuman.exe`.
@@ -222,12 +220,12 @@ Do not edit `detroitvr.toml` in the package to change renderers.
 
 ## Transfer and image options
 
-The renderer picker selects Native, Synced, AFR or Mono. Launch.ps1 also
+The renderer picker selects Native, Synced, AFR or Mono. The optional native console also
 accepts two independent, process-local switches, for example:
 
 ```powershell
-.\Launch.ps1 -Mode SteamVR -Stereo Native -Transfer Auto -Resolve Balanced
-.\Launch.ps1 -Mode WMR -Stereo Synced -Transfer Host -Resolve Off
+.\DetroitVRSession.exe -Mode SteamVR -Stereo Native -Transfer Auto -Resolve Balanced
+.\DetroitVRSession.exe -Mode WMR -Stereo Synced -Transfer Host -Resolve Off
 ```
 
 - `-Transfer Auto` tries Windows shared GPU buffers on matching Vulkan 1.1+

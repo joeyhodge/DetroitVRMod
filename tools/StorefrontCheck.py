@@ -353,8 +353,8 @@ def snapshot(root, store, modules, registered=False):
     check(before == inventory(root), "Files changed during snapshot; retry when install and game are idle")
     if registered:
         check(client == registration(root, store), "Store registration changed during snapshot")
-    launcher = (REPO / "launcher/Launch.ps1").read_text(encoding="utf-8")
-    expected = re.search(r"(?m)^\$expected='([A-Fa-f0-9]{64})'$", launcher)
+    identity = (REPO / "src/common/QuanticExecutableIdentity.hpp").read_text(encoding="ascii")
+    expected = re.search(r'kQuanticVerifiedSteamHash\s*=\s*"([A-Fa-f0-9]{64})"', identity)
     check(expected, "Cannot identify the pinned Steam executable in the launcher")
     return {
         "schema": SCHEMA, "store_label": store, "client": client,

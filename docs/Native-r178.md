@@ -38,8 +38,8 @@ is changed by these filters.
 ## Simulator comparison
 
 ```powershell
-.\Launch.ps1 -Mode Simulator -Stereo Native -NativeOutput 1440 -Transfer Auto -SimulatorG2 -Resolve Edge
-.\Launch.ps1 -Mode Simulator -Stereo Native -NativeOutput 1440 -Transfer Auto -SimulatorG2 -Resolve Reconstruct
+.\DetroitVRSession.exe -Mode Simulator -Stereo Native -NativeOutput 1440 -Transfer Auto -SimulatorG2 -Resolve Edge
+.\DetroitVRSession.exe -Mode Simulator -Stereo Native -NativeOutput 1440 -Transfer Auto -SimulatorG2 -Resolve Reconstruct
 ```
 
 Run one at a time. The optional **SimulatorG2** switch requests **2472x2416**

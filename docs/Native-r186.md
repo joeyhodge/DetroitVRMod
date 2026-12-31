@@ -85,7 +85,7 @@ Build in an empty directory after changing shared data structures. Do
 not edit shared headers during compilation. From the source directory:
 
 ```powershell
-& .\build\bin\Launch.ps1 -Mode Simulator -Stereo Native -NativeOutput 1512 -SimulatorG2 -Resolve FidelityFX -FullHud -PerformanceProfile Auto -Multiview On -SimulatorManifest $env:DETROITVR_SIMULATOR_MANIFEST
+& .\build\bin\DetroitVRSession.exe -Mode Simulator -Stereo Native -NativeOutput 1512 -SimulatorG2 -Resolve FidelityFX -FullHud -PerformanceProfile Auto -Multiview On -SimulatorManifest $env:DETROITVR_SIMULATOR_MANIFEST
 ```
 
 Use Chapters > The Hostage > Mission Start > Do Not Save. Check the

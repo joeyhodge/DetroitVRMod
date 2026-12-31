@@ -1,4 +1,4 @@
-param([string]$Bin,[string]$Tool)
+param([string]$Bin,[string]$Tool,[string]$Fixture)
 $ErrorActionPreference='Stop'
 function Test-Hash([string]$Path) {
     $sha=[Security.Cryptography.SHA256]::Create()
@@ -12,13 +12,14 @@ try {
     $copy=Join-Path $work 'bin test'
     New-Item -ItemType Directory -Path $copy | Out-Null
     foreach ($sub in 'layers','licenses') {New-Item -ItemType Directory -Path "$copy\$sub" | Out-Null}
-    foreach ($pattern in '*.cmd','*.ps1','*.md','*.toml','*.exe','Series.txt','layers\*.txt','layers\*.json','layers\*.exe','layers\*.dll','licenses\*.txt') {
+    foreach ($pattern in '*.cmd','*.md','*.toml','*.exe','Series.txt','layers\*.txt','layers\*.json','layers\*.exe','layers\*.dll','licenses\*.txt') {
         $parent=Split-Path -Parent $pattern
         Copy-Item -Path (Join-Path $Bin $pattern) -Destination (Join-Path $copy $parent)
     }
     foreach ($name in 'Preferences-WMR.ini','Preferences-Epic-WMR.ini','Desktop.ini','Desktop-Epic.ini','Installation.ini','detroitvr.log','layers\other.dll','licenses\other.txt') {
         Set-Content -LiteralPath (Join-Path $copy $name) -Value 'not for distribution'
     }
+    Set-Content -LiteralPath "$copy\Launch.ps1" -Value 'throw "Stale script ran"'
     $revision='1234567890abcdef'*4
     & $Tool -Bin $copy -OutDir $work -Revision $revision
     $zip=(Get-Item -Path "$work\*.zip").FullName
@@ -29,7 +30,8 @@ try {
     $archive=[IO.Compression.ZipFile]::OpenRead($zip)
     try {
         if (!$archive.GetEntry('Build.json') -or !$archive.GetEntry('DetroitVRLauncher.exe') -or
-            !$archive.GetEntry('Start-Mono.cmd')) {throw 'Missing metadata, GUI or Mono entry point'}
+            !$archive.GetEntry('Start-Mono.cmd') -or !$archive.GetEntry('DetroitVRSession.exe')) {throw 'Missing native entry point'}
+        if ($archive.Entries.FullName -match '\.ps1$|Fixture\.exe$') {throw 'Development files packaged'}
         $reader=[IO.StreamReader]::new($archive.GetEntry('Build.json').Open())
         try {$meta=$reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose()}
         if ($meta.series -cne $series -or $meta.revision -cne $revision) {throw 'Wrong release metadata'}
@@ -53,6 +55,10 @@ try {
     $failed=$false
     try {& $Tool -Bin $copy -OutDir $work -Revision $revision} catch {$failed=$_.Exception.Message -match 'series'}
     if (!$failed -or (Test-Hash $zip) -ne $hash) {throw 'Invalid series accepted or changed good archive'}
+    Set-Content -LiteralPath "$copy\Series.txt" -Value 'r99999'
+    $failed=$false
+    try {& $Tool -Bin $copy -OutDir $work -Revision $revision} catch {$failed=$_.Exception.Message -match 'Mismatched launcher'}
+    if (!$failed -or (Test-Hash $zip) -ne $hash) {throw 'Accepted mixed launcher releases'}
     Set-Content -LiteralPath "$copy\Series.txt" -Value $series
     Add-Content -LiteralPath "$copy\detroitvr.toml" -Value 'changed'
     $failed=$false
@@ -61,13 +67,7 @@ try {
 
     # Only exercise the shortcut parser. The disposable copy cannot start
     # Detroit or initialize a runtime, even if a shortcut drops --check-epic.
-    Set-Content -LiteralPath "$copy\Launch.ps1" -Encoding Ascii -Value @'
-param([string]$Mode,[string]$Stereo,[string]$Store,[switch]$CheckOnly,[switch]$InventoryOnly)
-if ($Store -eq 'Epic' -and $CheckOnly -and $InventoryOnly) {'inventory'}
-elseif ($Store -eq 'Epic' -and !$CheckOnly -and !$InventoryOnly) {"$Mode/$Stereo"}
-elseif (!$Store -and $CheckOnly -and !$InventoryOnly) {'steam-check'}
-else {'unexpected request'}
-'@
+    Copy-Item -LiteralPath $Fixture -Destination "$copy\DetroitVRSession.exe" -Force
     $shortcuts=@(Get-ChildItem -LiteralPath $copy -File -Filter 'Start-*.cmd')
     if ($shortcuts.Count -lt 8) {throw 'Missing packaged shortcuts'}
     foreach ($shortcut in $shortcuts) {

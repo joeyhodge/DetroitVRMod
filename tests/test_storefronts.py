@@ -66,10 +66,8 @@ class StorefrontTests(unittest.TestCase):
                 self.assertGreaterEqual(table[key][1], size)
         self.assertEqual(self.scan()["pe"]["epic_region_checks_on_disk"], {"matched": 0, "total": 104})
         layout = (sc.REPO / "src/common/QuanticGraphicsLayout.hpp").read_text(encoding="ascii")
-        launcher = (sc.REPO / "launcher/Launch.ps1").read_text(encoding="utf-8")
-        digest = launcher.split("$expectedEpic='")[1].split("'")[0]
-        self.assertEqual(len(digest), 64)
-        self.assertIn('"' + digest.lower() + '"', layout)
+        self.assertIn('"dd8ace120dbfec2481097c7ce553162b9d34a05bc0fe92f9509ccb144116bec1"', layout)
+        self.assertFalse(self.scan()["matches_steam_exe_bytes"])
 
     def test_steam_registration_must_match_id_and_directory(self):
         root = self.root.parent / "steamapps/common/Detroit Become Human"
