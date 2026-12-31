@@ -211,14 +211,15 @@ See [controls, profiles and performance](docs/DetroitVRStockProfiles.md),
 and [r166 tracking, delivery and Native checks](docs/Native-r166.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
-[Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
-Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.3 / Vulkan multiview (test)** under **Graphics**. Use
-Desktop, Quality or Ultra output with **Game setting** scene scale.
-The simulator also accepts Wide and Wide+. For WMR
-keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
-Quality and Ultra are experimental. Only compatible geometry batches use multiview.
-It does not increase per-eye resolution. Leave it unchecked for regular Native.
+[Native 2.3 multiview](docs/Native-r207.md) is a one-launch experiment for
+**System OpenXR**, **SteamVR / OpenXR**, **Windows Mixed Reality** and the
+simulator. Select **Native** and open **Graphics**. For a headset, use
+Desktop, Quality or Ultra, **Game setting**, 100% in-game scale, **Auto**
+transfer and **Balanced** resolve. Check **Native 2.3 / Vulkan multiview (test)**.
+The simulator also accepts Wide and Wide+. Unsupported devices and passes
+keep regular Native. Detection alone does not confirm GPU use: check the
+Rendering page in the headset or Diagnostics after the run. This optimization
+does not increase resolution. Leave it unchecked for the regular Native path.
 See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
 pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
 The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native

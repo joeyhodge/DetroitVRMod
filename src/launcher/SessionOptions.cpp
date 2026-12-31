@@ -91,8 +91,8 @@ Request parse(std::span<const Wide> args) {
     require(!o.full_hud || o.resolve>=8,"FullHud requires Reconstruct or FidelityFX.");
     require(!o.budget || adaptive(o.resolve),"Select an adaptive resolve for a performance profile.");
     require(!o.output || (o.stereo==1 && !o.scene),"Native output requires Native with game scene scale.");
-    require(!o.multiview || (!detect && o.can_multiview() && !o.scene && (!req.audit || req.simulator())),
-            "Multiview requires Native at game scale. Use Simulator or WMR On through Ultra with Balanced and Auto.");
+    require(!o.multiview || (!req.ask && !detect && o.can_multiview() && !o.scene && (!req.audit || req.simulator())),
+            "Multiview requires explicit Native at game scale. Headsets: Desktop through Ultra, Balanced resolve, Auto transfer. Audit is simulator-only.");
     require(req.simulator() || !(req.g2 || req.sample || req.seconds || !req.simulator_manifest.empty()),
             "Simulator switches require -Mode Simulator.");
     require(!req.sample || o.stereo==1,"SampleAtlas needs Native.");
@@ -144,6 +144,12 @@ void configure_game(Environment& v,const Request& req,const Path& root,const Pat
     require(req.task==Task::Launch && !req.ask && o.valid(),"Explicit renderer required for launch.");
     const auto render=widen(modes[o.stereo]);
     const bool native=o.stereo==1;
+    if(o.multiview && !req.simulator()) {
+        require(o.can_multiview() && !o.scene && !req.audit && game_scale==100,
+                "Headset multiview requires Native, 100% game scale, Desktop through Ultra, Balanced and Auto.");
+        v[o.portable() ? L"DETROITVR_OPENXR_MULTIVIEW" : L"DETROITVR_WMR_MULTIVIEW"]=
+            o.output==1 ? L"Q" : o.output==2 ? L"U" : L"1";
+    }
     if(req.install.epic) {
         v[req.simulator() ? L"DETROITVR_EPIC_SIMULATOR" :
           o.portable() ? L"DETROITVR_EPIC_OPENXR" : L"DETROITVR_EPIC_WMR"]=render;
@@ -166,7 +172,6 @@ void configure_game(Environment& v,const Request& req,const Path& root,const Pat
         if(o.multiview) v[L"DETROITVR_MULTIVIEW"]=req.audit ? L"1" : L"2";
     } else {
         if(o.stereo!=2) v[native ? L"DETROITVR_WMR_NATIVE" : o.stereo==0 ? L"DETROITVR_WMR_SYNC" : L"DETROITVR_WMR_MONO"]=L"1";
-        if(o.multiview) v[L"DETROITVR_WMR_MULTIVIEW"]=o.output==1 ? L"Q" : o.output==2 ? L"U" : L"1";
     }
     v[L"DETROITVR_CONFIG"]=(root/L"detroitvr.toml").native();
     v[L"DETROITVR_LOG_PATH"]=(run/L"detroitvr.log").native();

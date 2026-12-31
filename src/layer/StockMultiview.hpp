@@ -1,5 +1,5 @@
 #pragma once
-#include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockMultiviewLaunch.hpp"
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 #include <atomic>
@@ -10,34 +10,6 @@
 namespace detroitvr {
 struct DeviceState;
 namespace mv {
-// The portable Native route shares a schedule with WMR. Never infer the
-// experiment from that schedule or carry a simulator switch into a headset.
-enum class Trial { Off, Audit, Simulator, WmrDesktop, WmrQuality, WmrUltra };
-template<class Read> Trial trial(StockDisplayLaunch launch,Read read) noexcept {
-    const auto sim=read(L"DETROITVR_MULTIVIEW");
-    const auto wmr=read(L"DETROITVR_WMR_MULTIVIEW");
-    if(launch==StockDisplayLaunch::NativeFrame && !wmr && read(L"SIMXR_DATA_DIR"))
-        return sim==L'2' ? Trial::Simulator : sim==L'1' ? Trial::Audit : Trial::Off;
-    if(launch!=StockDisplayLaunch::NativeHeadset || !wmr || sim ||
-       read(L"DETROITVR_WMR_NATIVE")!=L'1' || read(L"SIMXR_DATA_DIR") || read(L"XR_RUNTIME_JSON") ||
-       read(L"DETROITVR_OPENXR_MODE") || read(L"DETROITVR_SCENE_PERCENT") ||
-       read(L"DETROITVR_GPU_COPY")!=L'1' || read(L"DETROITVR_STABLE_COLOR")!=L'1' ||
-       read(L"DETROITVR_EXPAND_TILES")!=L'1' || read(L"DETROITVR_ADAPTIVE_COLOR") ||
-       read(L"DETROITVR_CLARITY") || read(L"DETROITVR_REPROJECT")) return Trial::Off;
-    const auto output=read(L"DETROITVR_NATIVE_OUTPUT");
-    if(wmr==L'1' && !output) return Trial::WmrDesktop;
-    if(wmr==L'Q' && output==L'Q') return Trial::WmrQuality;
-    if(wmr==L'U' && output==L'U') return Trial::WmrUltra;
-    return Trial::Off;
-}
-constexpr bool within_extent(Trial trial,uint32_t width,uint32_t height) noexcept {
-    if(!width || !height || (width&1)) return false;
-    if(trial==Trial::WmrDesktop) return width<=1920 && height<=1080;
-    if(trial==Trial::WmrQuality) return width==2304 && height==1296;
-    if(trial==Trial::WmrUltra) return width==2560 && height==1440;
-    return (trial==Trial::Simulator || trial==Trial::Audit) &&
-        ((width<=2560 && height<=1440) || (width==2688 && height==1512) || (width==3072 && height==1728));
-}
 // Only the known Detroit device-chain prefix can be extended. Keep the
 // loader links and the tail verbatim and never mutate caller-owned storage.
 struct ConditionChain {
@@ -87,6 +59,7 @@ struct Request {
     ConditionChain chain{};
     bool indirect{};
     Trial scope{};
+    const char* reason{};
     unsigned mode{},maxInstance{};
     std::vector<const char*> extensions;
     void prepare(VkInstance,PFN_vkGetInstanceProcAddr,VkPhysicalDevice,uint32_t,VkDeviceCreateInfo&) noexcept;

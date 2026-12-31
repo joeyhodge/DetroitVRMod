@@ -60,6 +60,7 @@ void Monitor::line(std::string_view entry) {
        has("OpenXR Reproject: no extra history allocation") || has("using desktop resolution") ||
        has("framing requested") || has("OpenXR recenter requested by ") || has("Native MV: paired geometry") ||
        has("Native MV: audit only") || has("Native MV: indirect GPU") || has("Native MV: direct only") ||
+       has("Native MV: using regular Native:") ||
        (has("Stock eye:") && (has("lateLocked=1") || has("locked main return cancelled")))) say(entry);
     if(has("Texture filter:") && ((has(" applied=") && first("filter")) || (has("using stock") && first("stock")))) say(entry);
     if(auto d=desktop::Delivered::parse(entry)) {

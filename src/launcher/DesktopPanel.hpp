@@ -312,12 +312,15 @@ struct Panel {
             ui::BeginDisabled(!c.can_multiview());
             ui::Checkbox("Native 2.3  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
-            if(c.portable()) hint("Optional. Select Windows Mixed Reality or OpenXR Simulator on Launch. System OpenXR uses regular Native, even on WMR.");
-            else if(c.runtime==2) hint(c.can_multiview() ?
-                "One WMR launch. Use 100% game scaling. Quality and Ultra require an exact target match; other passes stay Native." :
-                "WMR needs Desktop through Ultra, Game setting, Auto transfer and Balanced color resolve.");
+            if(c.runtime!=3) hint(c.can_multiview() ?
+                "One launch. Use 100% game scaling. The game GPU is checked at startup. Unsupported devices and passes keep regular Native." :
+                "Use Desktop, Quality or Ultra, Game scene scale, Auto transfer and Balanced color resolve.");
             else hint(!c.can_multiview() ? "Use Game setting with Desktop through Ultra, or a Native Wide profile." :
                 "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
+            if(c.portable() && app.checks.headset) {
+                const auto pos=app.output.find("Multiview GPU: ");
+                if(pos!=std::string::npos) hint(app.output.substr(pos,app.output.find_first_of("\r\n",pos)-pos).c_str());
+            }
         }
     }
     void transfer_and_quality() {
@@ -587,7 +590,12 @@ struct Panel {
         if(q.sampler) ui::Text("Confirmed texture sampler: %.1fx   /   Mip bias %.2f",q.sampler,q.bias);
         if(q.fallback) hint("Some filters could not be applied. Affected samplers kept the game settings.");
         const auto& mv=report.multiview;
-        if(mv.batch) {
+        if(!mv.unavailable.empty()) {
+            ui::TextWrapped("Regular Native (multiview unavailable): %s",mv.unavailable.c_str());
+        } else if(mv.batch) {
+            if(mv.passed) hint("Multiview confirmed by GPU on eligible batches. Other passes keep Native.");
+            else if(mv.recorded) hint("Multiview recorded. No guarded GPU passes confirmed in this sample.");
+            else hint("Multiview armed. No eligible batch recorded in this sample.");
             ui::Text("Multiview guard: %u passed   /   %u used Native   /   Peak scratch %u MiB",mv.passed,mv.fallback,mv.peak);
             if(mv.pressure || mv.pool || mv.errors)
                 ui::TextColored(ui::ColorConvertU32ToFloat4(gold),"Cache pressure %u    Tracking limit %u    Allocation failures %u",mv.pressure,mv.pool,mv.errors);

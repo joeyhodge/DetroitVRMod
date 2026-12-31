@@ -1,6 +1,7 @@
 #include "runtime/StockSettingsMenu.hpp"
 #include "runtime/StockDisplayMode.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockMultiviewLaunch.hpp"
 
 #include <Windows.h>
 #include <imgui.h>
@@ -43,6 +44,7 @@ struct Model {
     StockExperience experience{};
     bool document{},theater{},manual{};
     int8_t pan_x{},pan_y{};
+    mv::Status multiview{};
     bool operator==(const Model&) const = default;
 };
 
@@ -305,7 +307,13 @@ void draw_panel(const Model& model) {
         const auto& r=model.requested;
         const auto& m=model.metrics;
         row(Row::RenderPage,"  Settings page","< Rendering >");
-        row(Row::RouteInfo,"  Route status",mono ? "< Mono: centered >" : model.route_info==1 ?
+        const auto mvState=model.multiview;
+        const bool trial=native && mvState!=mv::Status::Off;
+        const char* mvLabel=mvState==mv::Status::Confirmed ? "< GPU confirmed >" :
+            mvState==mv::Status::Recorded ? "< Recorded >" : mvState==mv::Status::Armed ? "< Armed >" :
+            mvState==mv::Status::Audit ? "< Audit only >" : "< Native fallback >";
+        row(Row::RouteInfo,trial ? "  Native 2.3 / MV" : "  Route status",trial ? mvLabel :
+            mono ? "< Mono: centered >" : model.route_info==1 ?
             (synced ? "< Sync seq: active >" : "< Sync seq: off >") :
             model.route_info==2 ? (native ? "< Native: one frame >" : "< Native: off >") :
                 (synced || native ? "< AFR: off >" : "< AFR: active >"));
@@ -446,6 +454,10 @@ void draw_panel(const Model& model) {
         if(model.row==Row::RouteInfo) help=mono ? "One centered view. Choose at launch." : model.route_info==1 ? "Two passes, one update. Choose at launch." :
             model.route_info==2 ? "Two eye tiles, one frame. Choose at launch." :
             "Adjacent game ticks. Choose at launch.";
+        if(native && model.row==Row::RouteInfo && model.multiview!=mv::Status::Off)
+            help=model.multiview==mv::Status::Fallback ? "Using Native. See launcher diagnostics." :
+                model.multiview==mv::Status::Audit ? "Audit only. Using regular Native." :
+                "This run: eligible passes only. Launch option.";
         if((native || mono) && model.row==Row::Spectator) help="Hold last image across short gaps.";
     }
     if(model.page==Page::Cinema) help="F5 levels shots. Offsets stay until reset.";
@@ -613,7 +625,8 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         input.running,input.requested,input.depth_option,input.route_info,headset,input.detail,input.reader,input.dialogue_zoom,
         input.motion,input.pointer,input.controllers,
         input.page==Page::Hands || input.page==Page::Bindings ? input.tracking : uint8_t{},
-        input.experience,input.document,input.theater,input.manual_comfort,input.pan_x,input.pan_y};
+        input.experience,input.document,input.theater,input.manual_comfort,input.pan_x,input.pan_y,
+        input.page==Page::Rendering ? mv::status.load(std::memory_order_relaxed) : mv::Status::Off};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);

@@ -107,7 +107,7 @@ struct Options {
     }
     bool can_multiview() const {
         if(stereo!=1) return false;
-        if(runtime==2) return output<=2 && (large_native() || !scene) && !resolve && !transfer;
+        if(runtime>=0 && runtime<=2) return output<=2 && (large_native() || !scene) && !resolve && !transfer;
         return runtime==3 && (output<=2 || output==6 || output==7) && (large_native() || !scene);
     }
     bool operator==(const Options&) const = default;
@@ -297,11 +297,19 @@ struct Quality {
 };
 
 struct MultiviewReport {
-    bool armed{},audit{},batch{};
+    bool armed{},audit{},batch{},recorded{};
+    std::string unavailable;
     unsigned passed{},fallback{},peak{},pressure{},errors{},pool{};
     void observe(std::string_view line) {
-        if(line.find("Native MV: paired geometry armed")!=line.npos) armed=true;
-        if(line.find("Native MV: audit only;")!=line.npos) audit=true;
+        constexpr std::string_view reason="Native MV: using regular Native: ";
+        if(auto at=line.find(reason);at!=line.npos) {
+            *this={};
+            line.remove_prefix(at+reason.size());
+            unavailable=line.substr(0,std::min<size_t>(line.find_first_of("\r\n"),160));
+            return;
+        }
+        if(line.find("Native MV: paired geometry armed")!=line.npos) {*this={};armed=true;}
+        if(line.find("Native MV: audit only;")!=line.npos) {*this={};audit=true;}
         if(line.find("Native MV batch:")==line.npos) return;
         // Guard decisions are cumulative, not per-interval counters.
         const auto ok=metric<unsigned>(line," gpuOk="),alt=metric<unsigned>(line," gpuFallback=");
@@ -309,6 +317,7 @@ struct MultiviewReport {
         const auto failed=metric<unsigned>(line," cacheErrors="),limit=metric<unsigned>(line," poolCap=");
         if(!ok || !alt || !bytes || !cap || !failed || !limit) return;
         batch=true;passed=*ok;fallback=*alt;peak=*bytes;pressure=*cap;errors=*failed;pool=*limit;
+        recorded=metric<unsigned>(line," accepted=").value_or(0)>0;
     }
 };
 

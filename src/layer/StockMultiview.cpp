@@ -3,6 +3,7 @@
 #include "layer/StockMultiviewGuard.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
+#include "common/MultiviewSupport.hpp"
 
 #include <array>
 #include <chrono>
@@ -17,29 +18,16 @@ namespace detroitvr::mv {
 void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysicalDevice gpu,
                       uint32_t api,VkDeviceCreateInfo& create) noexcept try {
     const auto selected=trial(stock_display_launch.load(std::memory_order_acquire),[](const wchar_t* key) {
-        wchar_t value[5]{};
-        const auto n=GetEnvironmentVariableW(key,value,5);
-        if(std::wstring_view(key)==L"DETROITVR_NATIVE_OUTPUT") {
-            if(n==4 && std::wstring_view(value)==L"1296") return L'Q';
-            if(n==4 && std::wstring_view(value)==L"1440") return L'U';
-            return n ? L'?' : L'\0';
-        }
-        return n==1 ? value[0] : n ? L'?' : L'\0';
+        wchar_t value[1024]{};
+        const auto n=GetEnvironmentVariableW(key,value,DWORD(std::size(value)));
+        return n<std::size(value) ? std::wstring(value,n) : std::wstring(L"invalid");
     });
     if(selected==Trial::Off) return;
     scope=selected;
     mode=1;
-    if(!get || api<VK_API_VERSION_1_1) return;
-    auto readFeatures=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(get(instance,"vkGetPhysicalDeviceFeatures2"));
-    auto readLimits=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get(instance,"vkGetPhysicalDeviceProperties2"));
-    if(!readFeatures || !readLimits) return;
-    VkPhysicalDeviceMultiviewProperties limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&limits};
-    readLimits(gpu,&properties);
-    if(properties.properties.apiVersion<VK_API_VERSION_1_1) return;
-    VkPhysicalDeviceMultiviewFeatures supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
-    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&supported};
-    readFeatures(gpu,&query);
+    Support caps;
+    reason=probe(instance,get,gpu,api,caps);
+    if(reason) return;
     bool present=false,on=false,viewport=true,hasCondition=false;
     const VkPhysicalDeviceFeatures* core=create.pEnabledFeatures;
     std::ostringstream chain;
@@ -60,34 +48,28 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
         }
     }
     std::ostringstream msg;
-    msg<<"Native MV: supported="<<supported.multiview<<" views="<<limits.maxMultiviewViewCount
-       <<" maxInstance="<<limits.maxMultiviewInstanceIndex<<" chain="<<present<<" original="<<on
-       <<" viewportSupport="<<query.features.multiViewport<<" enabled="<<(core && core->multiViewport)
+    msg<<"Native MV: supported="<<caps.multiview<<" views="<<caps.views
+       <<" maxInstance="<<caps.maxInstance<<" chain="<<present<<" original="<<on
+       <<" viewportSupport="<<caps.multiViewport<<" enabled="<<(core && core->multiViewport)
        <<" direct="<<bool(create.pEnabledFeatures)<<" pNext"<<chain.str();
     for(unsigned j=0;j<create.queueCreateInfoCount;++j)
         msg<<" family="<<create.pQueueCreateInfos[j].queueFamilyIndex<<":"<<create.pQueueCreateInfos[j].queueCount;
     log::write(log::Level::Info,msg.str());
-    if(selected==Trial::Audit || !supported.multiview || limits.maxMultiviewViewCount<2 || (present && !on) ||
-       !viewport || !core || !core->multiViewport || properties.properties.limits.maxViewports<2) return;
+    if(selected==Trial::Audit) return;
+    if(present && !on) {reason="game disabled Vulkan multiview";return;}
+    if(!viewport || !core || !core->multiViewport) {reason="game viewport features not enabled";return;}
     // ViewportIndex in the vertex stage keeps the original pixel shader in
     // packed screen coordinates. Never edit an engine-owned feature chain.
-    auto enumerate=reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
-        get(instance,"vkEnumerateDeviceExtensionProperties"));
-    uint32_t count{};
-    if(!enumerate || enumerate(gpu,nullptr,&count,nullptr)!=VK_SUCCESS || !count) return;
-    std::vector<VkExtensionProperties> names(count);
-    if(enumerate(gpu,nullptr,&count,names.data())!=VK_SUCCESS) return;
-    if(std::any_of(names.begin(),names.end(),[](const auto& n) {
-        return std::string_view(n.extensionName)==VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
-    })) budgetQuery=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+    if(caps.budget) budgetQuery=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
         get(instance,"vkGetPhysicalDeviceMemoryProperties2"));
     constexpr auto name=VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME;
-    if(std::none_of(names.begin(),names.end(),[&](auto& n){return std::string_view(n.extensionName)==name;})) return;
     auto queues=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
         get(instance,"vkGetPhysicalDeviceQueueFamilyProperties"));
+    reason="incompatible graphics queue family";
     if(!queues) return;
     uint32_t families{};
     queues(gpu,&families,nullptr);
+    if(!families) return;
     std::vector<VkQueueFamilyProperties> types(families);
     queues(gpu,&families,types.data());
     // Scratch and guard buffers are exclusive. An idle lease can change
@@ -101,12 +83,11 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
         graphics=f;
     }
     if(graphics==VK_QUEUE_FAMILY_IGNORED) return;
-    if((types[graphics].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
-       std::any_of(names.begin(),names.end(),[](const auto& n) {
-           return std::string_view(n.extensionName)==VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
-       })) {
+    if((types[graphics].queueFlags&VK_QUEUE_COMPUTE_BIT) && caps.conditional) {
+        auto readFeatures=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(get(instance,"vkGetPhysicalDeviceFeatures2"));
         auto& condition=this->chain.condition;
-        query.pNext=&condition;readFeatures(gpu,&query);
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&condition};
+        if(readFeatures) readFeatures(gpu,&query);
         indirect=condition.conditionalRendering && condition.inheritedConditionalRendering;
     }
     for(unsigned i=0;i<create.enabledExtensionCount;++i) extensions.push_back(create.ppEnabledExtensionNames[i]);
@@ -127,8 +108,9 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
         create.pNext=&features;
     }
     mode=2;
-    maxInstance=limits.maxMultiviewInstanceIndex;
-} catch(...) {}
+    reason=nullptr;
+    maxInstance=caps.maxInstance;
+} catch(...) {reason="multiview preparation failed";}
 namespace {
 struct Framebuffer {
     uint32_t width{},height{},count{};
@@ -343,7 +325,7 @@ void retire(VkCommandBuffer cb,bool primary) noexcept {
     for(auto& lease:state.guards) if(lease.owner==cb) {
         auto& g=lease.guard;
         for(unsigned j=0;j<g.slots;++j) {
-            if(g.verdicts[j]==0) ++state.passed;
+            if(g.verdicts[j]==0 && ++state.passed==1) status.store(Status::Confirmed,std::memory_order_relaxed);
             if(g.verdicts[j]==1) ++state.rerouted;
         }
         g.slots=0;
@@ -435,21 +417,35 @@ void open(const DeviceState& dev,const Request& request) noexcept {
     state.device=dev.device;state.props=dev.memory_properties;state.maxInstance=request.maxInstance;
     state.gpu=dev.physical_device;state.budgetQuery=request.budgetQuery;
     state.scope=request.scope;
-    if(state.scope>=Trial::WmrDesktop)
-        log::write(log::Level::Info,state.scope==Trial::WmrDesktop ? "Native MV: WMR Desktop trial; packed targets up to 1920x1080" :
-            state.scope==Trial::WmrQuality ? "Native MV: WMR trial; packed targets 2304x1296 only" :
-                                             "Native MV: WMR trial; packed targets 2560x1440 only");
-    mode=(request.mode==2 && state.api.load(dev))?2u:1u;
+    if(state.scope>=Trial::Desktop)
+        log::write(log::Level::Info,state.scope==Trial::Desktop ? "Native MV: OpenXR Desktop trial; packed targets up to 1920x1080" :
+            state.scope==Trial::Quality ? "Native MV: OpenXR Quality trial; packed targets 2304x1296 only" :
+                                          "Native MV: OpenXR Ultra trial; packed targets 2560x1440 only");
+    if(state.scope==Trial::Audit) {
+        mode=1;
+        status=Status::Audit;
+        log::write(log::Level::Info,"Native MV: audit only; original Native renderer");
+        return;
+    }
+    if(request.mode!=2 || !state.api.load(dev)) {
+        status=Status::Fallback;
+        const auto why=request.reason ? request.reason : "missing device entry points";
+        try {log::write(log::Level::Info,std::string("Native MV: using regular Native: ")+why);} catch(...) {}
+        return;
+    }
+    mode=2;
+    status=Status::Armed;
     state.indirect=enabled() && request.indirect && state.api.loadGuard(dev) &&
                    state.pipeline.create(state.api,dev.device);
     if(enabled()) log::write(log::Level::Info,state.indirect?
         "Native MV: indirect GPU guard ready":"Native MV: direct only");
-    log::write(log::Level::Info,enabled()?"Native MV: paired geometry armed":"Native MV: audit only; original Native renderer");
+    log::write(log::Level::Info,"Native MV: paired geometry armed");
 }
 void close(VkDevice device) noexcept {
     std::scoped_lock lock(gate);
     if(state.device!=device) return;
     mode=0;
+    status=Status::Off;
     state.pipeline.release(state.api,device);
     for(auto& lease:state.guards) lease.guard.release(state.api,device);
     state.cache.release(state.api);
@@ -898,7 +894,8 @@ Count end(VkCommandBuffer cb) noexcept {
         state.multiSource+=batch.input.used>1;
         state.crossPipelineSaved+=saved;
         state.repacked+=batch.input.repacked;
-        ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);
+        if(++state.accepted==1) status.store(Status::Recorded,std::memory_order_relaxed);
+        note(batch.pass.colors?"opaque":"depth",count);
     }
     return {1,batch.pass.colors?0u:count,batch.pass.colors?count:0u};
 }

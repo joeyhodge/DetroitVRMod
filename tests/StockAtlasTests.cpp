@@ -1,5 +1,6 @@
 #include "common/StockAtlasFrame.hpp"
 #include "common/NativeOutput.hpp"
+#include "common/MultiviewSupport.hpp"
 #include "common/StockTextureQuality.hpp"
 #include "runtime/StockEyeContinuity.hpp"
 #include "layer/StockAtlasReflection.hpp"
@@ -28,45 +29,60 @@ int main(int argc,char** argv) {
     {
         using Route=StockDisplayLaunch;
         using Trial=mv::Trial;
-        const auto wmr=[](std::wstring_view key) {
+        mv::Support support{};
+        CHECK(mv::probe({},nullptr,{},VK_API_VERSION_1_1,support)!=nullptr);
+        support={2,2,4096,true,true,true};
+        CHECK(!support.unavailable());
+        for(auto field:{&mv::Support::views,&mv::Support::viewports}) {
+            auto limited=support;
+            limited.*field=1;
+            CHECK(limited.unavailable()!=nullptr);
+        }
+        for(auto field:{&mv::Support::multiview,&mv::Support::multiViewport,&mv::Support::viewportIndex}) {
+            auto limited=support;
+            limited.*field=false;
+            CHECK(limited.unavailable()!=nullptr);
+        }
+        const auto wmr=[](std::wstring_view key) -> std::wstring_view {
             return key==L"DETROITVR_WMR_NATIVE" || key==L"DETROITVR_WMR_MULTIVIEW" ||
                    key==L"DETROITVR_GPU_COPY" || key==L"DETROITVR_STABLE_COLOR" ||
-                   key==L"DETROITVR_EXPAND_TILES" ? L'1' : L'\0';
+                   key==L"DETROITVR_EXPAND_TILES" ? L"1" : L"";
         };
-        CHECK(mv::trial(Route::NativeHeadset,wmr)==Trial::WmrDesktop);
+        CHECK(mv::trial(Route::NativeHeadset,wmr)==Trial::Desktop);
         for(auto route:{Route::NativeFrame,Route::Atlas,Route::Headset,Route::MonoWmr,Route::Off,Route::Invalid})
             CHECK(mv::trial(route,wmr)==Trial::Off);
         for(auto key:{L"DETROITVR_WMR_NATIVE",L"DETROITVR_WMR_MULTIVIEW",L"DETROITVR_MULTIVIEW",
-                      L"DETROITVR_NATIVE_OUTPUT",L"DETROITVR_SCENE_PERCENT",L"DETROITVR_OPENXR_MODE",
+                      L"DETROITVR_OPENXR_MULTIVIEW",L"DETROITVR_NATIVE_OUTPUT",L"DETROITVR_SCENE_PERCENT",L"DETROITVR_OPENXR_MODE",
                       L"SIMXR_DATA_DIR",L"XR_RUNTIME_JSON",L"DETROITVR_GPU_COPY",L"DETROITVR_EXPAND_TILES",
                       L"DETROITVR_STABLE_COLOR",L"DETROITVR_ADAPTIVE_COLOR",L"DETROITVR_CLARITY",L"DETROITVR_REPROJECT"}) {
-            const auto changed=[&](std::wstring_view k){return k==key ? (wmr(k) ? L'\0' : L'?') : wmr(k);};
+            const auto changed=[&](std::wstring_view k){return k==key ? (!wmr(k).empty() ? L"" : L"?") : wmr(k);};
             CHECK(mv::trial(Route::NativeHeadset,changed)==Trial::Off);
         }
-        for(auto level:{L'1',L'2',L'?'}) {
+        for(std::wstring_view level:{L"1",L"2",L"?"}) {
             const auto sim=[&](std::wstring_view k) {
-                return k==L"DETROITVR_MULTIVIEW" ? level : k==L"SIMXR_DATA_DIR" ? L'?' : L'\0';
+                return k==L"DETROITVR_MULTIVIEW" ? level : k==L"SIMXR_DATA_DIR" ? L"?" : L"";
             };
-            CHECK(mv::trial(Route::NativeFrame,sim)==(level==L'1' ? Trial::Audit : level==L'2' ? Trial::Simulator : Trial::Off));
+            CHECK(mv::trial(Route::NativeFrame,sim)==(level==L"1" ? Trial::Audit : level==L"2" ? Trial::Simulator : Trial::Off));
             CHECK(mv::trial(Route::NativeHeadset,sim)==Trial::Off);
         }
-        CHECK(mv::within_extent(Trial::WmrDesktop,1850,1041) && mv::within_extent(Trial::WmrDesktop,1920,1080));
-        CHECK(!mv::within_extent(Trial::WmrDesktop,1922,1080) && !mv::within_extent(Trial::WmrDesktop,1920,1081));
-        CHECK(!mv::within_extent(Trial::WmrDesktop,1919,1080) && !mv::within_extent(Trial::WmrDesktop,0,1080));
+        CHECK(mv::within_extent(Trial::Desktop,1850,1041) && mv::within_extent(Trial::Desktop,1920,1080));
+        CHECK(!mv::within_extent(Trial::Desktop,1922,1080) && !mv::within_extent(Trial::Desktop,1920,1081));
+        CHECK(!mv::within_extent(Trial::Desktop,1919,1080) && !mv::within_extent(Trial::Desktop,0,1080));
         CHECK(mv::within_extent(Trial::Simulator,2560,1440) && !mv::within_extent(Trial::Simulator,2880,1620));
         CHECK(mv::within_extent(Trial::Simulator,2688,1512) && mv::within_extent(Trial::Audit,3072,1728));
-        CHECK(!mv::within_extent(Trial::WmrUltra,2688,1512) && !mv::within_extent(Trial::Simulator,3072,1440));
-        for(auto tag:{L'Q',L'U'}) {
+        CHECK(!mv::within_extent(Trial::Ultra,2688,1512) && !mv::within_extent(Trial::Simulator,3072,1440));
+        for(std::wstring_view tag:{L"Q",L"U"}) {
             const auto high=[&](std::wstring_view k){
-                return k==L"DETROITVR_WMR_MULTIVIEW" || k==L"DETROITVR_NATIVE_OUTPUT" ? tag : wmr(k);
+                if(k==L"DETROITVR_NATIVE_OUTPUT") return std::wstring_view(tag==L"Q" ? L"1296" : L"1440");
+                return k==L"DETROITVR_WMR_MULTIVIEW" ? tag : wmr(k);
             };
             const auto scope=mv::trial(Route::NativeHeadset,high);
-            CHECK(scope==(tag==L'Q' ? Trial::WmrQuality : Trial::WmrUltra));
-            CHECK(mv::within_extent(scope,2560,1440)==(tag==L'U'));
-            CHECK(mv::within_extent(scope,2304,1296)==(tag==L'Q'));
+            CHECK(scope==(tag==L"Q" ? Trial::Quality : Trial::Ultra));
+            CHECK(mv::within_extent(scope,2560,1440)==(tag==L"U"));
+            CHECK(mv::within_extent(scope,2304,1296)==(tag==L"Q"));
             CHECK(!mv::within_extent(scope,1920,1080) && !mv::within_extent(scope,2880,1620));
             CHECK(mv::trial(Route::NativeHeadset,[&](std::wstring_view k){
-                return k==L"DETROITVR_NATIVE_OUTPUT" ? L'?' : high(k);
+                return k==L"DETROITVR_NATIVE_OUTPUT" ? L"?" : high(k);
             })==Trial::Off);
         }
     }

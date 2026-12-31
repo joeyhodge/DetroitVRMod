@@ -32,6 +32,22 @@ take **--epic**; without it they select Steam regardless of the GUI selection.
 
 ## Choose a renderer
 
+**Native 2.3 / Vulkan multiview (test)** is an optional single-launch
+optimization. It is available on System OpenXR, SteamVR via OpenXR,
+the WMR shortcut in the launcher and the simulator. Choose Native in
+DetroitVRLauncher.exe, then Graphics. For a headset choose Desktop,
+Quality or Ultra; use 100% in-game resolution scaling, Game scene scale,
+Auto transfer and Balanced resolve. Select the checkbox last. To compare
+regular Native, restart without checking it. Start-*.cmd files are optional
+shortcuts and do not inherit the graphical launcher settings.
+
+Detect headset reports the runtime GPU as a candidate, not proof. Detroit's
+device and each geometry pass are checked again. In the Rendering page
+(F7), Armed means ready, Recorded means commands were built, and GPU
+confirmed means at least one guarded batch ran during this session. Native
+fallback means the device check failed. Unsupported passes keep the normal
+stereo renderer. See Diagnostics for reasons and cumulative counts.
+
 Start the corresponding game client normally. Open **DetroitVRLauncher.exe**,
 choose the installation, runtime and renderer, then **Launch VR**. A new Epic
 profile starts on WMR Native; Steam defaults to OpenXR Synced. **Check files only**
@@ -123,7 +139,7 @@ need a previous frame. These modes do not add render samples or raise
 Detroit's source resolution. Try Ultra (1440p), Game scene scale and
 100% XR scale with multiview off. Compare Edge first, then Reconstruct.
 If moving objects leave trails, use Edge. Return to Balanced if the
-extra GPU work affects delivery. WMR multiview still requires Balanced.
+extra GPU work affects delivery. Headset multiview still requires Balanced.
 Reconstruct slows recovery after a sustained GPU overrun. It can reduce
 the expansion above tile size to half, then a quarter, then zero before
 pausing history. This does not resize the game or change your field of view.

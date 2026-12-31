@@ -1,4 +1,5 @@
 #include "runtime/StockGpuBridge.hpp"
+#include "common/MultiviewSupport.hpp"
 #include "layer/StockDepthCopy.hpp"
 #include "layer/StockGuidePool.hpp"
 #include "runtime/StockGpuRegions.hpp"
@@ -139,6 +140,11 @@ struct Driver {
             VK(vkEnumerateDeviceExtensionProperties(pd,nullptr,&n,exts.data()));
             for(auto extension:extensions)
                 if(std::none_of(exts.begin(),exts.end(),[&](auto& e){return !strcmp(e.extensionName,extension);})) return 77;
+            mv::Support support;
+            CHECK(!mv::probe(i,vkGetInstanceProcAddr,pd,app.apiVersion,support));
+            CHECK(support.conditional && support.views>=2 && support.viewports>=2);
+            std::printf("Native MV probe: views=%u viewports=%u maxInstance=%u budget=%d\n",
+                        support.views,support.viewports,support.maxInstance,int(support.budget));
             features.multiviewGeometryShader=features.multiviewTessellationShader=VK_FALSE;
             core.multiViewport=VK_TRUE;
             device.ppEnabledExtensionNames=extensions;device.enabledExtensionCount=2;

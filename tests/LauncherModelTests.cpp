@@ -175,7 +175,8 @@ int main() {
         auto test=o;
         test.multiview=true;
         const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2 || output==6 || output==7)) ||
-            (runtime==2 && !transfer && !resolve && ((!output && !scene) || output==1 || output==2)));
+            (runtime<=2 && !transfer && !resolve && ((!output && !scene) || output==1 || output==2)));
+        CHECK(test.args(Task::Detect,id).find(L"-Multiview")==args.npos);
         CHECK((test.args(Task::Launch,id).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Check).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Launch,id,browsed).find(L"-Multiview On")!=args.npos)==eligible);
@@ -330,6 +331,13 @@ int main() {
     CHECK(report.quality.sampler==16 && report.quality.bias==-.25f && !report.quality.fallback);
     CHECK(report.delivered && report.samples.size()==1 && report.samples[0].pairs==75);
     const auto& mv=report.multiview;
+    auto status=mv;
+    status.observe("Native MV: using regular Native: no matching GPU\r");
+    CHECK(!status.armed && !status.batch && status.unavailable=="no matching GPU");
+    status.observe("Native MV: paired geometry armed");
+    CHECK(status.armed && status.unavailable.empty());
+    status.observe("Native MV batch: opaque accepted=1 gpuOk=0 gpuFallback=0 cap=0 cacheErrors=0 peakMiB=80 poolCap=0");
+    CHECK(status.recorded && !status.passed);
     CHECK(mv.armed && !mv.audit && mv.batch && mv.passed==28 && mv.fallback==1 && mv.pressure==1 &&
           !mv.errors && !mv.pool && mv.peak==244);
     const auto& sample=report.samples.front();

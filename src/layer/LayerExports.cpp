@@ -1878,7 +1878,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice device, const VkAllocationCa
         if (auto* runtime = LayerState::instance().openxr_if_started()) runtime->release_game_device(device);
         if(g_upload_fences.active(device)) g_upload_fences.end_device(device);
         if(atlas::enabled()) atlas::shutdown(device);
-        if(mv::observing()) mv::close(device);
+        if(mv::status.load()!=mv::Status::Off) mv::close(device);
         if(detroitvr::stock_display_launch.load()==detroitvr::StockDisplayLaunch::Geometry) {
             auto guard=LayerState::instance().private_camera_resources().lock();
             detroitvr::StockGeometryLab::instance().shutdown(device);

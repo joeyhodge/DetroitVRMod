@@ -244,8 +244,8 @@ int execute(const Request& input,const Path& root) {
         check_package(root);
         manifest=runtime_manifest(req);
         std::cout<<"OpenXR: "<<utf8(manifest.native())<<'\n';
-        if(o.output || (o.multiview && o.runtime==2))
-            require(plan.scale==1.,"Set resolution scaling in Detroit to 100% for this Native output or WMR multiview.");
+        if(o.output || (o.multiview && !req.simulator()))
+            require(plan.scale==1.,"Set resolution scaling in Detroit to 100% for this Native output or headset multiview.");
         if(o.output) std::cout<<probe(root/helper_name,child_environment(req,manifest),false,true);
         if(req.task==Task::Check) {
             std::cout<<"Files and launch setup checked. No headset session or game started.\n";
