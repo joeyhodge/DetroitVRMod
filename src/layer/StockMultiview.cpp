@@ -5,6 +5,7 @@
 #include "common/Log.hpp"
 #include "common/MultiviewSupport.hpp"
 #include "common/StockReconstruction.hpp"
+#include "common/StockNativeTiming.hpp"
 
 #include <array>
 #include <chrono>
@@ -230,6 +231,7 @@ struct Draw {
 struct Tape {
     Pass shape{};
     VkFramebuffer framebuffer{};
+    uint32_t epoch{};
     uint64_t schedule{};
     Draw bindings{};
     std::vector<Draw> draws;
@@ -239,6 +241,7 @@ struct Tape {
 };
 struct GuardLease {
     VkCommandBuffer owner{};
+    uint32_t epoch{};
     GuardBuffer guard{};
 };
 struct CachedPass {
@@ -247,6 +250,7 @@ struct CachedPass {
 };
 struct Pending {
     Pass pass{};
+    uint32_t epoch{};
     bool compact{};
     VkRenderPass original{};
     VkFramebuffer framebuffer{};
@@ -277,10 +281,17 @@ struct State {
     unsigned samples{};
     TargetCache cache;
     CacheBudget budget;
+    QualityGovernor governor;
+    uint32_t epochPassed{},epochAccepted{};
+    bool announceConfirmation{};
     PFN_vkGetPhysicalDeviceMemoryProperties2 budgetQuery{};
     VkPhysicalDevice gpu{};
     std::chrono::steady_clock::time_point nextBudget{};
     unsigned promotions{},trims{};
+    bool cooling() const noexcept {return quality && governor.paused();}
+    VkDeviceSize ceiling() const noexcept {
+        return quality && governor.limit<CacheBudget::base ? governor.limit : budget.ceiling;
+    }
     void suspend(const char* reason) noexcept {
         // Never discard a deferred batch. resize() drops only idle images;
         // retire() frees the remainder when each recording is really over.
@@ -295,18 +306,44 @@ struct State {
             log::write(log::Level::Info,msg.str());
         } catch(...) {}
     }
-    void update_budget(std::chrono::steady_clock::time_point now) noexcept {
+    void update_budget(std::chrono::steady_clock::time_point now,bool startup=false) noexcept {
         if(suspended || !budgetQuery || now<nextBudget) return;
         nextBudget=now+std::chrono::seconds(quality ? 1 : 2);
         VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         VkPhysicalDeviceMemoryProperties2 m{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,&b};
         budgetQuery(gpu,&m);
-        const auto previous=budget.ceiling;
+        const auto previous=ceiling();
+        const auto prior=governor.limit;
         budget.sample(m.memoryProperties,b);
-        if(quality && !budget.fits_quality(cache.used,largeGuides)) return suspend("insufficient VRAM reserve");
-        if(budget.ceiling>previous) pressure.entries={};
-        if(cache.capacity()>budget.ceiling) ++trims;
-        cache.resize(api,std::min(budget.ceiling,cache.capacity()));
+        if(quality) budget.constrain_growth(cache.used,largeGuides);
+        if(quality && (budget.heap==UINT32_MAX || !b.heapBudget[budget.heap] ||
+           !governor.sample(budget,cache.used,largeGuides,now))) return suspend("unavailable or changed local heap");
+        if(startup && quality && !budget.fits_quality(0,largeGuides)) return suspend("insufficient startup VRAM");
+        if(ceiling()>previous) pressure.entries={};
+        if(cache.capacity()>ceiling()) ++trims;
+        cache.resize(api,std::min(ceiling(),std::max(cache.capacity(),CacheBudget::base)));
+        if(!quality || prior==governor.limit) return;
+        if(cooling()) {
+            // Forget admission, not leases or pending executes. A recording
+            // spanning this pause can finish but cannot start another batch.
+            primaries.clear();
+            announceConfirmation=false;
+            ultraGuides=false;
+            status=Status::Cooling;
+        } else if(!prior) {
+            epochAccepted=epochPassed=0;
+            ultraGuides=largeGuides;
+            status=Status::Armed;
+        }
+        try {
+            std::ostringstream msg;
+            msg<<"Native MV: "<<(cooling() ? "VRAM pause; regular Native" :
+                !prior ? "paired geometry resumed" : "adjusted scratch limit")
+               <<" epoch="<<governor.epoch<<" freeMiB="<<(budget.headroom>>20)
+               <<" cacheMiB="<<(cache.used>>20)<<" limitMiB="<<(cache.capacity()>>20)
+               <<" reserveMiB="<<(CacheBudget::reserve(largeGuides)>>20);
+            log::write(log::Level::Info,msg.str());
+        } catch(...) {}
     }
     ColorPressure pressure;
     std::vector<CachedPass> privatePasses;
@@ -353,7 +390,14 @@ void retire(VkCommandBuffer cb,bool primary) noexcept {
     for(auto& lease:state.guards) if(lease.owner==cb) {
         auto& g=lease.guard;
         for(unsigned j=0;j<g.slots;++j) {
-            if(g.verdicts[j]==0 && ++state.passed==1 && !state.suspended) status.store(Status::Confirmed,std::memory_order_relaxed);
+            if(g.verdicts[j]==0) {
+                ++state.passed;
+                if(!state.suspended && !state.cooling() && lease.epoch==state.governor.epoch &&
+                   ++state.epochPassed==1) {
+                    status.store(Status::Confirmed,std::memory_order_relaxed);
+                    state.announceConfirmation=true;
+                }
+            }
             if(g.verdicts[j]==1) ++state.rerouted;
         }
         g.slots=0;
@@ -361,11 +405,11 @@ void retire(VkCommandBuffer cb,bool primary) noexcept {
         break;
     }
 }
-GuardBuffer* guard_for(VkCommandBuffer cb) noexcept {
+GuardBuffer* guard_for(VkCommandBuffer cb,bool residentOnly) noexcept {
     GuardLease* free{};
     for(auto& l:state.guards) {
         if(l.owner==cb) return &l.guard;
-        if(!l.owner && !free) free=&l;
+        if(!l.owner && !free && (!residentOnly || l.guard.set)) free=&l;
     }
     if(!free) return nullptr;
     auto& g=free->guard;
@@ -375,6 +419,7 @@ GuardBuffer* guard_for(VkCommandBuffer cb) noexcept {
         return nullptr;
     }
     free->owner=cb;
+    free->epoch=state.governor.epoch;
     return &g;
 }
 bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffer& f,const Pass& p,Pending& pending) {
@@ -382,6 +427,7 @@ bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffe
        !within_extent(state.scope,f.width,f.height) || f.width!=b.renderArea.extent.width || f.height!=b.renderArea.extent.height ||
        f.count!=p.count || p.depth.layout!=VK_IMAGE_LAYOUT_GENERAL) return false;
     pending.framebuffer=b.framebuffer;pending.pass=p;pending.original=b.renderPass;
+    pending.epoch=state.governor.epoch;
     auto& t=pending.targets;
     t.pass=p;t.size=b.renderArea.extent;
     for(unsigned k=0;k<p.count;++k) {
@@ -409,10 +455,11 @@ bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffe
 }
 void note(const char* event,unsigned draws=0) noexcept try {
     auto& s=state;
-    if(s.notes++>=40 && s.notes%1200!=0) return;
+    if(s.notes++>=40 && s.notes%1200!=0 && !s.announceConfirmation) return;
+    s.announceConfirmation=false;
     std::ostringstream msg;
     msg<<"Native MV batch: "<<event<<" draws="<<draws<<" cacheMiB="<<(s.cache.used>>20)
-       <<" limitMiB="<<(s.cache.capacity()>>20)<<" ceilingMiB="<<(s.budget.ceiling>>20)
+       <<" limitMiB="<<(s.cache.capacity()>>20)<<" ceilingMiB="<<(s.ceiling()>>20)
        <<" headroomMiB="<<(s.budget.headroom>>20)<<" grow="<<s.promotions<<" trim="<<s.trims
        <<" accepted="<<s.accepted<<" refused="<<s.refused<<" cap="<<s.cache.pressure
        <<" keptPacked="<<s.savedAttachments<<" wideBatches="<<s.wideBatches
@@ -426,6 +473,8 @@ void note(const char* event,unsigned draws=0) noexcept try {
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
        <<" maxAttachUs="<<s.maxAttachUs<<" maxRecordUs="<<s.maxRecordUs
        <<" gpuOk="<<s.passed<<" gpuFallback="<<s.rerouted
+       <<" epoch="<<s.governor.epoch<<" epochOk="<<s.epochPassed<<" epochAccepted="<<s.epochAccepted
+       <<" cooling="<<s.cooling()
        <<" poolCap="<<s.owners.refused
        <<" buffers="<<s.primaries.size()<<":"<<s.tapes.size()<<":"<<s.skipped.size();
     log::write(log::Level::Info,msg.str());
@@ -460,7 +509,7 @@ void open(const DeviceState& dev,const Request& request) noexcept {
         return;
     }
     if(state.quality) {
-        state.update_budget(std::chrono::steady_clock::now());
+        state.update_budget(std::chrono::steady_clock::now(),true);
         if(state.suspended) return;
     }
     try {
@@ -555,6 +604,14 @@ void inspect(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,VkSubpassContents
     auto p=state.passes.find(b.renderPass);
     auto f=state.frames.find(b.framebuffer);
     if(p==state.passes.end()) return;
+    // defer() cannot run while paused. Poll on matching world passes
+    // only, without a new thread, allocation or wait on the game queue.
+    if(state.cooling()) {
+        if(!state.suspended && p->second.eligible() && f!=state.frames.end() &&
+           within_extent(state.scope,f->second.width,f->second.height))
+            state.update_budget(std::chrono::steady_clock::now());
+        return;
+    }
     if(enabled() && !state.suspended && f!=state.frames.end() && state.primaries.contains(cb)) {
         Pending candidate;
         if(eligible(cb,b,f->second,p->second,candidate)) state.pending.insert_or_assign(cb,std::move(candidate));
@@ -608,7 +665,7 @@ Program candidate(const VkGraphicsPipelineCreateInfo& p) noexcept try {
     }
     std::scoped_lock lock(gate);
     const auto i=state.passes.find(p.renderPass);
-    if(state.suspended || i==state.passes.end() || !i->second.eligible()) return {};
+    if(state.suspended || state.cooling() || i==state.passes.end() || !i->second.eligible()) return {};
     // A capacity-limited pass cannot use another two-view clone. Don't
     // compile one on the streaming thread just to reject it at submission.
     // Already-created pairs stay valid; the packed pipeline is always built.
@@ -638,14 +695,14 @@ bool inherit(const VkCommandBufferBeginInfo& info) noexcept {
        !info.pInheritanceInfo || info.pInheritanceInfo->pNext || info.pInheritanceInfo->subpass) return false;
     std::scoped_lock lock(gate);
     auto i=state.passes.find(info.pInheritanceInfo->renderPass);
-    return !state.suspended && state.indirect && i!=state.passes.end() && i->second.eligible();
+    return !state.suspended && !state.cooling() && state.indirect && i!=state.passes.end() && i->second.eligible();
 }
 void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditional) noexcept try {
     std::scoped_lock lock(gate);
     const bool primary=state.owners.tracked(cb,true);
     if(!primary && !state.owners.tracked(cb,false)) return;
     retire(cb,primary);
-    if(state.suspended) return;
+    if(state.suspended || state.cooling()) return;
     const auto skip=[&](const char* msg) {
         state.skipped.emplace(cb,msg);
     };
@@ -664,6 +721,7 @@ void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditio
     if(p==state.passes.end()) return skip("unknown inherited pass");
     if(!p->second.eligible()) return skip("unsupported inherited pass");
     auto tape=std::make_shared<Tape>();
+    tape->epoch=state.governor.epoch;
     tape->conditional=conditional;
     tape->shape=p->second;tape->framebuffer=inherit->framebuffer;
     state.tapes.emplace(cb,std::move(tape));
@@ -778,7 +836,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         note(reason);
         return false;
     };
-    if(s.suspended) return fallback("VRAM reserve");
+    if(s.suspended || s.cooling() || batch.epoch!=s.governor.epoch) return fallback("VRAM reserve");
     if(!batch.commands.empty() || children.empty() || children.size()>128) return fallback("multiple executes");
     try {
         if(s.samples<22 && (s.samples<12 || s.notes%120==0)) {
@@ -810,6 +868,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
                 return fallback(s.primaries.contains(child)?"primary child":"unknown secondary");
             }
             auto& t=*r->second;
+            if(t.epoch!=s.governor.epoch) return fallback("pre-pause secondary");
             if(!t.valid) return fallback(t.failure);
             conditional&=t.conditional;
             if(!t.sealed || !batch.pass.compatible(t.shape) ||
@@ -839,10 +898,10 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         const auto start=std::chrono::steady_clock::now();
         if(start<s.retry) return fallback("allocation cooldown");
         s.update_budget(start);
-        if(s.suspended) return fallback("VRAM reserve");
+        if(s.suspended || s.cooling()) return fallback("VRAM reserve");
         const bool bound=target.copy_bound(count,s.quality);
         if(bound && target.compact_opaque(count)) {
-            batch.compact=s.compact.fits(schedule,target.copy_weight()) && s.budget.ceiling>=CacheBudget::middle;
+            batch.compact=s.compact.fits(schedule,target.copy_weight()) && s.ceiling()>=CacheBudget::middle;
             if(!batch.compact) ++s.compactHeld;
         }
         if(bound && !batch.compact) {
@@ -851,17 +910,26 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
             return fallback("copy budget");
         }
         if(s.pressure.blocked(target)) return fallback("steady packed color");
+        const bool residentOnly=native_timing::transition.active(start);
         if(batch.input.used) {
             if(!conditional || !s.indirect) return fallback("guard unsupported");
-            batch.guard=guard_for(cb);
+            batch.guard=guard_for(cb,residentOnly);
+            if(residentOnly && !batch.guard) {
+                ++native_timing::cutPacked;
+                return fallback("cut: cold guard");
+            }
             if(!batch.guard || !batch.guard->available()) return fallback("guard slots");
         }
         batch.commands.reserve(children.size());
         const auto errors=s.cache.failures;
         const auto pressure=s.cache.pressure;
-        bool attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap,s.quality);
-        if(!attached && s.cache.pressure!=pressure && s.cache.capacity()<s.budget.ceiling) {
-            s.cache.resize(s.api,s.budget.promote(s.cache.capacity()));
+        bool attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap,s.quality,residentOnly);
+        if(!attached && residentOnly) {
+            ++native_timing::cutPacked;
+            return fallback("cut: cold targets");
+        }
+        if(!attached && s.cache.pressure!=pressure && s.cache.capacity()<s.ceiling()) {
+            s.cache.resize(s.api,std::min(s.ceiling(),s.budget.promote(s.cache.capacity())));
             ++s.promotions;
             s.pressure.entries={};
             s.cache.pressure=pressure; // count only passes actually kept on the packed route
@@ -939,7 +1007,9 @@ Count end(VkCommandBuffer cb) noexcept {
         state.multiSource+=batch.input.used>1;
         state.crossPipelineSaved+=saved;
         state.repacked+=batch.input.repacked;
-        if(++state.accepted==1 && !state.suspended) status.store(Status::Recorded,std::memory_order_relaxed);
+        ++state.accepted;
+        if(!state.suspended && !state.cooling() && batch.epoch==state.governor.epoch &&
+           ++state.epochAccepted==1) status.store(Status::Recorded,std::memory_order_relaxed);
         note(batch.pass.colors?"opaque":"depth",count);
     }
     return {1,batch.pass.colors?0u:count,batch.pass.colors?count:0u};

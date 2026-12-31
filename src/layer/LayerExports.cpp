@@ -4635,7 +4635,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
         LayerState::instance().camera_binding_probe().on_create_buffer(*buffer, create_info);
     }
     if (private_resources && result == VK_SUCCESS && create_info && buffer) private_resources->buffer(*buffer, *create_info);
-    if(mv::accepting() && result==VK_SUCCESS && buffer && create_info &&
+    if(mv::tracking() && result==VK_SUCCESS && buffer && create_info &&
        (create_info->usage&VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) mv::buffer(device,*buffer,create_info);
     return result;
 }
@@ -4644,7 +4644,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyBuffer(VkDevice device, VkBuffer buffer, con
     auto* private_resources = private_resource_observer(device);
     const auto fn=recording_call<vkDestroyBuffer>(device,"vkDestroyBuffer",private_resources);
     if(fn.forward_only()) { return fn(device, buffer, allocator); }
-    if(mv::accepting()) mv::buffer(device,buffer,nullptr);
+    if(mv::tracking()) mv::buffer(device,buffer,nullptr);
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
     if (LayerState::instance().is_primary_device(device) &&

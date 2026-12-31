@@ -83,7 +83,7 @@ constexpr bool within_extent(Trial trial,uint32_t width,uint32_t height) noexcep
 
 // The menu runs on another thread. Only publish session-level evidence,
 // never inspect command buffers or wait for device work from the UI.
-enum class Status : uint8_t { Off, Audit, Fallback, Armed, Recorded, Confirmed };
+enum class Status : uint8_t { Off, Audit, Fallback, Armed, Recorded, Confirmed, Cooling };
 inline std::atomic<Status> status{Status::Off};
 // Only an admitted Ultra+ / FidelityFX trial can request larger depth and
 // motion snapshots. Losing the reserve stops new snapshots, not live readers.

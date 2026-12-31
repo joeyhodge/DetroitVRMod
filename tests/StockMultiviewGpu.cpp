@@ -246,6 +246,10 @@ struct Fixture {
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,nullptr,pool,
                                       VK_COMMAND_BUFFER_LEVEL_SECONDARY,1};
         VK(vkAllocateCommandBuffers(d,&ai,&alternate));
+        return recordAlternate();
+    }
+    int recordAlternate() {
+        const auto& t=targets;
         VkCommandBufferInheritanceConditionalRenderingInfoEXT inherit{
             VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_CONDITIONAL_RENDERING_INFO_EXT,nullptr,VK_TRUE};
         VkCommandBufferInheritanceInfo second{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,&inherit,
@@ -256,6 +260,42 @@ struct Fixture {
         bind(alternate,192);
         vkCmdDrawIndexed(alternate,6,1,0,0,0);
         VK(vkEndCommandBuffer(alternate));
+        return 0;
+    }
+
+    int recover() {
+        using namespace std::chrono_literals;
+        // Feed the WMR budget dip to a small GPU fixture, never put the
+        // user's machine under real VRAM pressure. Both recordings reference
+        // the old framebuffer. Neither can survive its retirement.
+        QualityGovernor governor;
+        CacheBudget report;
+        report.heap=0;
+        auto now=QualityGovernor::Clock::time_point{};
+        auto observe=[&](unsigned freeMiB) {
+            report.headroom=freeMiB*CacheBudget::MiB;
+            now+=1s;
+            if(!governor.sample(report,cache.used,false,now)) return false;
+            cache.resize(api,governor.limit);
+            return true;
+        };
+        const auto pinned=cache.used;
+        CHECK(pinned && observe(414) && governor.paused() && cache.used==pinned);
+        CHECK(observe(3197) && !governor.votes && cache.used==pinned);
+        VK(vkResetCommandBuffer(cb,0));
+        VK(vkResetCommandBuffer(alternate,0));
+        cache.retire(cb);
+        cache.resize(api,0);
+        CHECK(!cache.used && cache.evictions==2);
+        for(int n=0;n<3;++n) CHECK(observe(3197) && governor.paused());
+        CHECK(observe(3197) && governor.limit==QualityGovernor::small && governor.epoch==1);
+        CHECK(!cache.attach(api,d,memoryProps,cb,targets,UINT32_MAX,false,true));
+        CHECK(cache.allocations==2 && !cache.pressure && !cache.failures);
+        CHECK(cache.attach(api,d,memoryProps,cb,targets) && cache.allocations==4);
+        CHECK(recordAlternate()==0);
+        CHECK(run(8,1)==0);
+        CHECK(run(-2,2)==0);
+        std::puts("Quality MV: guarded pair and fallback passed after VRAM recovery");
         return 0;
     }
 
@@ -283,9 +323,10 @@ struct Fixture {
         std::memcpy(map+base+256,indirect,20);std::memcpy(map+base+288,indirect+1,20);
         VK(vkResetCommandBuffer(cb,0));
         const auto old=targets.framebuffer;
+        const auto allocated=cache.allocations;
         cache.retire(cb);
-        CHECK(cache.attach(api,d,memoryProps,cb,targets));
-        CHECK(old==targets.framebuffer && cache.allocations==2);
+        CHECK(cache.attach(api,d,memoryProps,cb,targets,UINT32_MAX,false,true));
+        CHECK(old==targets.framebuffer && cache.allocations==allocated);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         VK(vkBeginCommandBuffer(cb,&begin));
         if(timer) {
@@ -469,6 +510,7 @@ int check_mv_gpu(VkDevice d,VkQueue q,VkCommandBuffer cb,VkCommandPool pool,cons
             CHECK(f.setup(props,vertex,fragment)==0);
             CHECK(f.compare(large)==0);
             CHECK(f.run(8,2)==0); // both eyes take the original draws on guard failure
+            if(height==144) CHECK(f.recover()==0);
         }
         return 0;
     }

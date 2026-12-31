@@ -1,5 +1,6 @@
 #include "layer/StockPipelineRecipe.hpp"
 #include "layer/StockPipelineWork.hpp"
+#include "common/StockNativeTiming.hpp"
 #include "runtime/StockAtlasExport.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -193,4 +194,16 @@ void simulator_exports() {
     CHECK(std::filesystem::remove(path));
 }
 }
-int main() { pipeline_index();recipes();contention();simulator_exports(); }
+int main() {
+    using namespace std::chrono_literals;
+    detroitvr::native_timing::Transition window;
+    const auto t=decltype(window)::Clock::time_point{}+1s;
+    CHECK(!window.active(t) && window.backlog(false,t)==8);
+    window.mark(t);
+    CHECK(window.backlog(false,t+99ms)==3 && window.backlog(true,t+99ms)==32);
+    CHECK(!window.active(t+100ms));
+    window.mark(t+150ms);
+    window.mark(t+120ms); // late delivery from an earlier bind
+    CHECK(window.active(t+249ms) && !window.active(t+250ms));
+    pipeline_index();recipes();contention();simulator_exports();
+}

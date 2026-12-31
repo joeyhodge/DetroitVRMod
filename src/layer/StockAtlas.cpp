@@ -342,7 +342,9 @@ struct Job {
             else ++native_timing::failed;
         });
         if(demand) {
-            native_timing::firstBind.record(Clock::now()-start,1);
+            const auto finished=Clock::now();
+            native_timing::firstBind.record(finished-start,1);
+            if(finished-start>=std::chrono::milliseconds(35)) native_timing::transition.mark(finished);
             if(status==prewarm::Start::Demand) ++native_timing::claimed;
             else if(status==prewarm::Start::Joined) ++native_timing::joined;
             else ++native_timing::ready;
@@ -427,7 +429,8 @@ struct Compiler {
         } catch(...) {jobs.erase(prog.original);throw;}
         // Never put an idle delay in front of a possible first bind. Back
         // off the helper instead while Detroit is creating its own pipelines.
-        const auto backlog=native_timing::originals.load() ? 32u : 8u;
+        const auto backlog=native_timing::transition.backlog(native_timing::originals.load()!=0,
+                                                            std::chrono::steady_clock::now());
         bool helper=false;
         if(!shared && !queue.submit(task,backlog,&helper)) {
             state.programs.erase(prog.original);
@@ -436,6 +439,7 @@ struct Compiler {
             return false;
         }
         if(helper) ++native_timing::helpers;
+        if(helper && backlog<8) ++native_timing::cutHelpers;
         if(shared) ++native_timing::coalesced;
         else ++native_timing::queued;
         return true;
@@ -523,7 +527,7 @@ void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) no
         auto adjusted=marker_coverage_variant(words);
         if(!adjusted) adjusted=fx==LightProgram::Reflection || light_program(words,false)==LightProgram::Reflection ?
             reflection_variant(words,fx==LightProgram::Reflection) : vertex_variant(words);
-        if(adjusted && mv::accepting() && adjusted->light==LightProgram::None) {
+        if(adjusted && mv::tracking() && adjusted->light==LightProgram::None) {
             if(auto stereo=vertex_variant(words,true)) pair=std::make_shared<Variant>(std::move(*stereo));
         }
         if(adjusted) v=std::make_shared<Variant>(std::move(*adjusted));

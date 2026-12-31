@@ -315,7 +315,7 @@ struct Panel {
             if(!c.can_multiview())
                 hint("Use Game scale, Auto transfer, Balanced or FidelityFX, and any Native output except 4K.");
             else if(c.output>2 || c.resolve==9)
-                hint("One launch. Use 100% game scale. If memory runs low, regular Native takes over until restart.");
+                hint("One launch. Use 100% game scale. Low VRAM pauses multiview; regular Native continues.");
             else hint("One launch. Use 100% game scaling. Unsupported devices and passes keep regular Native.");
             if(c.portable() && app.checks.headset) {
                 const auto pos=app.output.find("Multiview GPU: ");
@@ -592,11 +592,13 @@ struct Panel {
         const auto& mv=report.multiview;
         if(!mv.unavailable.empty()) {
             ui::TextWrapped("Regular Native (multiview unavailable): %s",mv.unavailable.c_str());
+        } else if(mv.cooling) {
+            hint("Multiview paused for VRAM. Regular Native stereo continues while memory recovers.");
         } else if(mv.batch) {
             if(mv.passed) hint("Multiview confirmed by GPU on eligible batches. Other passes keep Native.");
             else if(mv.recorded) hint("Multiview recorded. No guarded GPU passes confirmed in this sample.");
             else hint("Multiview armed. No eligible batch recorded in this sample.");
-            ui::Text("Multiview guard: %u passed   /   %u used Native   /   Peak scratch %u MiB",mv.passed,mv.fallback,mv.peak);
+            ui::Text("Guard: %u passed since arm   /   %u lifetime fallbacks   /   Peak %u MiB",mv.passed,mv.fallback,mv.peak);
             if(mv.pressure || mv.pool || mv.errors)
                 ui::TextColored(ui::ColorConvertU32ToFloat4(gold),"Cache pressure %u    Tracking limit %u    Allocation failures %u",mv.pressure,mv.pool,mv.errors);
         } else if(mv.audit) hint("Multiview audit only. Rendering stayed on regular Native.");

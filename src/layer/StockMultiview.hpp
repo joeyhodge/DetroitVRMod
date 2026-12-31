@@ -72,7 +72,11 @@ inline bool observing() noexcept {
 inline bool enabled() noexcept { return mode.load(std::memory_order_relaxed)==2; }
 // Keep enabled() true while draining: deferred original commands and
 // recording-scoped leases still need the end/reset/free hooks.
-inline bool accepting() noexcept {return enabled() && status.load(std::memory_order_relaxed)!=Status::Fallback;}
+inline bool tracking() noexcept {return enabled() && observing();}
+inline bool accepting() noexcept {
+    const auto current=status.load(std::memory_order_relaxed);
+    return enabled() && current!=Status::Fallback && current!=Status::Cooling;
+}
 void open(const DeviceState&,const Request&) noexcept;
 void close(VkDevice) noexcept;
 void buffer(VkDevice,VkBuffer,const VkBufferCreateInfo*) noexcept;

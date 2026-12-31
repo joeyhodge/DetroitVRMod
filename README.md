@@ -221,6 +221,10 @@ larger presets through Ultra+ are optional and require extra GPU memory.
 Native. Detection alone does not confirm GPU use: check the
 Rendering page in the headset or Diagnostics after the run. This optimization
 does not increase resolution. Leave it unchecked for the regular Native path.
+In [r209](docs/Native-r209.md), a temporary VRAM shortage can pause multiview
+without disabling stereo. If the memory budget recovers, check for a **new**
+GPU confirmation. Native also avoids cold multiview allocations during camera
+cuts and restores Auto FidelityFX detail sooner after a sustained light load.
 See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
 pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
 The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native

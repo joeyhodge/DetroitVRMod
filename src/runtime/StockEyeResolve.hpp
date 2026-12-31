@@ -257,10 +257,18 @@ struct ResolveBudget {
         // the full 2D filter costs considerably more than the pixel ratio.
         const double headroom=restore_hud ? .46 : half_row && row ? .43 :
             guided_output && step==3 && !paused ? (probe ? .52 : .40) : .62;
+        // Only shorten Auto's healthy row path. A width-only promotion is
+        // cheap; the subsequent move back to 2D needs a longer, cheaper run.
+        // Keep the old threshold and full retry delay after any rebound.
+        const bool recover=steadyRow && profile==Profile::Auto && !defer_hud &&
+                           !defer_detail && !rebounds;
+        const auto restoreVotes=recover ? (half_row ? 240u : 144u) :
+                                guided_output ? 360u : 180u;
         // One brief upload should not erase six seconds of headroom.
         // Repeated spikes still drain the vote and normal overload wins.
         if(holdPromotion) light=0;
         else if(ms<headroom*threshold) ++light;
+        else if(recover && ms<threshold && light>4) light-=4;
         else if(probe && ms<2*threshold && light>16) light-=16;
         else light=0;
         // When a restored level immediately overruns the GPU again, increase
@@ -291,7 +299,7 @@ struct ResolveBudget {
                 paused=true;
             }
             light=expensive=pressure=0;
-        } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
+        } else if((paused || step) && light>=(restoreVotes<<rebounds)) {
             if(guided_output && paused) paused=false;
             else if(restore_hud) defer_hud=false;
             else if(step==2 && defer_detail) defer_detail=false;

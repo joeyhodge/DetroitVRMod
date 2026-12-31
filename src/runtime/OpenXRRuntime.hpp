@@ -90,14 +90,7 @@ public:
     bool begin_stock_camera_frame(const CameraFrameKey& key,CameraRenderPose& output,StockFraming* framing=nullptr,
         bool defer_left=false) override;
     void stock_missed_tick(const CameraFrameKey& key,bool eligible) noexcept override;
-    void note_stock_cut(StockCut reason) noexcept override {
-        if(m_experience.load().comfort==3 &&
-           (reason==StockCut::Rotation || reason==StockCut::Translation || reason==StockCut::History))
-            m_comfort.cut(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
-        if(reason>StockCut::None && reason<StockCut::Count)
-            m_stock_cuts[static_cast<size_t>(reason)].fetch_add(1,std::memory_order_relaxed);
-    }
+    void note_stock_cut(StockCut reason) noexcept override;
     void note_stock_travel(uint32_t eye) noexcept override {
         if(eye<2) m_stock_travel[eye].fetch_add(1,std::memory_order_relaxed);
     }

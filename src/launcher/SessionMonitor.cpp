@@ -60,7 +60,8 @@ void Monitor::line(std::string_view entry) {
        has("OpenXR Reproject: no extra history allocation") || has("using desktop resolution") ||
        has("framing requested") || has("OpenXR recenter requested by ") || has("Native MV: paired geometry") ||
        has("Native MV: audit only") || has("Native MV: indirect GPU") || has("Native MV: direct only") ||
-       has("Native MV: using regular Native:") ||
+       has("Native MV: using regular Native:") || has("Native MV: VRAM pause;") ||
+       has("Native MV: adjusted scratch limit") ||
        (has("Stock eye:") && (has("lateLocked=1") || has("locked main return cancelled")))) say(entry);
     if(has("Texture filter:") && ((has(" applied=") && first("filter")) || (has("using stock") && first("stock")))) say(entry);
     if(auto d=desktop::Delivered::parse(entry)) {
@@ -69,8 +70,10 @@ void Monitor::line(std::string_view entry) {
             dimensions(d->world),dimensions(d->tile),dimensions(d->left),dimensions(d->right));
         if(desc!=size) {size=desc; say(size);}
     }
+    if(has("Native MV: paired geometry resumed")) notices.erase("gpu");
     if(has("Native MV batch:")) {
-        if(auto n=value(" gpuOk=");n && first("gpu")) say(std::format("Multiview: GPU confirmed {} guarded batches.",n));
+        if(auto n=value(has(" epochOk=") ? " epochOk=" : " gpuOk=");n && !value(" cooling=") && first("gpu"))
+            say(std::format("Multiview: GPU confirmed {} guarded batches.",n));
         if(auto n=value(" cap=");n && first("capacity")) say(std::format("Multiview cache capacity reached ({} batches). Affected batches keep regular Native stereo.",n));
         if(auto n=value(" poolCap=");n && first("tracking")) say(std::format("Multiview command tracking limit reached ({}). Using Native fallback.",n));
         if(auto n=value(" cacheErrors=");n && first("allocation")) say(std::format("Multiview cache allocation failed ({}). Using Native fallback.",n));

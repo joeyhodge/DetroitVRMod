@@ -45,11 +45,13 @@ shortcuts and do not inherit the graphical launcher settings.
 Detect headset reports the runtime GPU as a candidate, not proof. Detroit's
 device and each geometry pass are checked again. In the Rendering page
 (F7), Armed means ready, Recorded means commands were built, and GPU
-confirmed means at least one guarded batch ran during this session. Native
-fallback means the device, output or memory check failed. FidelityFX and
-outputs above Ultra require a reported local memory budget. Losing the
-reserve during play disables multiview until restart. Unsupported individual
-passes keep regular Native. See Diagnostics for reasons and cumulative counts.
+confirmed means a guarded batch ran since the last activation. FidelityFX
+and outputs above Ultra require a reported local memory budget. A VRAM pause
+keeps regular Native stereo. When the old recordings have retired and usable
+memory stays high, multiview restarts with a smaller cache. Check for a new
+GPU confirmation in Diagnostics. Native fallback after a failed startup check,
+missing or changed budget heap, or failed scratch allocation lasts until
+restart. Unsupported individual passes always keep regular Native.
 
 Start the corresponding game client normally. Open **DetroitVRLauncher.exe**,
 choose the installation, runtime and renderer, then **Launch VR**. A new Epic

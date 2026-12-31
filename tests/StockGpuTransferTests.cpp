@@ -271,6 +271,40 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         CHECK(congested.step==3);
         run(400,.7,true);
         CHECK(!budget.half_row && !budget.light);
+        {
+            auto recovering=budget;
+            auto cost=[&](unsigned frames,double ms,bool hold=false) {
+                while(frames--) recovering.sample(ms,900,true,false,true,hold);
+            };
+            cost(143,.8);
+            CHECK(!recovering.half_row && recovering.light==143);
+            cost(1,.8,true); // cut or paired delivery pressure
+            CHECK(!recovering.light);
+            cost(144,1.2);
+            CHECK(recovering.half_row && recovering.step==2);
+            cost(239,.84);
+            cost(1,1.10); // isolated, still well inside the display budget
+            CHECK(recovering.light==235 && recovering.step==2);
+            cost(5,.84);
+            CHECK(recovering.step==1 && !recovering.half_row);
+            cost(24,2.6);
+            CHECK(recovering.step==2 && recovering.half_row && recovering.rebounds==1);
+            cost(719,.8);
+            CHECK(recovering.step==2);
+            cost(1,.8);
+            CHECK(recovering.step==1);
+            recovering=budget;
+            cost(143,.8);
+            cost(1,2.6);
+            CHECK(!recovering.light && !recovering.half_row);
+            recovering.reference_hz=90;
+            cost(359,.7);
+            CHECK(!recovering.half_row);
+            recovering=budget;
+            recovering.profile=gpu::ResolveBudget::Profile::Quality;
+            cost(359,.7);
+            CHECK(!recovering.half_row);
+        }
         run(360,.7);
         CHECK(budget.half_row && target().dst_width==1876);
         run(360,.7);

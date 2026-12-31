@@ -230,7 +230,7 @@ int main() {
         B policy;
         props.memoryHeapCount=1;
         props.memoryHeaps[0]={8192*M,VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
-        report.heapBudget[0]=7168*M;
+        report.heapBudget[0]=7260*M;
         const auto sample=[&](unsigned freeMiB) {
             report.heapUsage[0]=report.heapBudget[0]-freeMiB*M;
             policy.sample(props,report);
@@ -248,6 +248,55 @@ int main() {
         sample(1311);CHECK(!policy.fits_quality(0,true) && policy.fits_quality(M,true));
         sample(1024);CHECK(policy.fits_quality(B::base,true));
         sample(1023);CHECK(!policy.fits_quality(B::high,true));
+        policy={};
+        CHECK(sample(1400)==B::base && sample(1400)==B::middle && sample(1152)==B::middle);
+        CHECK(policy.fits_quality(160*M,true) && !policy.fits_quality(160*M,true,B::middle));
+        auto constrained=policy;
+        constrained.constrain_growth(160*M,true);
+        CHECK(constrained.ceiling==B::base);
+        policy.constrain_growth(192*M,true);
+        CHECK(policy.ceiling==B::middle);
+        {
+            using G=QualityGovernor;
+            using namespace std::chrono;
+            G g;
+            G::Clock::time_point now{};
+            auto check=[&](unsigned free,unsigned used=0,unsigned step=1) {
+                now+=seconds(step);
+                sample(free);
+                return g.sample(policy,used*M,false,now);
+            };
+            CHECK(check(7208) && check(790,270) && g.limit==B::base);
+            CHECK(check(630,270) && g.limit==G::medium);
+            CHECK(check(550,180) && g.limit==G::small);
+            // r208 WMR: 414 MiB free, 120 MiB still pinned, then the
+            // process budget grew again. One healthy reading isn't enough.
+            CHECK(check(414,120) && g.paused() && !g.epoch);
+            for(int n=0;n<6;++n) CHECK(check(3197,120) && g.paused() && !g.votes);
+            CHECK(check(3197) && check(3197,0,0) && g.votes==1);
+            CHECK(check(1055) && !g.votes && g.paused());
+            CHECK(check(3197) && check(3197) && check(3197,0,6) && g.votes==1);
+            CHECK(check(3197) && check(3197) && g.paused());
+            CHECK(check(3197) && g.limit==G::small && g.epoch==1);
+            for(int n=0;n<3;++n) CHECK(check(3197,60));
+            CHECK(g.limit==G::medium);
+            for(int n=0;n<3;++n) CHECK(check(3197,120));
+            CHECK(g.limit==B::base);
+            CHECK(check(511,270) && g.paused());
+            for(int n=0;n<7;++n) CHECK(check(2000) && g.paused());
+            CHECK(check(2000) && g.epoch==2 && g.limit==G::small);
+            G high;
+            sample(1300);
+            CHECK(high.sample(policy,0,true,now) && high.limit==G::medium);
+            sample(1023);
+            CHECK(high.sample(policy,128*M,true,now+1s) && high.paused());
+            sample(1500);
+            for(int n=0;n<10;++n) CHECK(high.sample(policy,0,true,now+seconds(2+n)) && high.paused());
+            policy.heap=1;
+            CHECK(!g.sample(policy,0,false,now+20s));
+            policy.heap=UINT32_MAX;
+            CHECK(!g.sample(policy,0,false,now+21s));
+        }
         props.memoryHeapCount=2;props.memoryHeaps[1]=props.memoryHeaps[0];
         CHECK(sample(3000)==B::base && sample(3000)==B::base && policy.heap==UINT32_MAX && !policy.fits_quality(B::base));
         props.memoryHeaps[1].size=214*M;
@@ -268,6 +317,27 @@ int main() {
         guarded.retire(a);
         guarded.resize(local,0);
         CHECK(guarded.used==0 && local.clean());
+        // Drop idle copies first. A pause must neither revoke live work
+        // nor reuse a sidecar while an old command buffer still owns it.
+        {
+            TargetCache c(B::base);
+            auto sixty=shape(unsigned(60*M),0);
+            for(unsigned n=1;n<=4;++n)
+                CHECK(c.attach(local,dev,props,handle<VkCommandBuffer>(n),sixty,0,true));
+            c.retire(a);c.retire(b);
+            c.resize(local,QualityGovernor::small);
+            CHECK(c.used==120*M && c.evictions==2 && local.frames.size()==2);
+            CHECK(!c.attach(local,dev,props,a,sixty,0,true));
+            c.resize(local,0);
+            CHECK(c.used==120*M && !c.attach(local,dev,props,b,sixty,0,true));
+            c.retire(handle<VkCommandBuffer>(3));c.resize(local,0);
+            CHECK(c.used==60*M && !local.bad);
+            c.retire(handle<VkCommandBuffer>(4));c.resize(local,0);
+            CHECK(local.clean() && !c.used);
+            c.resize(local,QualityGovernor::small);
+            CHECK(c.attach(local,dev,props,a,sixty,0,true) && c.used==60*M);
+            c.retire(a);c.release(local);CHECK(local.clean());
+        }
         props.memoryHeapCount=1;report.heapBudget[0]=0;
         policy.sample(props,report);CHECK(policy.headroom==0 && policy.ceiling==B::base);
         // r189's Wide run used four 63 MiB depth leases. Replay seven

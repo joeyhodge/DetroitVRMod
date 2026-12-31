@@ -311,6 +311,7 @@ void draw_panel(const Model& model) {
         const bool trial=native && mvState!=mv::Status::Off;
         const char* mvLabel=mvState==mv::Status::Confirmed ? "< GPU confirmed >" :
             mvState==mv::Status::Recorded ? "< Recorded >" : mvState==mv::Status::Armed ? "< Armed >" :
+            mvState==mv::Status::Cooling ? "< VRAM pause >" :
             mvState==mv::Status::Audit ? "< Audit only >" : "< Native fallback >";
         row(Row::RouteInfo,trial ? "  Native 2.4 / MV" : "  Route status",trial ? mvLabel :
             mono ? "< Mono: centered >" : model.route_info==1 ?
@@ -456,6 +457,7 @@ void draw_panel(const Model& model) {
             "Adjacent game ticks. Choose at launch.";
         if(native && model.row==Row::RouteInfo && model.multiview!=mv::Status::Off)
             help=model.multiview==mv::Status::Fallback ? "Using Native. See launcher diagnostics." :
+                model.multiview==mv::Status::Cooling ? "Native stereo. Will retry after VRAM recovers." :
                 model.multiview==mv::Status::Audit ? "Audit only. Using regular Native." :
                 "This run: eligible passes only. Launch option.";
         if((native || mono) && model.row==Row::Spectator) help="Hold last image across short gaps.";

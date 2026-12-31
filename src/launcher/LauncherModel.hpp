@@ -299,7 +299,7 @@ struct Quality {
 };
 
 struct MultiviewReport {
-    bool armed{},audit{},batch{},recorded{};
+    bool armed{},audit{},batch{},recorded{},cooling{};
     std::string unavailable;
     unsigned passed{},fallback{},peak{},pressure{},errors{},pool{};
     void observe(std::string_view line) {
@@ -310,17 +310,21 @@ struct MultiviewReport {
             unavailable=line.substr(0,std::min<size_t>(line.find_first_of("\r\n"),160));
             return;
         }
-        if(line.find("Native MV: paired geometry armed")!=line.npos) {*this={};armed=true;}
+        if(line.find("Native MV: VRAM pause;")!=line.npos) {*this={};cooling=true;return;}
+        if(line.find("Native MV: paired geometry armed")!=line.npos ||
+           line.find("Native MV: paired geometry resumed")!=line.npos) {*this={};armed=true;}
         if(line.find("Native MV: audit only;")!=line.npos) {*this={};audit=true;}
         // In-flight batches may retire after the device switched to packed Native.
-        if(!unavailable.empty() || line.find("Native MV batch:")==line.npos) return;
-        // Guard decisions are cumulative, not per-interval counters.
+        if(!unavailable.empty() || cooling || line.find("Native MV batch:")==line.npos) return;
+        if(metric<unsigned>(line," cooling=").value_or(0)) {*this={};cooling=true;return;}
+        // Don't report pre-pause GPU evidence as proof of a successful recovery.
         const auto ok=metric<unsigned>(line," gpuOk="),alt=metric<unsigned>(line," gpuFallback=");
         const auto bytes=metric<unsigned>(line," peakMiB="),cap=metric<unsigned>(line," cap=");
         const auto failed=metric<unsigned>(line," cacheErrors="),limit=metric<unsigned>(line," poolCap=");
         if(!ok || !alt || !bytes || !cap || !failed || !limit) return;
-        batch=true;passed=*ok;fallback=*alt;peak=*bytes;pressure=*cap;errors=*failed;pool=*limit;
-        recorded=metric<unsigned>(line," accepted=").value_or(0)>0;
+        batch=true;passed=metric<unsigned>(line," epochOk=").value_or(*ok);
+        fallback=*alt;peak=*bytes;pressure=*cap;errors=*failed;pool=*limit;
+        recorded=metric<unsigned>(line," epochAccepted=").value_or(metric<unsigned>(line," accepted=").value_or(0))>0;
     }
 };
 

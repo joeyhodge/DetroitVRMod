@@ -341,6 +341,15 @@ int main() {
     CHECK(status.armed && status.unavailable.empty());
     status.observe("Native MV batch: opaque accepted=1 gpuOk=0 gpuFallback=0 cap=0 cacheErrors=0 peakMiB=80 poolCap=0");
     CHECK(status.recorded && !status.passed);
+    status.observe("Native MV: VRAM pause; regular Native epoch=0 freeMiB=414");
+    status.observe("Native MV batch: opaque cap=3 cacheErrors=0 peakMiB=360 gpuOk=471 gpuFallback=0 poolCap=0");
+    CHECK(status.cooling && !status.armed && !status.passed);
+    status.observe("Native MV: paired geometry resumed epoch=1");
+    CHECK(!status.cooling && status.armed && !status.passed);
+    status.observe("Native MV batch: opaque cap=3 cacheErrors=0 peakMiB=360 gpuOk=471 gpuFallback=0 poolCap=0 accepted=474 epochAccepted=0 epochOk=0");
+    CHECK(!status.passed && !status.recorded);
+    status.observe("Native MV batch: opaque cap=3 cacheErrors=0 peakMiB=360 gpuOk=472 gpuFallback=0 poolCap=0 epochAccepted=2 epochOk=1");
+    CHECK(status.passed==1 && status.recorded);
     CHECK(mv.armed && !mv.audit && mv.batch && mv.passed==28 && mv.fallback==1 && mv.pressure==1 &&
           !mv.errors && !mv.pool && mv.peak==244);
     const auto& sample=report.samples.front();
