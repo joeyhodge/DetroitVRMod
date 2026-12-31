@@ -22,7 +22,7 @@ inline constexpr const char* rates[]{"Auto","45","60","72","80","90","120"};
 
 enum class Task { Check, Detect, Launch, EpicInventory, Identify, FlatEpic, Find };
 
-// Launch.ps1 reports these separately from a missing runtime or failed probe.
+// DetroitVRSession reports these separately from a missing runtime or failed probe.
 inline constexpr unsigned hdr_blocked_exit=42, restore_failed_exit=43;
 
 // Never treat a successful folder lookup or file inventory as launch approval.
@@ -194,19 +194,6 @@ struct Options {
         return out;
     }
 };
-
-enum class ScriptBlock { None, Unsigned, Policy };
-inline ScriptBlock launch_script_block(std::string_view output) noexcept {
-    if(output.find("Launch.ps1")==output.npos) return ScriptBlock::None;
-    // Windows PowerShell 5.1 can report ParentContainsErrorRecordException
-    // rather than PSSecurityException for a downloaded unsigned script.
-    const bool blocked=output.find("PSSecurityException")!=output.npos ||
-        (output.find("SecurityError")!=output.npos && output.find("UnauthorizedAccess")!=output.npos &&
-         output.find("about_Execution_Policies")!=output.npos);
-    if(!blocked) return ScriptBlock::None;
-    if(output.find("not digitally signed")!=output.npos) return ScriptBlock::Unsigned;
-    return ScriptBlock::Policy;
-}
 
 inline std::wstring profile_id(std::string_view output) {
     std::wstring found;

@@ -29,8 +29,8 @@ switched by the launcher. Exit Detroit and relaunch unchecked to compare.
 Equivalent PowerShell commands from a built package (choose one):
 
 ```powershell
-.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput Desktop -Transfer Auto -Resolve Balanced -Multiview On
-.\Launch.ps1 -Mode Simulator -Stereo Native -NativeOutput Desktop -Resolve Balanced -Multiview On
+.\DetroitVRSession.exe -Mode WMR -Stereo Native -NativeOutput Desktop -Transfer Auto -Resolve Balanced -Multiview On
+.\DetroitVRSession.exe -Mode Simulator -Stereo Native -NativeOutput Desktop -Resolve Balanced -Multiview On
 ```
 
 Append `-CheckOnly` to verify the files and launch options without starting

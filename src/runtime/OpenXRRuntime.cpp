@@ -429,6 +429,7 @@ bool OpenXRRuntime::create_instance() {
         return false;
     }
     m_limit_width=system.graphicsProperties.maxSwapchainImageWidth;
+    m_layer_limit=std::max(1u,system.graphicsProperties.maxLayerCount);
     m_limit_height=system.graphicsProperties.maxSwapchainImageHeight;
     {
         std::lock_guard lock{m_stats_mutex};
@@ -1986,16 +1987,24 @@ std::optional<bool> OpenXRRuntime::repeat_stock_projection_locked(const XrFrameS
     StockMonoUi ui;
     const bool projected=show_settings && m_mono_project_ui && saved.settings_optics &&
         ui.project(*saved.settings,*saved.settings_optics,m_local_space,m_view_space,m_ui_width,m_ui_height);
-    const XrCompositionLayerBaseHeader* layers[]{
+    const XrCompositionLayerBaseHeader* layers[5]{
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
         projected ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui.layer) :
         show_settings ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&*saved.settings) : nullptr};
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime=frame.predictedDisplayTime;end.environmentBlendMode=m_environment_blend_mode;
     end.layerCount=show_settings ? 2U : 1U;end.layers=layers;
+    std::array<XrCompositionLayerQuad,4> extras{};
+    const bool extra=extra_layers(projection,end,layers,extras,false);
     const auto result=m_end_frame(m_session,&end);
     if(result==XR_SUCCESS) {++m_stock_outcomes.repeats;return true;}
     m_released_stock_projection.reset();
+    if(extra && StockMonoUi::rejected(result)) {
+        if(layers[0]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)) m_guide_rejected=true;
+        else m_screen_anchor.rejected=true;
+        log_xr_result("Optional XR layer declined; returning to projection",result);
+        return false;
+    }
     if(projected && StockMonoUi::rejected(result)) {
         m_mono_project_ui=false;
         log_xr_result("Mono settings projection rejected; reverting to runtime quad",result);
@@ -2489,7 +2498,10 @@ bool OpenXRRuntime::begin_camera_frame(const CameraFrameKey& key,CameraRenderPos
                 pending.pose=fresh;
                 const auto request=m_stock_camera.load();
                 const bool framed=pending.apply_stock_framing(request.framing);
-                const bool calibrated=calibrate_stock_pair(pending.pose,request.camera());
+                const auto calibration=m_comfort.apply(request.camera(),m_experience.load().comfort,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(sample.time_since_epoch()).count(),
+                    m_stock_rmb.load(std::memory_order_relaxed));
+                const bool calibrated=calibrate_stock_pair(pending.pose,calibration);
                 if(stock_mono() && (!framed || !calibrated)) {
                     pending.stock_cancelled=true;
                     if(!m_native_optics_warning) {
@@ -4726,6 +4738,9 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" hudPatches="<<o.hud_regions<<" dialogueHQ="<<o.dialogue_pairs
        <<" mirrorExcluded="<<o.mirror_exclusions
        <<" effectExcluded="<<o.effect_exclusions
+       <<" balanceDispatch="<<o.balance_dispatches<<" detailDispatch="<<o.detail_dispatches
+       <<" comfortPairs="<<o.comfort_pairs<<" documentFrames="<<o.document_frames
+       <<" screenFrames="<<o.theater_frames<<" aimFrames="<<o.guide_frames
        <<" gpuNaps="<<o.gpu_naps<<" gpuHits="<<o.gpu_hits
        <<" gpuWaitUs="<<o.gpu_wait_us<<" gpuTimeouts="<<o.gpu_timeouts
        <<" tailDeferrals="<<o.tail_deferrals
@@ -5350,13 +5365,17 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     // F6 is explicit. A prompt stencil can cover a whole eye: in that
     // case no guessed crop is safe. Use the current frame at the original
     // target, without temporal blending, while the reader is active.
-    const bool reading=paired_atlas && shape.dst_height && m_resolve.full_hud &&
-        !m_resolve.budget.paused && m_resolve.budget.step<3 && m_scene_upload.stock[0].dialogue &&
+    const auto experience=m_experience.load();
+    const bool document=m_screen.load().mode==1;
+    const bool reading=paired_atlas && shape.dst_height && (m_resolve.full_hud || document) &&
+        !m_resolve.budget.paused && m_resolve.budget.step<3 && (m_scene_upload.stock[0].dialogue || document) &&
         !m_scene_upload.stock[0].menu_painted && !m_scene_upload.stock[1].menu_painted;
     if(reading) shape=uncapped;
     const auto detail=m_detail.load(std::memory_order_relaxed);
     const bool filtered=m_resolve.temporal && !m_resolve.budget.paused;
     const bool temporal=filtered && detail.stability!=1 && !reading;
+    if(temporal && m_resolve.reconstruction_mode==2 && paired_atlas)
+        shape.quality(experience.detail);
     constexpr uint32_t strength[]{0,0,2,1,3};
     if(filtered) shape.clarity=detail.sharp ? strength[detail.sharp] : uint32_t(m_resolve.clarity);
     shape.motion=temporal && m_resolve.previous;
@@ -5450,6 +5469,10 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
            !shape.left0 && shape.width*2==source.width && shape.height==source.height &&
            left_lane->guides && m_resolve.previous && m_resolve.reconstruction_mode==2) {
             shape.guidance=guide.guidance;
+            if(shape.guidance==2 && !m_resolve.budget.defer_detail) {
+                shape.native_light|=uint32_t(experience.detail)<<1;
+                shape.native_light|=uint32_t(experience.reflections)<<4;
+            }
         }
         if(shape.dst_height && !shape.guidance) m_resolve.history={};
         else shape.reuse=temporal && m_resolve.history.begin(shot,shape,shape.guidance ? &guide.camera:nullptr,&shape);
@@ -5593,6 +5616,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
     if(stock) {
         auto& stats=m_stock_outcomes;
         stats.gpu_sources+=handoff.count;
+        stats.comfort_pairs+=m_scene_upload.stock[0].shot.tuning.cinema>0;
         if(resolve) {
             ++stats.resolved;
             stats.direct_resolves+=direct_resolve;
@@ -5610,6 +5634,8 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             stats.depth_pairs+=shape.guidance>0;
             stats.velocity_pairs+=shape.guidance==2;
             stats.guided_pairs+=shape.guidance && shape.reuse;
+            stats.balance_dispatches+=shape.guidance==2 && shape.reuse && (shape.native_light>>4);
+            stats.detail_dispatches+=shape.guidance==2 && shape.reuse && (shape.native_light&14);
             stats.fx_pairs+=m_resolve.fx_dispatched;
             stats.fx_rows+=m_resolve.fx_row;
             stats.fx_fallback+=m_resolve.fx_requested && !m_resolve.fx_dispatched;
@@ -5630,6 +5656,7 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
             auto& budget=m_resolve.budget;
             const bool before=budget.paused;
             const bool deferred=budget.defer_hud;
+            const bool deferred_detail=budget.defer_detail;
             const auto step=budget.step;
             const bool half=budget.half_row;
             const auto& shift=m_scene_upload.stock[0].camera.jitter;
@@ -5641,7 +5668,15 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
                 m_delivery_monitor.pressure(std::chrono::steady_clock::now());
             budget.sample(*sample,m_predicted_hz.load(std::memory_order_relaxed),
                           shape.dst_height && m_resolve.reconstruction_mode==2,
-                          shape.full_width && m_headset.scale==100 && !reading,row,unstable);
+                          shape.full_width && m_headset.scale==100 && !reading,row,unstable,
+                          shape.reuse && shape.native_light>1 &&
+                          (shape.dst_width>shape.width || shape.dst_height>shape.height));
+            if(deferred_detail!=budget.defer_detail) {
+                m_resolve.history={};
+                log::write(log::Level::Info,budget.defer_detail ?
+                    "Adaptive XR: retaining reconstruction before optional surface detail" :
+                    "Adaptive XR: restored optional surface detail");
+            }
             if(deferred!=budget.defer_hud) {
                 log::write(log::Level::Info,budget.defer_hud ?
                     "Adaptive XR: retaining enlarged world with protected in-scene HUD" :
@@ -5829,19 +5864,66 @@ bool OpenXRRuntime::make_settings_quad(const std::array<XrView,2>& views,XrCompo
     return true;
 }
 
-bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only) {
+bool OpenXRRuntime::extra_layers(const XrCompositionLayerProjection& projection,XrFrameEndInfo& end,
+    const XrCompositionLayerBaseHeader** layers,std::array<XrCompositionLayerQuad,4>& q,bool fresh) {
+    if(end.layerCount!=1 || m_stock_menu_requested.load() || m_recenter_requested.load()) return false;
+    const auto screen=m_screen.load();
+    if(m_screen_anchor.compose(screen,projection,m_view_space,m_private_space_epoch,m_layer_limit,q,layers,end.layerCount))
+        return true;
+    if(screen.mode || m_guide_rejected || m_layer_limit<2) return false;
+    const auto* frame=m_motion.guide_frame(end.displayTime,m_experience.load().aim);
+    if(!frame || frame->epoch!=m_private_space_epoch) return false;
+    if(!m_ui_image_ready || !m_uploaded_guide || m_ui_upload_dirty) {
+        if(!fresh || !upload_ui_overlay({},true)) return false;
+    }
+    if(!m_ui_swapchain.handle) return false;
+    auto put=[&](glm::vec3 center,glm::quat r,bool beam) {
+        if(end.layerCount>=std::min(5u,m_layer_limit)) return;
+        auto& layer=q[end.layerCount-1];
+        layer={XR_TYPE_COMPOSITION_LAYER_QUAD};
+        layer.space=m_local_space;
+        layer.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        layer.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
+        layer.subImage.swapchain=m_ui_swapchain.handle;
+        layer.subImage.imageRect=beam ? XrRect2Di{{64,0},{32,64}} : XrRect2Di{{0,0},{64,64}};
+        layer.pose={{r.x,r.y,r.z,r.w},{center.x,center.y,center.z}};
+        layer.size=beam ? XrExtent2Df{.005f,.46f} : XrExtent2Df{.021f,.021f};
+        layers[end.layerCount++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+    };
+    // Markers first, optional beams second. A runtime with a low layer
+    // budget never loses the underlying game projection.
+    for(int beam=0;beam<=1;++beam) for(int i=1;i>=0;--i) {
+        const auto& hand=frame->hands[i];
+        if(!hand.aimed || !motion::finite_pose(hand.aim)) continue;
+        const auto ray=motion::rotation(hand.aim)*glm::vec3{0,0,-1};
+        const auto origin=motion::position(hand.aim);
+        const auto tip=origin+ray*.60f;
+        const auto toward=motion::position(frame->head)-tip;
+        if(glm::length(toward)<.20f || glm::dot(toward,ray)>0) continue;
+        if(!beam) put(tip,motion::rotation(frame->head),false);
+        else {
+            const auto side=glm::cross(ray,toward);
+            if(glm::length(side)<.025f) continue;
+            const auto right=glm::normalize(side);
+            put(tip-ray*.25f,glm::normalize(glm::quat_cast(glm::mat3{right,ray,glm::cross(right,ray)})),true);
+        }
+    }
+    return end.layerCount>1;
+}
+
+bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only,bool guide) {
     if (!m_ui_quad_enabled || m_ui_rgba.empty()) {
         return false;
     }
-    const auto menu = settings_only ? settings_only : m_stock_menu.snapshot();
+    const auto menu = guide ? StockSettingsMenu::Snapshot{} : settings_only ? settings_only : m_stock_menu.snapshot();
     motion::Reticle dot{};
-    if(m_motion.mode()) {
+    if(!guide && m_motion.mode()) {
         const bool settings=menu && !StockSettingsMenu::compact(menu) && m_last_settings_visible.load();
         if(settings || (!settings_only && controller_content()==motion::Content::Panel))
             dot=m_motion.reticle(settings ? StockSettingsMenu::page(menu) : LiveControls::Page::Count,
                 m_private_space_epoch,m_settings_open_serial.load(std::memory_order_relaxed));
     }
-    if (m_ui_image_ready && !m_ui_upload_dirty && menu == m_uploaded_menu &&
+    if (m_ui_image_ready && !m_ui_upload_dirty && guide==m_uploaded_guide && menu == m_uploaded_menu &&
         m_uploaded_settings_only==bool(settings_only) && dot==m_uploaded_reticle) {
         return true;
     }
@@ -5851,7 +5933,19 @@ bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only)
     auto* destination = static_cast<std::uint8_t*>(m_ui_upload.mapped);
     const auto source_format=m_stock_display_serial && m_stock_display_kind!=StockFrameKind::World ?
         m_game_scene_capture.format : VK_FORMAT_R8G8B8A8_UNORM;
-    if(settings_only) {
+    if(guide) {
+        if(m_ui_width<96 || m_ui_height<64) return false;
+        // Premultiplied ring and a tapered stripe. Both hands share one
+        // static upload; subsequent frames change only XR quad poses.
+        std::memset(destination,0,static_cast<size_t>(m_ui_upload.byte_size));
+        for(int y=0;y<64;++y) for(int x=0;x<96;++x) {
+            const float r=std::hypot(x-31.5f,y-31.5f);
+            const uint8_t a=x>=64 ? (std::abs(x-79.5f)<(5.f+y*.08f) ? 145 : 0) :
+                (r<7 || (r>21 && r<27)) ? 232 : (r<30 ? 96 : 0);
+            auto* p=destination+4*(size_t(y)*m_ui_width+x);
+            p[0]=p[1]=p[2]=(x>=64 || r<7 || (r>21 && r<27)) ? a : 0;p[3]=a;
+        }
+    } else if(settings_only) {
         std::memset(destination,0,static_cast<size_t>(m_ui_upload.byte_size));
     } else if (!ui::pack_display_pixels(m_ui_rgba,source_format,
             {destination, static_cast<size_t>(m_ui_upload.byte_size)}, m_color_format)) {
@@ -5969,6 +6063,7 @@ bool OpenXRRuntime::upload_ui_overlay(StockSettingsMenu::Snapshot settings_only)
     m_uploaded_menu = menu;
     m_uploaded_reticle = dot;
     m_uploaded_settings_only=bool(settings_only);
+    m_uploaded_guide=guide;
     if(painted) ++m_stock_outcomes.menu_quad_uploads;
     return true;
 }
@@ -6371,7 +6466,7 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
     StockMonoUi ui;
     const bool projected=mono_world && ui_ready && m_mono_project_ui && scheduled->stock_unfitted_views &&
         ui.project(ui_quad,*scheduled->stock_unfitted_views,m_local_space,m_view_space,m_ui_width,m_ui_height);
-    std::array<const XrCompositionLayerBaseHeader*, 2> layers{
+    std::array<const XrCompositionLayerBaseHeader*, 5> layers{
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
         projected ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui.layer) : ui_ready
             ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui_quad)
@@ -6382,6 +6477,9 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
     end_info.environmentBlendMode = m_environment_blend_mode;
     end_info.layerCount = ui_ready ? 2U : 1U;
     end_info.layers = layers.data();
+    std::array<XrCompositionLayerQuad,4> extras{};
+    const bool extra=stock_pair && extra_layers(projection,end_info,layers.data(),extras,true);
+    if(!ready() || !m_session_running) return false;
     auto upload_finished=std::chrono::steady_clock::now();
 #ifdef DETROITVR_TESTING
     if(m_test_upload_finish.time_since_epoch().count()) upload_finished=m_test_upload_finish;
@@ -6440,6 +6538,12 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
     }
     if (end_result != XR_SUCCESS) {
         log_xr_result("xrEndFrame(scene)", end_result);
+        if(extra && StockMonoUi::rejected(end_result)) {
+            if(layers[0]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)) m_guide_rejected=true;
+            else m_screen_anchor.rejected=true;
+            clear_private_camera_frames();
+            return false;
+        }
         if(projected && StockMonoUi::rejected(end_result)) {
             m_mono_project_ui=false;
             clear_private_camera_frames();
@@ -6448,6 +6552,11 @@ bool OpenXRRuntime::submit_captured_scene_locked(bool sequential,bool require_re
         }
         if (scheduled && XR_FAILED(end_result)) {m_private_schedule_failed=true;clear_private_camera_frames();}
         return false;
+    }
+    if(extra) {
+        if(layers[0]==reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)) ++m_stock_outcomes.guide_frames;
+        else if(end_info.layerCount==1) ++m_stock_outcomes.document_frames;
+        else ++m_stock_outcomes.theater_frames;
     }
     if(mono_world && ui_ready && !m_mono_settings_logged) {
         m_mono_settings_logged=true;
@@ -6804,6 +6913,10 @@ bool OpenXRRuntime::end_quad_frame_locked(const XrFrameState& frame,const std::a
     if (result!=XR_SUCCESS || !have_ui) return false;
     controller_surface(false,frame.predictedDisplayTime,&quad);
     if(m_stock_display_serial && m_stock_display_kind!=StockFrameKind::World) {
+        if(m_stock_display_kind==StockFrameKind::Panel) {
+            m_comfort.reset();
+            if(m_screen.load().mode) {m_dismiss_screen=true;m_screen_anchor.mode=0;}
+        }
         // Sample only the copy already on the CPU, after successful submission.
         // This diagnoses source darkness, not the physical display.
         if(m_stock_display_kind==StockFrameKind::Panel && m_ui_width && m_ui_height &&
@@ -7497,6 +7610,8 @@ void OpenXRRuntime::shutdown() {
     m_stock_camera.store(CameraRequest{});
     m_detail.store(StockDetail{});
     m_stock_hud_tuning.store(StockHudTuning{});
+    m_screen_anchor={};m_comfort.reset();m_uploaded_guide=m_guide_rejected=false;
+    m_screen.store({});m_experience.store({});m_dismiss_screen=false;
     m_performance_requested=false;
     m_last_settings_visible=false;
     m_delivery_monitor={};

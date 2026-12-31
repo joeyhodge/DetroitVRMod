@@ -22,7 +22,7 @@ include(cmake/Shaders.cmake)
 include(cmake/Renderer.cmake)
 
 set(bundle "${CMAKE_BINARY_DIR}/bin")
-set(DETROITVR_SERIES 198)
+set(DETROITVR_SERIES 206)
 file(GENERATE OUTPUT "${bundle}/Series.txt" CONTENT "r${DETROITVR_SERIES}\n")
 set(DETROITVR_LAYER_NAME "VK_LAYER_DETROIT_VR")
 # The Windows Vulkan loader needs a backslash to resolve a relative DLL
@@ -31,7 +31,6 @@ set(DETROITVR_LAYER_LIBRARY_PATH [[.\\DetroitVRLayer.dll]])
 configure_file(src/layer/DetroitVRLayer.json.in "${bundle}/layers/DetroitVRLayer.json" @ONLY)
 configure_file(config/detroitvr.toml "${bundle}/detroitvr.toml" COPYONLY)
 file(SHA256 "${bundle}/detroitvr.toml" DETROITVR_PROFILE_SHA256)
-configure_file(launcher/Launch.ps1 "${bundle}/Launch.ps1" @ONLY NEWLINE_STYLE CRLF)
 configure_file(dependencies/vendor/imgui/LICENSE.txt "${bundle}/layers/ImGui-LICENSE.txt" COPYONLY)
 configure_file("${openxr_headers_SOURCE_DIR}/LICENSE" "${bundle}/layers/OpenXR-LICENSE.txt" COPYONLY)
 function(bundle_license project file)
@@ -67,6 +66,24 @@ target_include_directories(DetroitVRHeadset PRIVATE src "${openxr_headers_SOURCE
 target_link_libraries(DetroitVRHeadset PRIVATE openxr_loader)
 set_target_properties(DetroitVRHeadset PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}/layers>")
 add_dependencies(DetroitVRHeadset DetroitVRLoader)
+
+# Standalone session owner. Do not link the launcher to the OpenXR loader:
+# installation checks must also work when no headset runtime is installed.
+set(launcher_json "${openxr_headers_SOURCE_DIR}/src/external/jsoncpp")
+add_library(DetroitVRSessionCore STATIC
+    src/launcher/SessionOptions.cpp src/launcher/SessionFiles.cpp
+    src/launcher/SessionGraphics.cpp src/launcher/SessionProcess.cpp src/launcher/SessionMonitor.cpp
+    "${launcher_json}/src/lib_json/json_reader.cpp"
+    "${launcher_json}/src/lib_json/json_value.cpp"
+    "${launcher_json}/src/lib_json/json_writer.cpp")
+target_include_directories(DetroitVRSessionCore PUBLIC src "${launcher_json}/include")
+target_compile_definitions(DetroitVRSessionCore PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+    PRIVATE DETROITVR_PROFILE_SHA256="${DETROITVR_PROFILE_SHA256}")
+target_link_libraries(DetroitVRSessionCore PUBLIC advapi32 bcrypt shell32 ole32)
+add_executable(DetroitVRSession src/launcher/SessionMain.cpp)
+target_compile_definitions(DetroitVRSession PRIVATE DETROITVR_SERIES="r${DETROITVR_SERIES}")
+target_link_libraries(DetroitVRSession PRIVATE DetroitVRSessionCore)
+set_target_properties(DetroitVRSession PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}>")
 # Only this standalone executable uses a Win32/D3D11 backend. The in-game
 # settings overlay stays on the existing CPU/ImGui path.
 add_executable(DetroitVRLauncher WIN32 src/launcher/Desktop.cpp
@@ -79,12 +96,18 @@ target_compile_definitions(DetroitVRLauncher PRIVATE UNICODE _UNICODE NOMINMAX W
     IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_link_libraries(DetroitVRLauncher PRIVATE DetroitVRSettings d3d11 d3dcompiler dxgi dwmapi comdlg32 shell32)
 set_target_properties(DetroitVRLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}>")
-add_dependencies(DetroitVRLayer DetroitVRHeadset DetroitVRLauncher)
+function(launcher_metadata launcher_target launcher_description)
+    set(rc "${CMAKE_CURRENT_BINARY_DIR}/${launcher_target}Version.rc")
+    configure_file(src/launcher/LauncherVersion.rc.in "${rc}" @ONLY)
+    target_sources(${launcher_target} PRIVATE "${rc}")
+endfunction()
+launcher_metadata(DetroitVRLauncher "DetroitVR Desktop Launcher")
+launcher_metadata(DetroitVRSession "DetroitVR Session Manager")
+launcher_metadata(DetroitVRHeadset "DetroitVR Headset Check")
+add_dependencies(DetroitVRLauncher DetroitVRSession DetroitVRHeadset)
+add_dependencies(DetroitVRLayer DetroitVRLauncher)
 if(BUILD_TESTING)
     enable_testing()
-    add_test(NAME DetroitVRLauncherTests
-        COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -File
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/LauncherTests.ps1" "${bundle}/Launch.ps1")
     add_test(NAME DetroitVRPackagedLayer
         COMMAND "${CMAKE_COMMAND}" "-DLAYER_DIR=${bundle}/layers" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackagedLayer.cmake")
     include(cmake/Tests.cmake)

@@ -28,7 +28,7 @@ for an Epic game does not select the Steam copy of Detroit.
 From the package directory, these commands are alternatives to the GUI:
 
 ~~~powershell
-.\Launch.ps1 -Store Epic -Mode WMR -Stereo Native -CheckOnly
+.\DetroitVRSession.exe -Store Epic -Mode WMR -Stereo Native -CheckOnly
 .\Start-WMR.cmd --epic
 ~~~
 
@@ -65,7 +65,7 @@ The eight Start-*.cmd shortcuts also accept **--check-epic** on its own.
 The check is identical regardless of the runtime or renderer in the filename.
 
 If more than one Epic copy is registered, specify the exact installation root
-with `.\Launch.ps1 -Store Epic -CheckOnly -GameDir 'D:\Games\DetroitBecomeHuman'`.
+with `.\DetroitVRSession.exe -Store Epic -CheckOnly -GameDir 'D:\Games\DetroitBecomeHuman'`.
 **Check installation** and **Detect headset**
 are independent. Headset detection can start your OpenXR runtime but does
 not require either game installation or send Steam game IDs to the probe.

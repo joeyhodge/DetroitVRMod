@@ -126,8 +126,8 @@ Use two separate launches with the same options, changing only multiview.
 For example, from the package directory:
 
 ```powershell
-.\Launch.ps1 -Mode Simulator -Stereo Native -NativeOutput Desktop -Transfer Auto -Resolve Balanced -Multiview Off -SampleAtlas
-.\Launch.ps1 -Mode Simulator -Stereo Native -NativeOutput Desktop -Transfer Auto -Resolve Balanced -Multiview On -SampleAtlas
+.\DetroitVRSession.exe -Mode Simulator -Stereo Native -NativeOutput Desktop -Transfer Auto -Resolve Balanced -Multiview Off -SampleAtlas
+.\DetroitVRSession.exe -Mode Simulator -Stereo Native -NativeOutput Desktop -Transfer Auto -Resolve Balanced -Multiview On -SampleAtlas
 ```
 
 `-SampleAtlas` is only for simulator analysis. It adds up to four

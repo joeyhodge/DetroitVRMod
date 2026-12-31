@@ -30,7 +30,8 @@ struct Camera {
 struct alignas(16) Transform {
     std::array<Matrix,2> previous{};
     std::array<float,4> sample_uv{};
-    bool make(const Camera& now,const Camera& old) noexcept {
+    std::array<Matrix,2> sibling{};
+    bool make(const Camera& now,const Camera& old,bool stereo=false) noexcept {
         if(now.y_sign!=old.y_sign || !now.valid() || !old.valid()) return false;
         sample_uv={.5f*now.jitter[0],.5f*now.y_sign*now.jitter[1],
                    .5f*old.jitter[0],.5f*old.y_sign*old.jitter[1]};
@@ -39,11 +40,17 @@ struct alignas(16) Transform {
             for(int k=0;k<4;k++) v+=double(old.world_to_clip[e][4*k+r])*now.clip_to_world[e][4*c+k];
             if(!std::isfinite(v) || std::abs(v)>1.e5) return false;
             previous[e][4*c+r]=float(v)*(c==1 ? now.y_sign:1)*(r==1 ? old.y_sign:1);
+            if(stereo) {
+                v=0;
+                for(int k=0;k<4;k++) v+=double(now.world_to_clip[1-e][4*k+r])*now.clip_to_world[e][4*c+k];
+                if(!std::isfinite(v) || std::abs(v)>1.e5) return false;
+                sibling[e][4*c+r]=float(v)*(c==1 ? now.y_sign:1)*(r==1 ? now.y_sign:1);
+            }
         }
         return true;
     }
 };
-static_assert(sizeof(Transform)==144);
+static_assert(sizeof(Transform)==272 && offsetof(Transform,sibling)==144);
 
 // A plane is immutable while a recording, frame, or present copy pins it.
 // Vulkan resources are owned and freed only by the game device's pool.

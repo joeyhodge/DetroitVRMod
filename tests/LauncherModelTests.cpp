@@ -35,14 +35,6 @@ int main() {
     CHECK(profile_id("DVR_PROFILE=0123456789ABCDEF\nDVR_PROFILE=0123456789ABCDEF").empty());
     CHECK(profile_id("xDVR_PROFILE=0123456789ABCDEF").empty());
     CHECK(profile_id("DVR_PROFILE=0123456789ABCDE/").empty());
-    CHECK(launch_script_block("File C:\\Downloads\\DetroitVR\\Launch.ps1 cannot be loaded. The file is not digitally signed.\r\n"
-                              "see about_Execution_Policies\nCategoryInfo : SecurityError: (:) [], ParentContainsErrorRecordException\n"
-                              "FullyQualifiedErrorId : UnauthorizedAccess") == ScriptBlock::Unsigned);
-    CHECK(launch_script_block("Launch.ps1:35 SecurityError: UnauthorizedAccess reading log")==ScriptBlock::None);
-    CHECK(launch_script_block("Launch.ps1 cannot be loaded: running scripts is disabled. PSSecurityException")==ScriptBlock::Policy);
-    CHECK(launch_script_block("Launch.ps1 is not digitally signed. PSSecurityException")==ScriptBlock::Unsigned);
-    CHECK(launch_script_block("OpenXR headset not found. At Launch.ps1:150")==ScriptBlock::None);
-    CHECK(launch_script_block("Other.ps1 is not digitally signed. PSSecurityException")==ScriptBlock::None);
     CHECK(Options{}.args(Task::Launch,L"..\\Preferences-XR").empty());
     Preflight checks;
     checks.record(Task::EpicInventory,true);

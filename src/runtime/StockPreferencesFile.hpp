@@ -38,7 +38,8 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
     StockPreferences p;
     int tap,hold,tenths,selected,occupied,stats;
     if(!(in>>version>>tap>>hold>>tenths>>selected>>occupied>>stats)) return {};
-    const bool v12=version=="DetroitVR-12";
+    const bool v13=version=="DetroitVR-13";
+    const bool v12=v13 || version=="DetroitVR-12";
     const bool v11=v12 || version=="DetroitVR-11";
     const bool v10=v11 || version=="DetroitVR-10";
     const bool v9=v10 || version=="DetroitVR-9";
@@ -52,6 +53,7 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
         tenths<5 || tenths>15 || selected<0 || selected>2 || occupied<0 || occupied>=8 ||
         (stats!=0 && stats!=1)) return {};
     if(!v8 && (tap>=int(StickAction::Reader) || hold>=int(StickAction::Reader))) return {};
+    if(!v13 && (tap>=int(StickAction::Document) || hold>=int(StickAction::Document))) return {};
     p.shortcuts={StickAction(tap),StickAction(hold),uint8_t(tenths)};
     p.selected=uint8_t(selected);
     p.occupied=uint8_t(occupied);
@@ -86,6 +88,16 @@ inline std::optional<StockPreferences> decode(const std::string& text) {
             }
         } else {
             for(auto b:m.bindings) if(b>StockMotionOptions::Space) return {};
+        }
+        if(v13) {
+            auto& x=p.experience;
+            if(!(in>>tag) || tag!="experience") return {};
+            for(auto* a:{&x.zoom,&x.distance,&x.height,&x.follow,&x.comfort,&x.detail,&x.reflections,&x.aim,&m.snap,&m.relative}) {
+                int value;
+                if(!(in>>value) || value<-127 || value>127) return {};
+                *a=int8_t(value);
+            }
+            if(!x.valid()) return {};
         }
         if(!m.valid()) return {};
     }
@@ -178,7 +190,9 @@ inline std::string encode(const StockPreferences& p) {
     const auto reader=[](const StockPreset& s){return s.dialogue_zoom!=StockPreset{}.dialogue_zoom;};
     const auto guarded=[](const StockPreset& s){return s.camera.guard!=0;};
     const auto cinema=[](const StockPreset& s){return s.camera.cinema || s.camera.pitch;};
-    const bool v12=p.motion.face!=StockMotionOptions{}.face ||
+    const bool v13=p.experience!=StockExperience{} || p.motion.snap || p.motion.relative ||
+        p.shortcuts.tap==StickAction::Document || p.shortcuts.hold==StickAction::Document;
+    const bool v12=v13 || p.motion.face!=StockMotionOptions{}.face ||
         std::any_of(p.motion.bindings.begin(),p.motion.bindings.end(),[](auto b){return b>StockMotionOptions::Space;});
     const bool v11=v12 || p.current.framing!=StockFraming::Full;
     const bool v10=v11 || p.motion!=StockMotionOptions{} || cinema(p.current) || std::any_of(p.saved.begin(),p.saved.end(),cinema);
@@ -191,7 +205,7 @@ inline std::string encode(const StockPreferences& p) {
     const bool v4=v5 || extended(p.current) || std::any_of(p.saved.begin(),p.saved.end(),extended);
     const bool scaled=v4 || r.eye_scale!=100;
     out<<std::setprecision(std::numeric_limits<float>::max_digits10)
-       <<(v12 ? "DetroitVR-12 " : v11 ? "DetroitVR-11 " : v10 ? "DetroitVR-10 " : v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
+       <<(v13 ? "DetroitVR-13 " : v12 ? "DetroitVR-12 " : v11 ? "DetroitVR-11 " : v10 ? "DetroitVR-10 " : v9 ? "DetroitVR-9 " : v8 ? "DetroitVR-8 " : v7 ? "DetroitVR-7 " :
             v6 ? "DetroitVR-6 " : v5 ? "DetroitVR-5 " :
             v4 ? "DetroitVR-4 " : scaled ? "DetroitVR-3 " : mask ? "DetroitVR-2 " : "DetroitVR-1 ")
        <<int(p.shortcuts.tap)<<' '<<int(p.shortcuts.hold)<<' '<<int(p.shortcuts.tenths)
@@ -207,6 +221,12 @@ inline std::string encode(const StockPreferences& p) {
         if(v12) {
             out<<"\nface";
             for(auto v:m.face) out<<' '<<int(v);
+        }
+        if(v13) {
+            const auto& x=p.experience;
+            out<<"\nexperience";
+            for(auto v:{x.zoom,x.distance,x.height,x.follow,x.comfort,x.detail,x.reflections,x.aim,m.snap,m.relative})
+                out<<' '<<int(v);
         }
         out<<'\n';
     }

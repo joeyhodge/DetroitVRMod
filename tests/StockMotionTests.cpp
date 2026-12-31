@@ -1,5 +1,6 @@
 #include "runtime/StockXrActions.hpp"
 #include "runtime/StockPreferencesFile.hpp"
+#include "runtime/StockPresentation.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -94,11 +95,17 @@ void pointers() {
     menu.poll(in,true);
     in.keys=C::PointClick;
     in.pointer={0,0,-1};
-    CHECK(menu.poll(in,true).page==C::Page::Choices);
+    CHECK(menu.poll(in,true).page==C::Page::Advanced);
     in.keys=0;
     menu.poll(in,true);
     in.keys=C::PointClick;
-    CHECK(menu.poll(in,true).page==C::Page::Choices); // late ray from previous page
+    CHECK(menu.poll(in,true).page==C::Page::Advanced); // late ray from previous page
+    in.pointer={int8_t(C::Page::Advanced),0,-1};
+    in.keys=0;menu.poll(in,true);in.keys=C::PointClick;
+    CHECK(menu.poll(in,true).page==C::Page::Documents);
+    in.pointer={int8_t(C::Page::Documents),0,-1};
+    in.keys=0;menu.poll(in,true);in.keys=C::PointClick;
+    CHECK(menu.poll(in,true).page==C::Page::Choices);
     in.pointer={int8_t(C::Page::Choices),1,1};
     in.keys=0;menu.poll(in,true);
     in.keys=C::PointClick;
@@ -146,6 +153,103 @@ void reticles() {
         d.paint(buffer,31,24,bgra);
         CHECK(buffer[4*(32*12+12)]==111);
     }
+}
+
+void experience() {
+    StockPreferences p;
+    p.shortcuts.tap=StickAction::Document;
+    p.motion.snap=2;p.motion.relative=1;
+    p.experience={12,7,-6,1,3,4,2,1};
+    auto serialized=preferences::encode(p);
+    CHECK(serialized.starts_with("DetroitVR-13 ") && preferences::decode(serialized)==p);
+    auto bad=serialized;bad.replace(bad.find("experience 12"),13,"experience 13");
+    CHECK(!preferences::decode(bad));
+    CHECK(!preferences::decode(serialized+"extra"));
+    C menu;menu.configure({},true);menu.restore(p);menu.enable_render_page(true,true);
+    C::Input in{};in.foreground=true;
+    menu.poll(in,true);
+    CHECK(menu.poll(in,true,C::Dialogue).document);
+    auto key=[&](uint32_t k) {
+        in.keys=0;menu.poll(in,true);in.keys=k;return menu.poll(in,true);
+    };
+    CHECK(key(C::ZoomOut).experience.zoom==11);
+    const auto screen=key(C::Theater);
+    CHECK(screen.theater && !screen.document);
+    CHECK(key(C::CinemaToggle).manual_comfort);
+    CHECK(key(C::Document).document);
+    in.foreground=false;
+    CHECK(!menu.poll(in,true).document);
+    in.foreground=true;in.keys=0;menu.poll(in,true);
+    in.alt=true;in.keys=C::Document;
+    CHECK(!menu.poll(in,true).document);
+
+    StockComfort comfort;
+    StockCameraTuning untouched{};untouched.height=3;
+    comfort.cut(50);comfort.cut(100);
+    CHECK(comfort.apply(untouched,3,120,false)==untouched);
+    comfort.cut(1100);
+    auto c=comfort.apply(untouched,3,1300,false);
+    CHECK(c.cinema==2 && c.guard==3 && c.height==3 && c.valid());
+    CHECK(comfort.apply(untouched,3,1300,true)==untouched);
+    CHECK(comfort.apply(untouched,3,6100,false)==c); // No mid-shot change in pitch.
+    comfort.cut(6500);
+    CHECK(comfort.apply(untouched,3,6510,false)==untouched);
+    CHECK(comfort.apply(untouched,1,6900,false).cinema==1);
+    comfort.reset();
+    CHECK(comfort.apply(untouched,3,1500,false)==untouched);
+
+    StockScreenAnchor anchor;
+    StockScreen opt{1,4,12,0,0,-10,10};
+    std::array<XrCompositionLayerProjectionView,2> views{};
+    const auto local=reinterpret_cast<XrSpace>(1),view=reinterpret_cast<XrSpace>(2);
+    for(int i=0;i<2;++i) {
+        auto& e=views[i];e.pose=identity();
+        e.fov={i ? -.70f:-.86f,i ? .86f:.70f,.75f,-.75f};
+        e.subImage.swapchain=reinterpret_cast<XrSwapchain>(uintptr_t(i+3));
+        e.subImage.imageRect={{17,34},{1280,1440}};
+    }
+    XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    layer.views=views.data();layer.space=local;layer.viewCount=2;
+    const XrCompositionLayerBaseHeader* layers[5]{};
+    std::array<XrCompositionLayerQuad,4> quads{};
+    auto show=[&](unsigned epoch,unsigned limit=2u) {
+        uint32_t n=1;
+        bool ok=anchor.compose(opt,layer,view,epoch,limit,quads,layers,n);
+        CHECK(n==uint32_t(ok ? opt.mode : 1));
+        return ok;
+    };
+    CHECK(show(1));
+    auto& rect=quads[0].subImage.imageRect;
+    CHECK(rect.offset.x==17 && rect.offset.y+rect.extent.height==1474);
+    CHECK(quads[0].space==local && quads[0].eyeVisibility==XR_EYE_VISIBILITY_BOTH);
+    for(auto& e:views) e.pose.position.x=1;
+    CHECK(show(1) && quads[0].pose.position.x==0);
+    CHECK(show(2) && quads[0].pose.position.x==1);
+    opt.follow=1;
+    CHECK(show(2) && quads[0].space==view && quads[0].pose.position.x==0);
+    opt.mode=2;
+    CHECK(!show(2,1) && show(2));
+    CHECK(quads[0].eyeVisibility==XR_EYE_VISIBILITY_LEFT && quads[1].eyeVisibility==XR_EYE_VISIBILITY_RIGHT);
+    CHECK(quads[0].subImage.swapchain!=quads[1].subImage.swapchain && quads[1].space==local);
+    CHECK(quads[0].subImage.imageRect.offset.x>quads[1].subImage.imageRect.offset.x);
+    views[1].subImage.swapchain={};
+    CHECK(!show(2));
+
+    Driver d;auto f=frame();
+    auto step=[&] {f.time+=16'666'666;return d.sample(f,p.motion,true);};
+    CHECK(!step().active());
+    f.hands[1].stick.x=.9f;
+    CHECK(step().x==96 && step().x==0);
+    f.hands[1].stick.x=-.85f;CHECK(!step().x);
+    f.hands[1].stick.x=0;step();f.hands[1].stick.x=-1;
+    CHECK(step().x==-96);
+    f.hands[0].aim.orientation={0,-.70710678f,0,.70710678f};
+    f.hands[0].stick.y=1;
+    CHECK(step().down==Right);
+    f.hands[0].held=false;
+    CHECK(!step().active());
+    f.hands[0].held=true;
+    CHECK(!step().active());
 }
 
 void play() {
@@ -725,6 +829,8 @@ void game_session(bool frame) {
         return Recorder::command;
     };
     CHECK(!tick().active());
+    CHECK(!actions.guide_frame(Fake::now,0) && !actions.guide_frame(Fake::now,1));
+    CHECK(actions.guide_frame(Fake::now,2) && !actions.guide_frame(Fake::now+71'000'000,2));
     constexpr uint32_t choices[]{Digit1,Digit2,Digit4,Digit3};
     for(unsigned i=0;i<4;++i) {
         Fake::faces=1u<<i;
@@ -748,6 +854,7 @@ void game_session(bool frame) {
         CHECK(tick().down==KeyTab);
         Fake::tracking=false;
         CHECK(!tick().active());
+        CHECK(!actions.guide_frame(Fake::now,2));
         Fake::tracking=true;
         CHECK(!tick().active());
         Fake::aux=0;tick();
@@ -814,5 +921,6 @@ void game_session(bool frame) {
 }
 
 int main() {
+    experience();
     pointers();reticles();play();release_keys();profiles();xr();reconnect();panel_session();game_session(false);game_session(true);
 }

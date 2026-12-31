@@ -4,23 +4,9 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
-#include <tlhelp32.h>
+#include "ProcessStatus.hpp"
 
 namespace detroitvr::desktop {
-inline bool process_running(const wchar_t* name,bool unknown) {
-    auto snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
-    if(snap==INVALID_HANDLE_VALUE) return unknown;
-    PROCESSENTRY32W p{sizeof(p)};
-    bool active=false;
-    if(!Process32FirstW(snap,&p)) active=unknown;
-    else do {
-        if(!_wcsicmp(p.szExeFile,name)) {active=true;break;}
-    } while(Process32NextW(snap,&p));
-    CloseHandle(snap);
-    return active;
-}
-inline bool game_open() {return process_running(L"DetroitBecomeHuman.exe",true);}
-
 inline fs::path choose_file(HWND owner,bool save,bool sim=false,bool game=false) {
     wchar_t path[4096]{};
     OPENFILENAMEW f{sizeof f};
@@ -154,8 +140,7 @@ struct Session {
         }
     }
 
-    // Use -File and a single quoted, validated local directory. No shell,
-    // registry edits or execution policy change. The script rechecks the EXE.
+    // The session companion owns graphics rollback and outlives this window.
     void start(Task request,bool then_launch=false) {
         if(process || game_open()) {note("Close Detroit before running checks or launching.",true);return;}
         if(select_required && request!=Task::Identify && request!=Task::EpicInventory && request!=Task::Find) {
@@ -177,10 +162,8 @@ struct Session {
         checks.record(request,false);
         if(request!=Task::Launch) output.clear();
         launch_pending=then_launch && (request==Task::Check || request==Task::Detect);
-        wchar_t system[MAX_PATH]{};
-        if(!GetSystemDirectoryW(system,MAX_PATH)) {note("Cannot locate Windows PowerShell.",true);return;}
-        const auto ps=(fs::path(system)/L"WindowsPowerShell/v1.0/powershell.exe").wstring();
-        auto cmd=L"\""+ps+L"\" -NoLogo -NoProfile -File \""+(root/L"Launch.ps1").wstring()+L"\""+args;
+        const auto helper=root/L"DetroitVRSession.exe";
+        auto cmd=L"\""+helper.wstring()+L"\""+args;
         STARTUPINFOW si{sizeof si};
         PROCESS_INFORMATION pi{};
         const bool probe=request!=Task::Launch;
@@ -198,14 +181,17 @@ struct Session {
             si.hStdInput=empty;
             si.hStdOutput=si.hStdError=writer;
         }
-        const bool ok=CreateProcessW(ps.c_str(),cmd.data(),nullptr,nullptr,probe,
+        const bool ok=CreateProcessW(helper.c_str(),cmd.data(),nullptr,nullptr,probe,
             probe ? CREATE_NO_WINDOW : CREATE_NEW_CONSOLE,nullptr,root.c_str(),&si,&pi);
+        const auto error_code=ok ? ERROR_SUCCESS : GetLastError();
         if(writer) CloseHandle(writer);
         if(empty && empty!=INVALID_HANDLE_VALUE) CloseHandle(empty);
         if(!ok) {
             if(reader) CloseHandle(reader);
             reader=nullptr;
-            note("Unable to start Windows PowerShell. Check the package.",true);return;
+            output="Could not start DetroitVRSession.exe (Windows error "+std::to_string(error_code)+
+                   "). Check that the complete, trusted release was extracted to a new folder.";
+            note("Session helper unavailable. See Diagnostics.",true);return;
         }
         CloseHandle(pi.hThread);
         session_id=pi.dwProcessId;
@@ -269,9 +255,6 @@ struct Session {
         }
         auto detected=profile_id(output);
         if(result || (task==Task::Detect && detected.empty())) {
-            if(launch_script_block(output)!=ScriptBlock::None) {
-                note("PowerShell blocked Launch.ps1 before the check ran. See Diagnostics.",true);return;
-            }
             note("Check failed. See Diagnostics for the original message.",true);return;
         }
         if(task==Task::Find) {

@@ -6,6 +6,14 @@ Both target your active PC OpenXR headset, SteamVR through OpenXR,
 a WMR-only launch, or an isolated simulator. Exit Detroit before switching.
 Leave the headset off if the launcher reports delivery problems.
 
+## Starting DetroitVR
+
+Open **DetroitVRLauncher.exe** as a normal user. It runs **DetroitVRSession.exe**
+directly, as do the optional Start shortcuts. Both executables must remain
+in the same folder. No PowerShell, administrator access or policy change is
+needed. The session console records the launch and waits for Detroit to exit.
+Leave it open, especially if you chose temporary SDR or a scene scale override.
+
 ## Epic Games
 
 Run the game flat once to finish compiling shaders, then exit. Leave Epic
@@ -57,8 +65,8 @@ profile name `stock_afr` selects the shared camera path, not the final mode.
 The renderer is selected at launch, not in a scene. Exit Detroit and run the
 same launcher again to switch. F7 shows the current mode in the page header.
 To skip the prompt use `Start-Native.cmd`, `Start-Synced.cmd`,
-`Start-AFR.cmd` or `Start-Mono.cmd` (active PC OpenXR runtime). From PowerShell you can also
-run `.\Launch.ps1 -Mode WMR -Stereo Native` (or use `Synced`, `AFR` or `Mono`).
+`Start-AFR.cmd` or `Start-Mono.cmd` (active PC OpenXR runtime). From a terminal you can also
+run `.\DetroitVRSession.exe -Mode WMR -Stereo Native` (or use `Synced`, `AFR` or `Mono`).
 
 For SteamVR, connect the headset and wait until SteamVR reports it ready.
 Try `Start-SteamVR.cmd --probe` in a terminal to check which runtime, GPU
@@ -71,7 +79,7 @@ that frame as a new eye pair. Per-run logs include the runtime and mode.
 ## GPU presentation
 
 The default is `-Transfer Auto -Resolve Balanced`. To compare the original
-host transfer and raw pixels, run `.\Launch.ps1 -Mode WMR -Stereo Native -Transfer Host -Resolve Off`
+host transfer and raw pixels, run `.\DetroitVRSession.exe -Mode WMR -Stereo Native -Transfer Host -Resolve Off`
 from the package folder. The options are independent of the renderer and
 don't change stored preferences. Other resolve presets are `Spatial`
 (Native reconstruction only) and `Temporal` (same-eye color stability only).
@@ -162,7 +170,7 @@ another renderer misses a frame. Leave Native output at its default.
   inside the shared lens area and disables stereo marker offsets without
   overwriting the stereo presets. They are not reconstructed in depth.
 
-PowerShell example: `.\Launch.ps1 -Mode OpenXR -Stereo Mono -MonoUI Projection`.
+Console example: `.\DetroitVRSession.exe -Mode OpenXR -Stereo Mono -MonoUI Projection`.
 Omit `-MonoUI Projection` to use quads. In a 3D chapter, look for
 `OpenXR accepted tracked mono` and `sourceImages=1 scenes=1 views=2` in the
 run log. Seeing a menu alone does not verify the tracked camera.
@@ -189,8 +197,8 @@ swapchain resolution. Native still divides the width between two eyes.
 Start with 100% in-game resolution scaling and a 16:9 scene in a
 window at 1080p or below. For example, from the release folder:
 
-```powershell
-.\Launch.ps1 -Mode OpenXR -Stereo Native -Resolve Clarity -NativeOutput 1440
+```bat
+.\DetroitVRSession.exe -Mode OpenXR -Stereo Native -Resolve Clarity -NativeOutput 1440
 ```
 
 All non-desktop tiers require **Scene scale = Game setting** and do not
@@ -240,8 +248,8 @@ if the GPU budget permits. Look for `hudComposite`, `hudPatches` and
 zero is normal if already at full resolution or out of budget. This
 does not increase the source font resolution. To compare on WMR:
 
-```powershell
-.\Launch.ps1 -Mode WMR -Stereo Native -NativeOutput 1512 -Textures Game -Resolve Reconstruct -PerformanceProfile Auto -FullHud
+```bat
+.\DetroitVRSession.exe -Mode WMR -Stereo Native -NativeOutput 1512 -Textures Game -Resolve Reconstruct -PerformanceProfile Auto -FullHud
 ```
 
 The launcher checks for Vulkan surface scaling support. If preflight
@@ -275,11 +283,11 @@ its color space separately. This is not the OpenXR eye format.
 `GRAPHIC_OPTIONS.VIDEO_OPTIONS.HDR` in `GraphicOptions.JSON`. If it is on,
 the launcher stops before starting Detroit. Turn HDR off in Detroit and
 save, or check **Graphics > Use SDR for this launch** and launch again.
-From PowerShell, for example:
+From a terminal, for example:
 
-```powershell
-.\Launch.ps1 -Mode SteamVR -Stereo Synced -TemporarySdr -CheckOnly
-.\Launch.ps1 -Mode SteamVR -Stereo Synced -TemporarySdr
+```bat
+.\DetroitVRSession.exe -Mode SteamVR -Stereo Synced -TemporarySdr -CheckOnly
+.\DetroitVRSession.exe -Mode SteamVR -Stereo Synced -TemporarySdr
 ```
 
 The checkbox is not saved. It changes only the game's HDR flag, only if
@@ -292,7 +300,7 @@ See restoration below, including recovery after a forced close.
 ## Scene scale
 
 Choose **Graphics > Scene scale** before launch or pass `-SceneScale` to
-`Launch.ps1`. **Game setting** (`Game`, the default) leaves the scale
+`DetroitVRSession.exe`. **Game setting** (`Game`, the default) leaves the scale
 alone. The optional values are `110`, `120`, `125` and `150` (percent per
 axis). They apply to the next launch, not to a headset profile. The desktop
 launcher remembers the choice across renderers. Use **Game setting** to
@@ -340,6 +348,9 @@ the game, so adjust settings somewhere safe, such as the pause screen.
 | Action | Default |
 | --- | --- |
 | Open or close settings | Insert / tap both sticks together |
+| Stereo screen / return to full VR | F3 |
+| Read a document / return to full VR | F4 |
+| Document zoom when open, settings closed | + / - |
 | Toggle authored-camera leveling | F5 |
 | Toggle dialogue size for supported world prompts | F6 |
 | Open Rendering directly, or close it | F7 |
@@ -568,8 +579,46 @@ finger tracking.
   These offsets apply to all 3D scenes until reset; try 1 cm at a time.
   Reset these controls does not change Dolly, Horizon assist or world scale.
 - **Hands / Bindings / Choices:** From Cinema press F10 once, twice or three
-  times. See [Tracked controllers](#tracked-controllers). F10 from Choices returns
-  to Quick.
+  times. See [Tracked controllers](#tracked-controllers). F10 from Choices opens
+  Documents, then Advanced, then Quick. From Quick, go left on the title
+  once for Advanced or twice for Documents.
+- **Documents:** Open the magazine in Detroit first. Press F4, or assign
+  Document viewer to a two-stick shortcut. Change zoom (100-400%), distance
+  (0.7-3 m), lift, crop position and anchor in Documents. A single magnified
+  crop of the current left-eye view is shown to both eyes to avoid double
+  text. This isn't OCR or an extracted page. Keep using Detroit's normal
+  page controls. Press F4 again before walking away. The viewer does not
+  guess whether a pickup is a magazine. Opening a game panel or losing
+  focus dismisses it. Crop position and open state are not saved.
+- **Advanced:** F3 presents a stereo pair on a fixed cinema screen; F3
+  returns to the immersive projection. It is never activated by a cut.
+  Settings and the F9 strip take priority over both optional screens.
+  Steady and Comfort use the authored camera only; Automatic temporarily
+  applies Comfort after closely spaced shot changes, ending on an isolated
+  cut or a game panel, not a timer mid-shot. This is a heuristic, not a
+  cutscene flag. F5 or changing Cinema leveling overrides this for
+  the session. Re-select a shot preset to return to automatic control.
+  Inspect input suspends the extra comfort settings.
+- **Advanced / temporal detail:** For Native Reconstruct or FidelityFX,
+  Performance, Balanced, Quality and Ultra quality progressively increase
+  the expansion ceiling, still subject to the upload budget. Native AA keeps
+  the original per-eye tile size; it is not desktop resolution per eye.
+  The higher modes also apply motion- and depth-gated texture contrast when
+  both guides and history are available. Try Quality first. "As launched"
+  keeps the original filter. Reflection balance is optional: Water limits
+  small neutral brightness differences on matched, opaque surfaces outside
+  reflection and FX exclusions. Reflect + FX also allows matching inside
+  paired masks. Neither setting synthesizes missing mirror geometry.
+  Under sustained GPU pressure the adaptive budget can set aside these
+  optional surface checks before dropping the last upsampling step. It
+  restores them only after sustained headroom.
+- **Advanced / hands:** With gameplay control enabled, use Smooth or a
+  small, medium or large stick turn step. Return to center between steps.
+  Actual angles depend on Detroit's mouse sensitivity. Controller-relative
+  walking uses the walking controller's yaw relative to the headset. Aim guide
+  shows tracked rays while investigating or throughout gameplay. These are
+  directional guides, not collision tests or avatar hands. All three controls
+  start in their original modes (smooth, game-relative, guide hidden).
 
 ## Desktop profiles
 
@@ -586,6 +635,8 @@ The launcher refuses to replace changed or unreadable headset preferences.
 `Desktop.ini` (Steam) and `Desktop-Epic.ini` store launch choices only.
 `Installation.ini` stores the edition and optional manual path. The shortcuts
 ignore those files. Keep the previous build and preferences together.
+The new reader, scene and controller options use version 13 when changed.
+Keep these in the r206 folder; r199 cannot read version 13.
 Custom face buttons and extended bindings use version 12. r178 can read
 older preferences; do not copy version 12 preferences back to r173.
 r163 reads prior headset preferences. It writes version 9 for Shot guard,
@@ -629,7 +680,7 @@ start Full lens regardless of their last F8 state; their slots are kept.
 This does not change panels for menus or prerecorded video.
 
 The launchers opt in through `DETROITVR_PREFERENCES`. Other persistent
-settings are automatically saved even without saving a preset. Look beside `Launch.ps1`
+settings are automatically saved even without saving a preset. Look beside `DetroitVRSession.exe`
 for `Preferences-XR-<model ID>.ini`, `Preferences-WMR.ini` or `Preferences-Simulator.ini`.
 Epic uses `Preferences-Epic-` instead of `Preferences-` and logs in `runs\Epic-*`.
 The model ID groups runtime name, vendor and model, not hardware serial numbers.

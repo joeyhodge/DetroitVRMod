@@ -58,7 +58,7 @@ the original developer workspace to compile it.
    3.24 or newer). Install the [Windows Vulkan SDK](https://vulkan.lunarg.com/sdk/home)
    with `glslangValidator` and `spirv-val`. Reopen the terminal after installation.
 2. Authenticate Git with the account that can read this private repository.
-   In PowerShell, in a short, writable local folder:
+   In a terminal, in a short, writable local folder:
 
    ```powershell
    git clone https://github.com/joeyhodge/DetroitVRMod.git
@@ -69,7 +69,7 @@ the original developer workspace to compile it.
    The first configure needs internet for pinned source dependencies. For a
    custom SDK path use `.\Build.cmd "D:\VulkanSDK\1.4.350.0\Bin"` instead.
    This builds **one** Release package in `build\bin`, including the Khronos
-   loader, graphical launcher and headset probe. Keep that directory together. Do not launch the source templates
+   loader, graphical launcher, session companion and headset probe. Keep that directory together. Do not launch the source templates
    inside `launcher`. No separate OpenXR SDK install is needed.
 3. For Epic, follow [the Epic steps](docs/StorefrontCheck.md) instead of steps 3-4.
    For Steam, install Detroit (App ID 1222140). Run it flat once to compile
@@ -79,16 +79,14 @@ the original developer workspace to compile it.
 4. From the project root run `.\build\bin\Start-OpenXR.cmd --check` to check
    game identity, package files and active runtime manifest **without starting
    Detroit or a headset session**. Then open `.\build\bin\DetroitVRLauncher.exe`.
-   Windows PowerShell 5.1 must be allowed to run local scripts. No administrator
-   rights, system-wide mod install or game directory changes are required.
+   Run it as a **normal user**. You do not need an administrator terminal,
+   a PowerShell execution-policy change, or a system-wide mod install.
 
-If **Detect headset** reports that `Launch.ps1` is not digitally signed,
-PowerShell stopped the script before it tested OpenXR. Verify the download
-and its source first. For a trusted package, right-click the extracted
-`Launch.ps1` > **Properties > Unblock > Apply** if offered, then retry.
-If policy requires a signature or prohibits scripts, use an approved
-package rather than changing system policy. See
-[Microsoft's PowerShell guidance](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/unblock-file?view=powershell-5.1).
+The r199 graphical launcher starts its native C++ companion,
+`DetroitVRSession.exe`, directly. Keep both executables, the profile and
+the layers folder together. Extract each update into a **new** writable
+folder, not over an older build. If a script prompt appears, check which
+folder or shortcut you opened. See [native launcher and release signing](docs/Native-r199.md).
 
 Choose **Steam / Automatic** or **Epic Games / Automatic**. If discovery
 fails, select **Browse** and choose the original `DetroitBecomeHuman.exe`.
@@ -174,6 +172,10 @@ The panel appears in the headset, not on the desktop mirror. The current
 </p>
 
 - **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
+- **F4** magnifies an open magazine or document for both eyes. Adjust
+  zoom with **+** and **-**. Press **F4** again before moving.
+- **F3** toggles a stationary cinema screen. For automatic shot comfort
+  instead of a screen, set **Advanced > Shot comfort** to **Automatic**.
 - **F5** toggles cinematic leveling. Use **Cinema** to trim the angle,
   adjust offsets, or limit lean. It never turns off physical head tracking.
 - **Graphics > OpenXR controllers for settings** enables the menu ray for
@@ -201,7 +203,7 @@ For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r1
 
 [Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
 Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.2 / Vulkan multiview (test)** under **Graphics**. Use
+check **Native 2.3 / Vulkan multiview (test)** under **Graphics**. Use
 Desktop, Quality or Ultra output with **Game setting** scene scale.
 The simulator also accepts Wide and Wide+. For WMR
 keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
@@ -211,6 +213,8 @@ See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
 pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
 The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native
 compiler worker, first-bind checks, resolution filter and GPU waits.
+The [r201-r206 guide](docs/Native-r206.md) covers reading, reflection
+balance, multiview, temporal detail, comfort and motion controls.
 
 Both paths use [r146 lighting stabilization](docs/Native-r146.md) to correct
 the scissor bounds of supported reflection passes and smooth small brightness changes on low-detail
@@ -222,12 +226,12 @@ Do not edit `detroitvr.toml` in the package to change renderers.
 
 ## Transfer and image options
 
-The renderer picker selects Native, Synced, AFR or Mono. Launch.ps1 also
+The renderer picker selects Native, Synced, AFR or Mono. The optional native console also
 accepts two independent, process-local switches, for example:
 
 ```powershell
-.\Launch.ps1 -Mode SteamVR -Stereo Native -Transfer Auto -Resolve Balanced
-.\Launch.ps1 -Mode WMR -Stereo Synced -Transfer Host -Resolve Off
+.\DetroitVRSession.exe -Mode SteamVR -Stereo Native -Transfer Auto -Resolve Balanced
+.\DetroitVRSession.exe -Mode WMR -Stereo Synced -Transfer Host -Resolve Off
 ```
 
 - `-Transfer Auto` tries Windows shared GPU buffers on matching Vulkan 1.1+

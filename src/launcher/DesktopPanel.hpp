@@ -310,7 +310,7 @@ struct Panel {
         } else c.motion_play=false;
         if(c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
-            ui::Checkbox("Native 2.2  /  Vulkan multiview (test)",&c.multiview);
+            ui::Checkbox("Native 2.3  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
             if(c.portable()) hint("Optional. Select Windows Mixed Reality or OpenXR Simulator on Launch. System OpenXR uses regular Native, even on WMR.");
             else if(c.runtime==2) hint(c.can_multiview() ?
@@ -525,13 +525,32 @@ struct Panel {
         space();label("CONTROLLER    /    L3 + R3");
         auto action=[&](const char* key,StickAction& a) {
             int n=int(a);ui::SetNextItemWidth(220*u);
-            if(ui::Combo(key,&n,"Menu\0Recenter\0Framing\0Stats\0Disabled\0Dialogue size\0")) a=StickAction(n);
+            if(ui::Combo(key,&n,"Menu\0Recenter\0Framing\0Stats\0Disabled\0Dialogue size\0Document viewer\0")) a=StickAction(n);
         };
         action("Tap",p.shortcuts.tap);action("Hold",p.shortcuts.hold);
         int ms=p.shortcuts.tenths;
         char hold[20];std::snprintf(hold,sizeof hold,"%d ms",ms*100);
         ui::SetNextItemWidth(220*u);
         if(ui::SliderInt("Hold time",&ms,5,15,hold,ImGuiSliderFlags_NoInput)) p.shortcuts.tenths=uint8_t(ms);
+        space();label("READING, SCENE AND CONTROLLERS");
+        auto combo=[&](const char* name,int8_t& field,const char* options) {
+            int n=field;ui::SetNextItemWidth(220*u);
+            if(ui::Combo(name,&n,options)) field=int8_t(n);
+        };
+        auto& x=p.experience;
+        combo("Shot comfort",x.comfort,"Manual\0Steady\0Comfort\0Automatic\0");
+        combo("Temporal detail",x.detail,"As launched\0Performance\0Balanced\0Quality\0Ultra quality\0Native AA\0");
+        combo("Reflection balance",x.reflections,"As launched\0Water\0Reflect + FX\0");
+        combo("Reader placement",x.follow,"Anchored\0Follow headset\0");
+        int zoom=x.zoom;
+        char text[16];std::snprintf(text,sizeof text,"%d%%",100+25*zoom);
+        ui::SetNextItemWidth(220*u);
+        if(ui::SliderInt("Document zoom",&zoom,0,12,text,ImGuiSliderFlags_NoInput)) x.zoom=int8_t(zoom);
+        hint("F4 magnifies a document. F3 opens a stereo screen. Change position in VR under Documents.");
+        combo("Stick turn",p.motion.snap,"Smooth\0Small step\0Medium step\0Large step\0");
+        combo("Walking reference",p.motion.relative,"Game\0Controller\0");
+        combo("Aim guide",x.aim,"Hidden\0Inspect\0Tracked\0");
+        hint("Hand options need OpenXR gameplay controls. The aim guide shows orientation, not a game hit test.");
     }
     void diagnostics() {
         auto& report=app.report;
@@ -653,14 +672,6 @@ struct Panel {
         ui::EndDisabled();
         if(app.task==Task::EpicInventory) hint("Epic inventory only. This does not switch the game used for VR.");
         if(!app.output.empty()) {
-            const auto block=launch_script_block(app.output);
-            if(block!=ScriptBlock::None) {
-                if(block==ScriptBlock::Unsigned) {
-                    hint("Only for a verified, trusted download: right-click Launch.ps1 in the package folder, then Properties > Unblock > Apply. Retry the check.");
-                    if(ui::Button("Open package folder")) app.open(app.root);
-                }
-                hint("If policy requires signed scripts or disallows scripts, use an approved package or ask your administrator. No headset was tested.");
-            }
             ui::PushTextWrapPos(0);ui::TextUnformatted(app.output.c_str());ui::PopTextWrapPos();
         }
     }

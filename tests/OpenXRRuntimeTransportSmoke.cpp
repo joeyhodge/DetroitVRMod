@@ -141,6 +141,9 @@ struct OpenXRRuntimeTestHarness {
         unsigned accepted{};
         unsigned both_hands{};
         unsigned pointers{};
+        unsigned documents{},screens{},guided{};
+        bool restoredMenu{};
+        const bool panels=resolve && packed && !r.m_motion.mode();
         while(accepted<60 && r.ready() && std::chrono::steady_clock::now()<deadline) {
             if(!r.poll_events()) return false;
             if(!r.m_session_running) {
@@ -157,6 +160,13 @@ struct OpenXRRuntimeTestHarness {
             r.stock_motion_input(motion);
             if(motion.tracking==3) ++both_hands;
             input(0);
+            // Exercise real panel submission and the return to projection.
+            if(panels) {
+                if(accepted==12) {input(LiveControls::Back);input(0);input(LiveControls::Document);}
+                if(accepted==20) input(LiveControls::Theater);
+                if(accepted==28) {input(LiveControls::Theater);input(0);}
+                if(accepted==36) input(LiveControls::RenderingMenu);
+            }
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
             end.displayTime=frame.predictedDisplayTime;
             end.environmentBlendMode=r.m_environment_blend_mode;
@@ -227,7 +237,7 @@ struct OpenXRRuntimeTestHarness {
             layer.space=r.m_local_space;
             layer.viewCount=2;
             layer.views=projections.data();
-            const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer),nullptr};
+            const XrCompositionLayerBaseHeader* layers[5]{reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer),nullptr};
             end.layerCount=matched ? 1 : 0;
             end.layers=layers;
             XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -255,6 +265,49 @@ struct OpenXRRuntimeTestHarness {
                 } else layers[1]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
                 if(matched) end.layerCount=2;
             }
+            std::array<XrCompositionLayerQuad,4> extras{};
+            if(panels && accepted>=12 && accepted<28) {
+                if(!r.extra_layers(layer,end,layers,extras,true)) return false;
+                if(accepted<20 && end.layerCount==1 && extras[0].eyeVisibility==XR_EYE_VISIBILITY_BOTH) ++documents;
+                if(accepted>=20 && end.layerCount==2 && extras[0].eyeVisibility==XR_EYE_VISIBILITY_LEFT &&
+                   extras[1].eyeVisibility==XR_EYE_VISIBILITY_RIGHT) ++screens;
+            }
+            if(panels && accepted>=28 && accepted<36) {
+                // Deterministic hand poses, real swapchain uploads, composition
+                // and rejection of stale poses. Never send host input.
+                if(accepted==28) {
+                    r.m_ui_quad_enabled=true;
+                    r.m_ui_width=1280;r.m_ui_height=720;
+                    r.m_ui_rgba.resize(1280*720*4);
+                }
+                auto& actions=r.m_motion;
+                auto& f=actions.guide;
+                f.head=views[0].pose;
+                f.head_valid=true;f.time=end.displayTime;f.epoch=r.m_private_space_epoch;
+                for(unsigned i=0;i<2;++i) {
+                    f.hands[i].aim=f.head;
+                    f.hands[i].aim.position.x+=i ? .22f:-.22f;
+                    f.hands[i].aim.position.y-=.18f;
+                    f.hands[i].aimed=true;
+                }
+                actions.playing=true;
+                actions.presented(motion::Content::World,end.displayTime);
+                auto x=r.m_experience.load();x.aim=2;r.m_experience.store(x);
+                if(actions.guide_frame(f.time+71'000'000,2) || actions.guide_frame(f.time,1) ||
+                   !r.extra_layers(layer,end,layers,extras,accepted==28) ||
+                   end.layerCount!=std::min(5u,r.m_layer_limit) || !r.m_uploaded_guide) {
+                    std::cerr<<"Guide mismatch: frame="<<accepted<<" submitted="<<end.layerCount
+                             <<" cap="<<r.m_layer_limit<<" uploaded="<<r.m_uploaded_guide<<"\n";
+                    return false;
+                }
+                ++guided;
+                actions.playing=false;
+                actions.presented(motion::Content::None,end.displayTime);
+            }
+            // The ImGui snapshot is produced by a worker, not the input poll.
+            if(panels && accepted>=36 && !restoredMenu)
+                if(auto menu=r.m_stock_menu.snapshot())
+                    restoredMenu=r.upload_ui_overlay(menu) && !r.m_uploaded_guide;
             const auto result=r.m_end_frame(r.m_session,&end);
             if(result!=XR_SUCCESS || !matched) {
                 std::cerr<<"Transfer match="<<matched<<" xrEndFrame="<<result<<"\n";
@@ -263,6 +316,10 @@ struct OpenXRRuntimeTestHarness {
             if(resolve && r.m_motion.mode()) r.controller_surface(true,end.displayTime,&quad);
             if(resolve) r.m_resolve.history.delivered(sequence,tick,true);
             ++accepted;
+        }
+        if(panels) {
+            std::cerr<<"Simulator optional layers: documents="<<documents<<" stereoScreens="<<screens<<" guidePairs="<<guided<<"\n";
+            if(documents!=8 || screens!=8 || guided!=8 || !restoredMenu) return false;
         }
         const bool snapshot=bool(r.m_stock_menu.snapshot());
         if(r.m_motion.mode())

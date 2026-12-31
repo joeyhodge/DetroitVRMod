@@ -2180,6 +2180,10 @@ void LayerState::apply_openxr_live_controls() {
             if (menu) {
                 runtime->stock_motion_input(input);
                 if (down(VK_F5)) input.keys |= LiveControls::CinemaToggle;
+                if (down(VK_F4)) input.keys |= LiveControls::Document;
+                if (down(VK_F3)) input.keys |= LiveControls::Theater;
+                if (down(VK_OEM_PLUS) || down(VK_ADD)) input.keys |= LiveControls::ZoomIn;
+                if (down(VK_OEM_MINUS) || down(VK_SUBTRACT)) input.keys |= LiveControls::ZoomOut;
                 if (down(VK_INSERT)) input.keys |= LiveControls::Menu;
                 if (down(VK_F7)) input.keys |= LiveControls::RenderingMenu;
                 if (down(VK_F9)) input.keys |= LiveControls::Performance;

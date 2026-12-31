@@ -60,6 +60,15 @@ struct Shape {
     stock_regions::Pair overlay{};
     uint32_t rows() const noexcept {return dst_height ? dst_height : height;}
     uint32_t spacing() const noexcept {return dst_height ? out_stride : stride;}
+    // Limit only the *expansion* remaining after the delivery governor.
+    // Never change game resolution, exceed the output buffer or shrink
+    // below the current eye's source resolution.
+    void quality(unsigned preset) noexcept {
+        if(!preset || preset>5 || !dst_height || dst_width<width || dst_height<height) return;
+        constexpr unsigned columns[]{4,1,3,4,4,0},rows[]{4,0,0,2,4,0};
+        dst_width=width+(dst_width-width)*columns[preset]/4;
+        dst_height=height+(dst_height-height)*rows[preset]/4;
+    }
     bool extend(uint32_t limit,VkDeviceSize capacity,bool depth) noexcept {
         if(!width || !height || !stride || dst_width<width || !pitch || !limit || capacity%4 ||
            capacity>64ull*1024*1024) return false;
@@ -166,7 +175,7 @@ struct History {
             check.full_width=shape.full_width;check.full_height=shape.full_height;
         }
         const bool reuse=accepted && shape==check && next.follows(last,shape.guidance!=0) &&
-            (!shape.guidance || (view && transform.make(*view,camera)));
+            (!shape.guidance || (view && transform.make(*view,camera,(shape.native_light>>4)!=0)));
         camera=view ? *view : reconstruction::Camera{};
         accepted=false;
         last=next;
@@ -189,12 +198,12 @@ struct ResolveBudget {
     Profile profile{};
     bool wide{};
     uint32_t pressure{};
-    bool horizontal_fx{},defer_hud{},half_row{};
+    bool horizontal_fx{},defer_hud{},half_row{},defer_detail{};
     void configure(Profile selected,bool horizontal,bool guided,bool fx=false) noexcept {
         paused=false;
         profile=selected; wide=horizontal;
         horizontal_fx=guided && fx;
-        defer_hud=half_row=false;
+        defer_hud=half_row=defer_detail=false;
         expensive=light=rebounds=probation=pressure=0;
         step=adaptive && guided && profile==Profile::Performance ? 1u:0u;
     }
@@ -224,7 +233,7 @@ struct ResolveBudget {
         }
     }
     void sample(double ms,uint32_t hz_x10,bool guided_output=false,bool late_blit=false,
-                bool rowAvailable=false,bool holdPromotion=false) noexcept {
+                bool rowAvailable=false,bool holdPromotion=false,bool extra=false) noexcept {
         if(!adaptive) return;
         if(!(ms>0 && ms<1000)) {expensive=light=pressure=0;return;}
         if(reference_hz) hz_x10=10*reference_hz;
@@ -269,6 +278,10 @@ struct ResolveBudget {
             if(guided_output && !paused && step==2 && horizontal_fx && late_blit &&
                !defer_hud && profile!=Profile::Quality) defer_hud=true;
             else if(step==2 && half_row) half_row=false;
+            // Before giving up the last horizontal upsample entirely, shed
+            // only the extra surface passes. Keep both eyes on the same tier.
+            else if(guided_output && !paused && step==2 && extra && !defer_detail)
+                defer_detail=true;
             else if(guided_output && !paused && step<3) {
                 ++step;
                 half_row=step==2 && row;
@@ -281,6 +294,7 @@ struct ResolveBudget {
         } else if((paused || step) && light>=((guided_output ? 360u:180u)<<rebounds)) {
             if(guided_output && paused) paused=false;
             else if(restore_hud) defer_hud=false;
+            else if(step==2 && defer_detail) defer_detail=false;
             else if(step==2 && row && !half_row) half_row=true;
             else if(step) {--step;half_row=false;}
             else paused=false;
@@ -313,6 +327,7 @@ struct Resolve {
     VkPipeline reconstruct{};
     VkPipeline fidelity{};
     VkPipeline fidelity_row{};
+    VkPipeline fidelity_row_base{};
     bool fx_requested{},fx_dispatched{},fx_row{};
     PFN_vkCmdUpdateBuffer write_constants{};
     PFN_vkUpdateDescriptorSets update{};

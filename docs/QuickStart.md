@@ -8,7 +8,7 @@
 <li>Start <strong>Detroit: Become Human</strong> from Steam or Epic without DetroitVR. Wait for shader compilation to finish and the main menu to appear. This can take several minutes.</li>
 <li>In Detroit's video settings, turn <strong>HDR off</strong>. For a first test, try a 1920 &times; 1080 window at 100% resolution scaling.</li>
 <li>Quit Detroit through its menu. Leave the store client open and signed in. Remove any old capture or simulator commands you added to the game's launch options.</li>
-<li>Extract the <strong>compiled DetroitVR ZIP</strong> to a new writable folder. Keep the launcher, scripts and <code>layers</code> folder together. Don't copy anything into the game folder. GitHub's source ZIP does not contain the launcher.</li>
+<li>Extract the <strong>compiled DetroitVR ZIP</strong> to a new writable folder. Keep both launcher executables, the base profile and <code>layers</code> folder together. Don't copy anything into the game folder. GitHub's source ZIP does not contain the launcher.</li>
 </ol>
 
 <h2>2. Connect your headset</h2>
@@ -47,6 +47,8 @@
 <li><strong>Settings:</strong> tap both stick buttons together (L3 + R3) or press <kbd>Insert</kbd>. Use the D-pad or arrow keys to adjust, A or Enter to select, B or Backspace to close.</li>
 <li><strong>Recenter:</strong> face forward and hold L3 + R3 for 0.8 seconds, or press <kbd>Ctrl+Alt+R</kbd>.</li>
 <li><strong>Text and framing:</strong> raise subtitles or resize the HUD in Quick settings. <kbd>F6</kbd> enlarges supported dialogue prompts. <kbd>F8</kbd> cycles Full lens, Fitted and Wide.</li>
+<li><strong>Reading:</strong> open a magazine in Detroit, press <kbd>F4</kbd> and use <kbd>+</kbd> or <kbd>-</kbd> for zoom. Use Documents in settings for placement. Press <kbd>F4</kbd> again before you walk away.</li>
+<li><strong>Comfort:</strong> <kbd>F3</kbd> toggles a stationary cinema screen. For less camera movement without switching to a screen, try Automatic shot comfort in Advanced. From the Quick settings title, go left once to Advanced or twice to Documents.</li>
 </ul>
 
 <p><img src="screenshots/quick-settings.png" width="640" alt="Quick settings with recenter, 3D framing, subtitle lift, HUD size and panel adjustments."></p>
@@ -61,12 +63,13 @@
 
 <ul>
 <li><strong>Settings:</strong> click the right stick to open or close. Click the left stick to recenter.</li>
+<li><strong>Advanced:</strong> try step turning, controller-relative walking, or the aim guide. The guide indicates controller direction, not a confirmed in-game target.</li>
 <li><strong>Detroit menus:</strong> close settings. Move either stick or hold right grip to aim. Right trigger selects or drags; left trigger goes back.</li>
 <li><strong>Gameplay:</strong> both controllers must track. Left stick walks, right stick looks. Hold right trigger, move your hand along the prompt, then release. Right grip investigates. X/Y/B/A send 1/2/3/4 on supported controllers. These simulate keyboard and mouse input, not virtual hands.</li>
 </ul>
 
 <h2>If something goes wrong</h2>
 
-<p>If detection stops at an unsigned <code>Launch.ps1</code> message, Windows stopped the script before it checked the headset. Only for a verified, trusted download and where permitted, use the file's <strong>Properties &gt; Unblock &gt; Apply</strong> if offered. Don't weaken system policy.</p>
+<p>Start <strong>DetroitVRLauncher.exe</strong> normally, not as administrator. Keep <code>DetroitVRSession.exe</code> beside it. No PowerShell or policy changes are needed. If an older shortcut asks about a script, open the launcher from the newly extracted folder instead. Use only a verified package.</p>
 
 <p>For a black headset, check Detroit's HDR setting and try <strong>Game filters</strong> under Graphics &gt; Distance detail. For help, include the chapter, headset, runtime, renderer and latest <code>runs\...\detroitvr.log</code> from the launcher folder. See <a href="DetroitVRStockProfiles.md">Controls and settings</a> for more options.</p>

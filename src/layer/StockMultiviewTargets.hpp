@@ -6,6 +6,21 @@
 
 namespace detroitvr::mv {
 constexpr unsigned Max=5;
+// Only charge a batch after it obtains all its recording leases. A pair
+// of smaller passes can now share the old single-pass transfer budget.
+struct CompactBudget {
+    uint64_t epoch{},weight{};
+    unsigned batches{};
+    static constexpr uint64_t limit=72ull<<20;
+    bool fits(uint64_t schedule,uint64_t bytes) const noexcept {
+        return schedule && schedule>=epoch && bytes && bytes<=limit &&
+            (schedule>epoch || (batches<2 && weight<=limit-bytes));
+    }
+    void spend(uint64_t schedule,uint64_t bytes) noexcept {
+        if(schedule!=epoch) {epoch=schedule;weight=0;batches=0;}
+        weight+=bytes;++batches;
+    }
+};
 constexpr VkImageAspectFlags DepthStencil=VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT;
 struct Pass {
     unsigned count{},z{},colors{};
@@ -224,8 +239,9 @@ struct Targets {
     // One fully verified opaque target, never a deferred MRT, UI or alpha
     // pass. Limit both total bytes and bytes per recorded indexed draw.
     bool compact_opaque(size_t recorded) const noexcept {
-        if(recorded<16 || !pass.eligible() || pass.colors!=1 || !pixels() ||
-           pixels()>2688ull*1512 || copy_weight()>(72ull<<20)) return false;
+        if(recorded<12 || (recorded<16 && copy_weight()>(24ull<<20)) ||
+           !pass.eligible() || pass.colors!=1 || !pixels() ||
+           pixels()>2688ull*1512 || copy_weight()>CompactBudget::limit) return false;
         const auto i=pass.refs[0].attachment;
         const auto format=pass.items[i].format;
         if(format!=VK_FORMAT_R16G16_SFLOAT) return false;

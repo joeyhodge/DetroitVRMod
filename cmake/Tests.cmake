@@ -1,10 +1,20 @@
 add_executable(DetroitVRDesktopTests tests/LauncherModelTests.cpp)
 target_include_directories(DetroitVRDesktopTests PRIVATE src)
 add_test(NAME DetroitVRDesktopModel COMMAND DetroitVRDesktopTests)
+add_executable(DetroitVRSessionFixture tests/SessionFixture.cpp)
+target_compile_definitions(DetroitVRSessionFixture PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_executable(DetroitVRSessionTests tests/SessionTests.cpp)
+target_link_libraries(DetroitVRSessionTests PRIVATE DetroitVRSessionCore)
+add_dependencies(DetroitVRSessionTests DetroitVRSessionFixture DetroitVRSession)
+add_test(NAME DetroitVRLauncherTests COMMAND DetroitVRSessionTests "$<TARGET_FILE:DetroitVRSessionFixture>")
+add_test(NAME DetroitVRSessionUsage COMMAND DetroitVRSession --help)
+add_test(NAME DetroitVRSessionInvalid COMMAND DetroitVRSession -FindGames -FlatOnly)
+set_tests_properties(DetroitVRSessionInvalid PROPERTIES WILL_FAIL TRUE)
 add_test(NAME DetroitVRNativeReplayTests COMMAND powershell.exe -NoLogo -NoProfile -NonInteractive -File
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/NativeReplayTests.ps1")
 add_test(NAME DetroitVRPackageTests COMMAND powershell.exe -NoProfile -NonInteractive -File
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackageTests.ps1" "${bundle}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/Package.ps1")
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackageTests.ps1" "${bundle}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/Package.ps1"
+    "$<TARGET_FILE:DetroitVRSessionFixture>")
 
 add_executable(DetroitVRStockAtlasTests tests/StockAtlasTests.cpp src/common/StockAtlasFrame.cpp)
 target_include_directories(DetroitVRStockAtlasTests PRIVATE src
