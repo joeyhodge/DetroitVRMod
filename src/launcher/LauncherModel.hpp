@@ -106,9 +106,11 @@ struct Options {
         output=int(index);
     }
     bool can_multiview() const {
-        if(stereo!=1) return false;
-        if(runtime==2) return output<=2 && (large_native() || !scene) && !resolve && !transfer;
-        return runtime==3 && (output<=2 || output==6 || output==7) && (large_native() || !scene);
+        if(!valid() || stereo!=1 || output==5 || (!large_native() && scene)) return false;
+        // Keep the original simulator comparison modes. The new large
+        // targets must use the same transfer and resolve as the headset.
+        if(runtime==3 && (output<=2 || output>=6)) return true;
+        return !transfer && (resolve==0 || resolve==9);
     }
     bool operator==(const Options&) const = default;
     bool portable() const {return runtime<2;}
@@ -297,18 +299,32 @@ struct Quality {
 };
 
 struct MultiviewReport {
-    bool armed{},audit{},batch{};
+    bool armed{},audit{},batch{},recorded{},cooling{};
+    std::string unavailable;
     unsigned passed{},fallback{},peak{},pressure{},errors{},pool{};
     void observe(std::string_view line) {
-        if(line.find("Native MV: paired geometry armed")!=line.npos) armed=true;
-        if(line.find("Native MV: audit only;")!=line.npos) audit=true;
-        if(line.find("Native MV batch:")==line.npos) return;
-        // Guard decisions are cumulative, not per-interval counters.
+        constexpr std::string_view reason="Native MV: using regular Native: ";
+        if(auto at=line.find(reason);at!=line.npos) {
+            *this={};
+            line.remove_prefix(at+reason.size());
+            unavailable=line.substr(0,std::min<size_t>(line.find_first_of("\r\n"),160));
+            return;
+        }
+        if(line.find("Native MV: VRAM pause;")!=line.npos) {*this={};cooling=true;return;}
+        if(line.find("Native MV: paired geometry armed")!=line.npos ||
+           line.find("Native MV: paired geometry resumed")!=line.npos) {*this={};armed=true;}
+        if(line.find("Native MV: audit only;")!=line.npos) {*this={};audit=true;}
+        // In-flight batches may retire after the device switched to packed Native.
+        if(!unavailable.empty() || cooling || line.find("Native MV batch:")==line.npos) return;
+        if(metric<unsigned>(line," cooling=").value_or(0)) {*this={};cooling=true;return;}
+        // Don't report pre-pause GPU evidence as proof of a successful recovery.
         const auto ok=metric<unsigned>(line," gpuOk="),alt=metric<unsigned>(line," gpuFallback=");
         const auto bytes=metric<unsigned>(line," peakMiB="),cap=metric<unsigned>(line," cap=");
         const auto failed=metric<unsigned>(line," cacheErrors="),limit=metric<unsigned>(line," poolCap=");
         if(!ok || !alt || !bytes || !cap || !failed || !limit) return;
-        batch=true;passed=*ok;fallback=*alt;peak=*bytes;pressure=*cap;errors=*failed;pool=*limit;
+        batch=true;passed=metric<unsigned>(line," epochOk=").value_or(*ok);
+        fallback=*alt;peak=*bytes;pressure=*cap;errors=*failed;pool=*limit;
+        recorded=metric<unsigned>(line," epochAccepted=").value_or(metric<unsigned>(line," accepted=").value_or(0))>0;
     }
 };
 

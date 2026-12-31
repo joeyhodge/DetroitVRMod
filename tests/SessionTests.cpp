@@ -1,5 +1,6 @@
 #include "launcher/Session.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockMultiviewLaunch.hpp"
 #include <shellapi.h>
 #include <iostream>
 #include <sstream>
@@ -57,9 +58,16 @@ void routes(const Scratch& s) {
         L"-Mode Simulator -Stereo Mono -SampleAtlas",L"-Stereo Native -MonoUI Projection",
         L"-SceneScale 120 -NativeOutput 1440 -Stereo Native",L"-Mode Simulator -SimulatorSeconds 59",
         L"-SimulatorG2",L"-SimulatorSeconds 500",L"-Mode Simulator -SimulatorSeconds 7201",
-        L"-Mode WMR -Stereo Native -Multiview Audit",L"-Mode OpenXR -Stereo Native -Multiview On",
+        L"-Mode WMR -Stereo Native -Multiview Audit",L"-Mode OpenXR -Stereo Native -Multiview Audit",
+        L"-Mode SteamVR -Stereo Native -Multiview On -Transfer Host",L"-Mode OpenXR -Stereo Mono -Multiview On",
+        L"-Mode SteamVR -Stereo Native -Multiview On -Resolve Reconstruct",
+        L"-Mode OpenXR -Stereo Native -Multiview On -NativeOutput 2160",
+        L"-Mode Simulator -Stereo Native -Multiview On -NativeOutput 1620 -Transfer Host",
+        L"-Mode Simulator -Stereo Native -Multiview On -NativeOutput 1800 -Resolve Reconstruct",
+        L"-Mode OpenXR -Stereo Native -Multiview On -SceneScale 110",
+        L"-Mode OpenXR -Stereo Native -Multiview On -ProbeOnly",
         L"-Mode WMR -Stereo Native -Multiview On -Transfer Host",L"-Mode WMR -Stereo Native -Multiview On -Resolve Edge",
-        L"-Mode WMR -Stereo Native -Multiview On -NativeOutput 1512",L"-Mode Simulator -Stereo Native -Multiview On -NativeOutput 2160",
+        L"-Mode WMR -Stereo Native -Multiview On -NativeOutput 2160",L"-Mode Simulator -Stereo Native -Multiview On -NativeOutput 2160",
         L"-PerformanceProfile Quality",L"-IdentifyOnly -GameDir relative",L"-GameDir \\\\server\\share"})
         fails([&]{cli(arg);});
     CHECK(cli(L"-Store Epic -CheckOnly").task==Task::EpicInventory);
@@ -72,6 +80,7 @@ void routes(const Scratch& s) {
     const Wide id=L"0123456789ABCDEF";
     SetEnvironmentVariableW(L"xr_runtime_json",L"inherited");
     SetEnvironmentVariableW(L"dEtRoItVr_WmR_NaTiVe",L"stale");
+    SetEnvironmentVariableW(L"DetroitVR_OpenXR_Multiview",L"stale");
     SetEnvironmentVariableW(L"simxr_data_dir",L"stale");
     SetEnvironmentVariableW(L"VK_LOADER_LAYERS_ALLOW",L"stale");
     SetEnvironmentVariableW(L"SteamGameId",L"stale");
@@ -124,8 +133,12 @@ void routes(const Scratch& s) {
             CHECK((get(L"DETROITVR_STABLE_COLOR")==L"1")==bool(resolve!=1 && resolve!=3 && resolve!=7));
             CHECK((get(L"DETROITVR_BUDGET_HZ")==L"90")==adaptive);
             CHECK((get(L"DETROITVR_PERF_PROFILE")==L"Quality")==adaptive);
-            CHECK((get(L"DETROITVR_WMR_MULTIVIEW")==L"U")==bool(rt==2 && o.multiview));
+            const View tier=resolve==9 ? L"FU" : L"U";
+            CHECK((get(L"DETROITVR_WMR_MULTIVIEW")==tier)==bool(rt==2 && o.multiview));
+            CHECK((get(L"DETROITVR_OPENXR_MULTIVIEW")==tier)==bool(rt<2 && o.multiview));
             CHECK((get(L"DETROITVR_MULTIVIEW")==L"2")==bool(rt==3 && o.multiview));
+            CHECK(mv::trial(selected,get)==(!o.multiview ? mv::Trial::Off :
+                rt==3 ? mv::Trial::Simulator : mv::Trial::Ultra));
             CHECK((get(L"DETROITVR_MONO_UI")==L"1")==bool(mode==3));
             CHECK((get(L"DETROITVR_NATIVE_OUTPUT")==L"1440")==bool(mode==1));
             CHECK(get(L"DETROITVR_PREFERENCES")== (s.root/((epic ? Wide(L"Preferences-Epic-") : L"Preferences-")+
@@ -134,6 +147,52 @@ void routes(const Scratch& s) {
         }
     }
     CHECK(variable(L"XR_RUNTIME_JSON")==L"inherited");
+    CHECK(variable(L"DetroitVR_OpenXR_Multiview")==L"stale");
+    for(int rt:{0,1,2,3}) for(int tier:{0,1,2,3,4,6,7}) for(int resolve:{0,9}) {
+        Options o{rt,1};
+        o.output=tier;
+        o.resolve=resolve;
+        o.multiview=true;
+        auto req=cli(o.args(Task::Launch,id));
+        CHECK(req.options.multiview);
+        auto manifest=s.root/(rt==3 ? L"openxr_simulator.json" : L"steamxr_win64.json");
+        auto vars=child_environment(req,manifest);
+        if(rt!=3) fails([&]{configure_game(vars,req,s.root,s.root,manifest,id,120);});
+        configure_game(vars,req,s.root,s.root,manifest,id,100);
+        auto selected=[&](View key={},View value={}) {
+            return mv::trial(rt==3 ? StockDisplayLaunch::NativeFrame : StockDisplayLaunch::NativeHeadset,[&](const wchar_t* k)->View {
+                if(k==key) return value;
+                auto it=vars.find(k);
+                return it==vars.end() ? View{} : View(it->second);
+            });
+        };
+        using T=mv::Trial;
+        constexpr T expected[]{T::Desktop,T::Quality,T::Ultra,T::Detail,T::UltraPlus,T::Off,T::Wide,T::WidePlus};
+        CHECK(selected()==(rt==3 && tier<3 ? T::Simulator : expected[tier]));
+        CHECK(selected(L"DETROITVR_NATIVE_OUTPUT",L"2160")==T::Off);
+        if(rt==3) {
+            if(tier==3 || tier==4) CHECK(selected(L"DETROITVR_GPU_COPY")==T::Off);
+            continue;
+        }
+        for(auto key:{L"SIMXR_DATA_DIR",L"DETROITVR_MULTIVIEW",L"DETROITVR_SCENE_PERCENT",
+                      rt==2 ? L"DETROITVR_OPENXR_MULTIVIEW" : L"DETROITVR_WMR_MULTIVIEW"})
+            CHECK(selected(key,L"1")==mv::Trial::Off);
+        CHECK(selected(L"DETROITVR_RECONSTRUCTION",L"1")==T::Off);
+        CHECK(selected(L"DETROITVR_FIDELITYFX",resolve ? L"" : L"1")==T::Off);
+        CHECK(selected(L"DETROITVR_ADAPTIVE_COLOR",resolve ? L"" : L"1")==T::Off);
+        const auto flag=rt==2 ? L"DETROITVR_WMR_MULTIVIEW" : L"DETROITVR_OPENXR_MULTIVIEW";
+        const auto& tag=vars.at(flag);
+        CHECK(selected(flag,resolve ? tag.substr(1) : L"F"+tag)==T::Off);
+        CHECK(selected(L"DETROITVR_NATIVE_OUTPUT",tier==2 ? L"1296" : L"1440")==T::Off);
+        CHECK(selected(L"DETROITVR_NATIVE_OUTPUT",L"1440x")==mv::Trial::Off);
+        CHECK(selected(L"DETROITVR_GPU_COPY")==mv::Trial::Off);
+        if(rt==2) continue;
+        CHECK(selected(L"DETROITVR_OPENXR_MODE",L"Mono")==mv::Trial::Off);
+        CHECK(selected(L"DETROITVR_OPENXR_MULTIVIEW")==mv::Trial::Off);
+        CHECK(selected(L"DETROITVR_PROFILE_ID",L"abcd")==mv::Trial::Off);
+        CHECK(selected(L"XR_RUNTIME_JSON",L"C:\\unrelated.json")==mv::Trial::Off);
+        CHECK(selected(L"DETROITVR_STEAMVR",rt==1 ? L"" : L"1")==mv::Trial::Off);
+    }
     auto req=cli(L"-Mode Simulator -Stereo Native -Multiview Audit -SampleAtlas -MotionMenu -Transfer Host -Textures FinePlus");
     Environment sample;
     configure_game(sample,req,s.root,s.root,L"openxr_simulator.json",{},120);
@@ -294,6 +353,8 @@ void diagnostics() {
     spare.line(lit+" longestGapUs=1037547 deliveryMaxEndUs=2500");
     CHECK(log.take().find("handoff")==std::string::npos);
     Monitor counters(req);
+    counters.line("Native MV: using regular Native: missing device entry points");
+    CHECK(log.take().find("missing device entry points")!=std::string::npos && !counters.failed());
     counters.line("Observed Vulkan swapchain 1080x800 format=64 colorSpace=0");
     CHECK(log.take().find("10-bit")!=std::string::npos);
     counters.line("Observed Vulkan swapchain 1080x800 format=64 colorSpace=0");

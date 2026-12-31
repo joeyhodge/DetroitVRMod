@@ -211,14 +211,20 @@ See [controls, profiles and performance](docs/DetroitVRStockProfiles.md),
 and [r166 tracking, delivery and Native checks](docs/Native-r166.md).
 For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r144.md).
 
-[Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
-Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.3 / Vulkan multiview (test)** under **Graphics**. Use
-Desktop, Quality or Ultra output with **Game setting** scene scale.
-The simulator also accepts Wide and Wide+. For WMR
-keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
-Quality and Ultra are experimental. Only compatible geometry batches use multiview.
-It does not increase per-eye resolution. Leave it unchecked for regular Native.
+[Native 2.4 multiview](docs/Native-r208.md) is a one-launch experiment for
+**System OpenXR**, **SteamVR / OpenXR**, **Windows Mixed Reality** and the
+simulator. Select **Native** and open **Graphics**. Start with Desktop or
+Ultra, **Game setting**, 100% in-game scale, **Auto** transfer and **Balanced**
+resolve. Check **Native 2.4 / Vulkan multiview (test)** last. FidelityFX and
+larger presets through Ultra+ are optional and require extra GPU memory.
+4K stays on regular Native. Unsupported devices and passes keep regular
+Native. Detection alone does not confirm GPU use: check the
+Rendering page in the headset or Diagnostics after the run. This optimization
+does not increase resolution. Leave it unchecked for the regular Native path.
+In [r209](docs/Native-r209.md), a temporary VRAM shortage can pause multiview
+without disabling stereo. If the memory budget recovers, check for a **new**
+GPU confirmation. Native also avoids cold multiview allocations during camera
+cuts and restores Auto FidelityFX detail sooner after a sustained light load.
 See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
 pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
 The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native

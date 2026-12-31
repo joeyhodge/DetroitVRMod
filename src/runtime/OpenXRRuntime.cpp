@@ -4,6 +4,7 @@
 #include "runtime/StockGpuBridge.hpp"
 #include "runtime/StockGpuRegions.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockMultiviewLaunch.hpp"
 #include "runtime/StockMonoUi.hpp"
 #include "engine/StockDisplayRepeat.hpp"
 #include "engine/StockPairedViewport.hpp"
@@ -2226,6 +2227,18 @@ std::unique_lock<std::mutex> OpenXRRuntime::retry_stock_admission(bool right_tur
     return {};
 }
 
+void OpenXRRuntime::note_stock_cut(StockCut reason) noexcept {
+    if(reason==StockCut::Rotation || reason==StockCut::Translation || reason==StockCut::History) {
+        const auto now=std::chrono::steady_clock::now();
+        if(single_display(stock_display_launch.load(std::memory_order_acquire)))
+            native_timing::transition.mark(now);
+        if(m_experience.load().comfort==3)
+            m_comfort.cut(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+    }
+    if(reason>StockCut::None && reason<StockCut::Count)
+        m_stock_cuts[static_cast<size_t>(reason)].fetch_add(1,std::memory_order_relaxed);
+}
+
 bool OpenXRRuntime::begin_stock_camera_frame(const CameraFrameKey& key,CameraRenderPose& output,StockFraming* framing,
     bool defer_left) {
     return begin_camera_frame(key,output,CameraRenderCadence::AlternateSimulation,true,framing,defer_left);
@@ -4096,7 +4109,9 @@ void OpenXRRuntime::select_stock_transfer(const GameVulkanCopyContext& game,Stoc
         std::shared_ptr<gpu::Lane> lane;
         if(m_xr_access.storage && game.gpu_access.storage) {
             if(m_resolve.reconstruction_mode==2 && m_resolve.previous && m_resolve.write_constants &&
-               m_game_scene_capture.cmd_copy_buffer && m_game_scene_capture.byte_size<=reconstruction::maximum_plane)
+               m_game_scene_capture.cmd_copy_buffer && reconstruction::guide_size(m_game_scene_capture.byte_size,
+                   mv::ultraGuides.load() && m_resolve.fx_requested && m_resolve.fidelity ?
+                       m_game_scene_capture.extent : VkExtent2D{}))
                 lane=prepare(true,true);
             if(!lane) lane=prepare(true);
         }
@@ -4670,6 +4685,8 @@ void OpenXRRuntime::record_stock_output(StockFrameKind kind,uint64_t pair,bool s
        <<" prepNoLayout="<<native_timing::noLayout.exchange(0)<<" prepNoShader="<<native_timing::noModule.exchange(0)
        <<" prepSync="<<native_timing::otherSync.exchange(0)
        <<" prepHelpers="<<native_timing::helpers.exchange(0)<<" prepSlow="<<native_timing::slow.exchange(0)
+       <<" cutHelpers="<<native_timing::cutHelpers.exchange(0)<<" cutPacked="<<native_timing::cutPacked.exchange(0)
+       <<" cutFxHold="<<native_timing::cutHolds.exchange(0)
        <<" prepHit="<<native_timing::hits.exchange(0)<<" prepMiss="<<native_timing::misses.exchange(0)
        <<" prepFill="<<native_timing::fills.exchange(0)<<" prepBypass="<<native_timing::bypasses.exchange(0)
        <<" monitorIsolated="<<m_gap_isolated.exchange(0)<<" monitorBridge="<<m_gap_bridge.exchange(0)
@@ -5664,8 +5681,12 @@ bool OpenXRRuntime::upload_sequential_scene_to_swapchains(const std::array<uint3
                 uncapped.dst_height>uncapped.height && uncapped.dst_width>=uncapped.width+4;
             // Camera cuts, menus and missed deliveries don't provide a
             // representative cost for restoring a more expensive filter.
-            const bool unstable=budget.horizontal_fx &&
-                m_delivery_monitor.pressure(std::chrono::steady_clock::now());
+            const auto inspected=std::chrono::steady_clock::now();
+            const bool cutting=budget.horizontal_fx && native_timing::transition.active(inspected);
+            if(cutting) ++native_timing::cutHolds;
+            const bool unstable=budget.horizontal_fx && (cutting ||
+                m_delivery_monitor.pressure(inspected) ||
+                (budget.step==2 && !budget.paused && m_resolve.fx_requested && !m_resolve.fx_dispatched));
             budget.sample(*sample,m_predicted_hz.load(std::memory_order_relaxed),
                           shape.dst_height && m_resolve.reconstruction_mode==2,
                           shape.full_width && m_headset.scale==100 && !reading,row,unstable,

@@ -61,6 +61,13 @@ struct Plane {
 using Pin=std::shared_ptr<const Plane>;
 constexpr size_t plane_count=8;
 constexpr VkDeviceSize maximum_plane=3072ull*1728*4;
+constexpr VkDeviceSize ultra_plane=3200ull*1800*4;
+// Keep the existing cap for every other route. A byte count alone cannot
+// distinguish Ultra+ from a differently shaped offscreen target.
+constexpr bool guide_size(VkDeviceSize bytes,VkExtent2D trial={}) noexcept {
+    return (bytes && bytes<=maximum_plane) ||
+        (bytes==ultra_plane && trial.width==3200 && trial.height==1800);
+}
 
 // The producer command is ONE_TIME_SUBMIT. A reset can retire it, but
 // Detroit may also leave that recording untouched across a camera cut.

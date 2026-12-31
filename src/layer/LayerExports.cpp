@@ -1218,7 +1218,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice physical_device, 
     bool useProbe=false;
     if(is_game_device && config.enabled && config.uses_openxr() && atlas::enabled())
         if(auto inst=LayerState::instance().get_instance(game_instance)) {
-            multiview_request.prepare(game_instance,next_gipa,physical_device,inst->api_version,adjusted_create_info);
+            multiview_request.prepare(game_instance,next_gipa,physical_device,inst->api_version,adjusted_create_info,
+                                      scale_output ? output_height : 0);
             useProbe=cacheProbe.prepare(game_instance,next_gipa,physical_device,inst->api_version,adjusted_create_info);
         }
     const auto result = next_create_device(physical_device, &adjusted_create_info, allocator, device);
@@ -1878,7 +1879,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice device, const VkAllocationCa
         if (auto* runtime = LayerState::instance().openxr_if_started()) runtime->release_game_device(device);
         if(g_upload_fences.active(device)) g_upload_fences.end_device(device);
         if(atlas::enabled()) atlas::shutdown(device);
-        if(mv::observing()) mv::close(device);
+        if(mv::status.load()!=mv::Status::Off) mv::close(device);
         if(detroitvr::stock_display_launch.load()==detroitvr::StockDisplayLaunch::Geometry) {
             auto guard=LayerState::instance().private_camera_resources().lock();
             detroitvr::StockGeometryLab::instance().shutdown(device);
@@ -4634,7 +4635,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateBuffer(
         LayerState::instance().camera_binding_probe().on_create_buffer(*buffer, create_info);
     }
     if (private_resources && result == VK_SUCCESS && create_info && buffer) private_resources->buffer(*buffer, *create_info);
-    if(mv::enabled() && result==VK_SUCCESS && buffer && create_info &&
+    if(mv::tracking() && result==VK_SUCCESS && buffer && create_info &&
        (create_info->usage&VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) mv::buffer(device,*buffer,create_info);
     return result;
 }
@@ -4643,7 +4644,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyBuffer(VkDevice device, VkBuffer buffer, con
     auto* private_resources = private_resource_observer(device);
     const auto fn=recording_call<vkDestroyBuffer>(device,"vkDestroyBuffer",private_resources);
     if(fn.forward_only()) { return fn(device, buffer, allocator); }
-    if(mv::enabled()) mv::buffer(device,buffer,nullptr);
+    if(mv::tracking()) mv::buffer(device,buffer,nullptr);
     auto private_resource_lock = private_resources ? private_resources->lock() : detroitvr::PrivateCameraResources::Lock{};
 
     if (LayerState::instance().is_primary_device(device) &&

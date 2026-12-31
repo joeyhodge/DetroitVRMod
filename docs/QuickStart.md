@@ -53,7 +53,9 @@
 <li><strong>AFR:</strong> alternates eyes between updates. Moving objects can look different between eyes.</li>
 <li><strong>Mono:</strong> a centered, head-tracked view without binocular depth.</li>
 </ul>
-<p>Quit Detroit before switching renderers. The optional <code>Start-*.cmd</code> shortcuts do not use your graphical launcher selections. Use the launcher for this guide.</p>
+<p><strong>Optional Native 2.4 test:</strong> After regular Native works, choose Native and open Graphics. Start with Desktop or Ultra, Game scene scale, 100% in-game scaling, Auto transfer and Balanced resolve. Check <strong>Native 2.4 / Vulkan multiview (test)</strong> last. It applies to one launch on any PC OpenXR route. Check the Rendering page (F7) or Diagnostics for actual use. Leave it off on the next launch to compare.</p>
+<p>Try FidelityFX or a higher output separately. All Native outputs except 4K can request multiview. A <strong>VRAM pause</strong> keeps regular Native stereo while the game uses more GPU memory. Multiview can return automatically; look for a new GPU confirmation in Diagnostics. If motion becomes less smooth, use a lower output and leave the checkbox off next launch.</p>
+<p>Quit Detroit before switching renderers. The GUI starts <code>DetroitVRSession.exe</code> directly. Keep both executables. The optional <code>Start-*.cmd</code> shortcuts do not use your graphical launcher selections.</p>
 </details>
 
 <h2><a name="gamepad"></a>Gamepad and keyboard</h2>

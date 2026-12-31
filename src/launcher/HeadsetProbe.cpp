@@ -5,6 +5,7 @@
 #include "runtime/HeadsetIdentity.hpp"
 #include "runtime/OpenXRVulkan.hpp"
 #include "common/NativeOutput.hpp"
+#include "common/MultiviewSupport.hpp"
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #include "runtime/OpenXRVulkanAdapter.hpp"
@@ -122,6 +123,13 @@ int main(int argc,char** argv) {
         views[1].recommendedImageRectWidth,views[1].recommendedImageRectHeight);
     std::array<char,128> gpu{};
     names.label(gpu,device.deviceName);
-    std::printf("OpenXR GPU: %s\nDVR_PROFILE=%s\n",gpu.data(),id.c_str());
+    std::printf("OpenXR GPU: %s\n",gpu.data());
+    detroitvr::mv::Support mv;
+    if(const auto reason=detroitvr::mv::probe(adapter.instance,proc,adapter.physical,adapter.api_version,mv))
+        std::printf("Multiview GPU: Not confirmed (%s). Regular Native available.\n",reason);
+    else
+        std::printf("Multiview GPU: Candidate (%u views, %u viewports). Game device checked at launch.\n",
+                    mv.views,mv.viewports);
+    std::printf("DVR_PROFILE=%s\n",id.c_str());
     return 0;
 }

@@ -174,8 +174,10 @@ int main() {
         CHECK(args.find(L"Multiview")==args.npos);
         auto test=o;
         test.multiview=true;
-        const bool eligible=mode==1 && ((runtime==3 && ((!output && !scene) || output==1 || output==2 || output==6 || output==7)) ||
-            (runtime==2 && !transfer && !resolve && ((!output && !scene) || output==1 || output==2)));
+        const bool eligible=mode==1 && (output || !scene) && output!=5 &&
+            ((runtime==3 && (output<3 || output==6 || output==7)) ||
+             (transfer==0 && (resolve==0 || resolve==9)));
+        CHECK(test.args(Task::Detect,id).find(L"-Multiview")==args.npos);
         CHECK((test.args(Task::Launch,id).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Check).find(L"-Multiview On")!=args.npos)==eligible);
         CHECK((test.args(Task::Launch,id,browsed).find(L"-Multiview On")!=args.npos)==eligible);
@@ -330,6 +332,24 @@ int main() {
     CHECK(report.quality.sampler==16 && report.quality.bias==-.25f && !report.quality.fallback);
     CHECK(report.delivered && report.samples.size()==1 && report.samples[0].pairs==75);
     const auto& mv=report.multiview;
+    auto status=mv;
+    status.observe("Native MV: using regular Native: no matching GPU\r");
+    CHECK(!status.armed && !status.batch && status.unavailable=="no matching GPU");
+    status.observe("Native MV batch: opaque cap=0 cacheErrors=0 peakMiB=100 gpuOk=8 gpuFallback=1 poolCap=0");
+    CHECK(!status.batch && !status.passed && !status.armed);
+    status.observe("Native MV: paired geometry armed");
+    CHECK(status.armed && status.unavailable.empty());
+    status.observe("Native MV batch: opaque accepted=1 gpuOk=0 gpuFallback=0 cap=0 cacheErrors=0 peakMiB=80 poolCap=0");
+    CHECK(status.recorded && !status.passed);
+    status.observe("Native MV: VRAM pause; regular Native epoch=0 freeMiB=414");
+    status.observe("Native MV batch: opaque cap=3 cacheErrors=0 peakMiB=360 gpuOk=471 gpuFallback=0 poolCap=0");
+    CHECK(status.cooling && !status.armed && !status.passed);
+    status.observe("Native MV: paired geometry resumed epoch=1");
+    CHECK(!status.cooling && status.armed && !status.passed);
+    status.observe("Native MV batch: opaque cap=3 cacheErrors=0 peakMiB=360 gpuOk=471 gpuFallback=0 poolCap=0 accepted=474 epochAccepted=0 epochOk=0");
+    CHECK(!status.passed && !status.recorded);
+    status.observe("Native MV batch: opaque cap=3 cacheErrors=0 peakMiB=360 gpuOk=472 gpuFallback=0 poolCap=0 epochAccepted=2 epochOk=1");
+    CHECK(status.passed==1 && status.recorded);
     CHECK(mv.armed && !mv.audit && mv.batch && mv.passed==28 && mv.fallback==1 && mv.pressure==1 &&
           !mv.errors && !mv.pool && mv.peak==244);
     const auto& sample=report.samples.front();

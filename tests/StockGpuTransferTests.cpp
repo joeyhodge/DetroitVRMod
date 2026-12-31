@@ -1,4 +1,5 @@
 #include "runtime/StockGpuBridge.hpp"
+#include "common/MultiviewSupport.hpp"
 #include "layer/StockDepthCopy.hpp"
 #include "layer/StockGuidePool.hpp"
 #include "runtime/StockGpuRegions.hpp"
@@ -69,6 +70,8 @@ struct Driver {
     VkDevice d{};
     VkQueue q{};
     uint32_t family{};
+    uint32_t timestamp_bits{};
+    float timestamp_period{};
     VkCommandPool pool{};
     VkCommandBuffer cb{};
     VkPhysicalDeviceMemoryProperties props{};
@@ -116,6 +119,12 @@ struct Driver {
         constexpr auto needed=VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT;
         for(;family<n;++family) if((queues[family].queueFlags&needed)==needed) break;
         if(family==n) return 77;
+        if(task==Task::Multiview) {
+            VkPhysicalDeviceProperties properties{};
+            vkGetPhysicalDeviceProperties(pd,&properties);
+            timestamp_period=properties.limits.timestampPeriod;
+            timestamp_bits=queues[family].timestampValidBits;
+        }
         float priority=1;
         VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue.queueFamilyIndex=family;queue.queueCount=1;queue.pQueuePriorities=&priority;
@@ -139,6 +148,11 @@ struct Driver {
             VK(vkEnumerateDeviceExtensionProperties(pd,nullptr,&n,exts.data()));
             for(auto extension:extensions)
                 if(std::none_of(exts.begin(),exts.end(),[&](auto& e){return !strcmp(e.extensionName,extension);})) return 77;
+            mv::Support support;
+            CHECK(!mv::probe(i,vkGetInstanceProcAddr,pd,app.apiVersion,support));
+            CHECK(support.conditional && support.views>=2 && support.viewports>=2);
+            std::printf("Native MV probe: views=%u viewports=%u maxInstance=%u budget=%d\n",
+                        support.views,support.viewports,support.maxInstance,int(support.budget));
             features.multiviewGeometryShader=features.multiviewTessellationShader=VK_FALSE;
             core.multiViewport=VK_TRUE;
             device.ppEnabledExtensionNames=extensions;device.enabledExtensionCount=2;
@@ -257,6 +271,40 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         CHECK(congested.step==3);
         run(400,.7,true);
         CHECK(!budget.half_row && !budget.light);
+        {
+            auto recovering=budget;
+            auto cost=[&](unsigned frames,double ms,bool hold=false) {
+                while(frames--) recovering.sample(ms,900,true,false,true,hold);
+            };
+            cost(143,.8);
+            CHECK(!recovering.half_row && recovering.light==143);
+            cost(1,.8,true); // cut or paired delivery pressure
+            CHECK(!recovering.light);
+            cost(144,1.2);
+            CHECK(recovering.half_row && recovering.step==2);
+            cost(239,.84);
+            cost(1,1.10); // isolated, still well inside the display budget
+            CHECK(recovering.light==235 && recovering.step==2);
+            cost(5,.84);
+            CHECK(recovering.step==1 && !recovering.half_row);
+            cost(24,2.6);
+            CHECK(recovering.step==2 && recovering.half_row && recovering.rebounds==1);
+            cost(719,.8);
+            CHECK(recovering.step==2);
+            cost(1,.8);
+            CHECK(recovering.step==1);
+            recovering=budget;
+            cost(143,.8);
+            cost(1,2.6);
+            CHECK(!recovering.light && !recovering.half_row);
+            recovering.reference_hz=90;
+            cost(359,.7);
+            CHECK(!recovering.half_row);
+            recovering=budget;
+            recovering.profile=gpu::ResolveBudget::Profile::Quality;
+            cost(359,.7);
+            CHECK(!recovering.half_row);
+        }
         run(360,.7);
         CHECK(budget.half_row && target().dst_width==1876);
         run(360,.7);
@@ -809,7 +857,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
 }
 
 int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*,const char*);
-int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
+int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,
+                 const char*,const char*,const char*,uint32_t,float);
 
 // Exercise the production depth transfer, including nonzero offsets and
 // re-recording, without a game capture. Each patch has a unique exact float.
@@ -998,10 +1047,11 @@ int main(int argc,char** argv) {
             if(auto result=check_depth(gpu,format)) return result;
         return 0;
     }
-    if(argc==4 && !strcmp(argv[1],"--multiview")) {
+    if((argc==4 && !strcmp(argv[1],"--multiview")) || (argc==5 && !strcmp(argv[1],"--multiview-quality"))) {
         Driver gpu;
         if(int ret=gpu.init(Driver::Task::Multiview)) return ret;
-        return check_mv_gpu(gpu.d,gpu.q,gpu.cb,gpu.pool,gpu.props,argv[2],argv[3]);
+        return check_mv_gpu(gpu.d,gpu.q,gpu.cb,gpu.pool,gpu.props,argv[2],argv[3],argc==5 ? argv[4] : nullptr,
+                            gpu.timestamp_bits,gpu.timestamp_period);
     }
     if(argc==3 || argc==4) {
         Driver gpu;

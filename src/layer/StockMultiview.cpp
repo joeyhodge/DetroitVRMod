@@ -3,6 +3,9 @@
 #include "layer/StockMultiviewGuard.hpp"
 #include "layer/LayerState.hpp"
 #include "common/Log.hpp"
+#include "common/MultiviewSupport.hpp"
+#include "common/StockReconstruction.hpp"
+#include "common/StockNativeTiming.hpp"
 
 #include <array>
 #include <chrono>
@@ -15,31 +18,27 @@
 
 namespace detroitvr::mv {
 void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysicalDevice gpu,
-                      uint32_t api,VkDeviceCreateInfo& create) noexcept try {
-    const auto selected=trial(stock_display_launch.load(std::memory_order_acquire),[](const wchar_t* key) {
-        wchar_t value[5]{};
-        const auto n=GetEnvironmentVariableW(key,value,5);
-        if(std::wstring_view(key)==L"DETROITVR_NATIVE_OUTPUT") {
-            if(n==4 && std::wstring_view(value)==L"1296") return L'Q';
-            if(n==4 && std::wstring_view(value)==L"1440") return L'U';
-            return n ? L'?' : L'\0';
-        }
-        return n==1 ? value[0] : n ? L'?' : L'\0';
-    });
+                      uint32_t api,VkDeviceCreateInfo& create,uint32_t selectedHeight) noexcept try {
+    const auto read=[](const wchar_t* key) {
+        wchar_t value[1024]{};
+        const auto n=GetEnvironmentVariableW(key,value,DWORD(std::size(value)));
+        return n<std::size(value) ? std::wstring(value,n) : std::wstring(L"invalid");
+    };
+    const auto selected=trial(stock_display_launch.load(std::memory_order_acquire),read);
     if(selected==Trial::Off) return;
     scope=selected;
     mode=1;
-    if(!get || api<VK_API_VERSION_1_1) return;
-    auto readFeatures=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(get(instance,"vkGetPhysicalDeviceFeatures2"));
-    auto readLimits=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get(instance,"vkGetPhysicalDeviceProperties2"));
-    if(!readFeatures || !readLimits) return;
-    VkPhysicalDeviceMultiviewProperties limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&limits};
-    readLimits(gpu,&properties);
-    if(properties.properties.apiVersion<VK_API_VERSION_1_1) return;
-    VkPhysicalDeviceMultiviewFeatures supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
-    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&supported};
-    readFeatures(gpu,&query);
+    const bool fidelity=read(L"DETROITVR_FIDELITYFX")==L"1";
+    largeGuides=selected==Trial::UltraPlus && fidelity;
+    quality=selected>=Trial::Wide || fidelity;
+    if(!matches_output(scope,selectedHeight)) {reason="requested output not selected";return;}
+    Support caps;
+    reason=probe(instance,get,gpu,api,caps);
+    if(reason) return;
+    if(largeGuides && caps.storageRange<3*reconstruction::ultra_plane) {
+        reason="storage buffer range too small for Ultra+ guides";
+        return;
+    }
     bool present=false,on=false,viewport=true,hasCondition=false;
     const VkPhysicalDeviceFeatures* core=create.pEnabledFeatures;
     std::ostringstream chain;
@@ -60,34 +59,29 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
         }
     }
     std::ostringstream msg;
-    msg<<"Native MV: supported="<<supported.multiview<<" views="<<limits.maxMultiviewViewCount
-       <<" maxInstance="<<limits.maxMultiviewInstanceIndex<<" chain="<<present<<" original="<<on
-       <<" viewportSupport="<<query.features.multiViewport<<" enabled="<<(core && core->multiViewport)
+    msg<<"Native MV: supported="<<caps.multiview<<" views="<<caps.views
+       <<" maxInstance="<<caps.maxInstance<<" chain="<<present<<" original="<<on
+       <<" viewportSupport="<<caps.multiViewport<<" enabled="<<(core && core->multiViewport)
        <<" direct="<<bool(create.pEnabledFeatures)<<" pNext"<<chain.str();
     for(unsigned j=0;j<create.queueCreateInfoCount;++j)
         msg<<" family="<<create.pQueueCreateInfos[j].queueFamilyIndex<<":"<<create.pQueueCreateInfos[j].queueCount;
     log::write(log::Level::Info,msg.str());
-    if(selected==Trial::Audit || !supported.multiview || limits.maxMultiviewViewCount<2 || (present && !on) ||
-       !viewport || !core || !core->multiViewport || properties.properties.limits.maxViewports<2) return;
+    if(selected==Trial::Audit) return;
+    if(present && !on) {reason="game disabled Vulkan multiview";return;}
+    if(!viewport || !core || !core->multiViewport) {reason="game viewport features not enabled";return;}
     // ViewportIndex in the vertex stage keeps the original pixel shader in
     // packed screen coordinates. Never edit an engine-owned feature chain.
-    auto enumerate=reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
-        get(instance,"vkEnumerateDeviceExtensionProperties"));
-    uint32_t count{};
-    if(!enumerate || enumerate(gpu,nullptr,&count,nullptr)!=VK_SUCCESS || !count) return;
-    std::vector<VkExtensionProperties> names(count);
-    if(enumerate(gpu,nullptr,&count,names.data())!=VK_SUCCESS) return;
-    if(std::any_of(names.begin(),names.end(),[](const auto& n) {
-        return std::string_view(n.extensionName)==VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
-    })) budgetQuery=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+    if(caps.budget) budgetQuery=reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
         get(instance,"vkGetPhysicalDeviceMemoryProperties2"));
+    if(quality && !budgetQuery) {reason="quality trial needs a Vulkan memory budget";return;}
     constexpr auto name=VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME;
-    if(std::none_of(names.begin(),names.end(),[&](auto& n){return std::string_view(n.extensionName)==name;})) return;
     auto queues=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
         get(instance,"vkGetPhysicalDeviceQueueFamilyProperties"));
+    reason="incompatible graphics queue family";
     if(!queues) return;
     uint32_t families{};
     queues(gpu,&families,nullptr);
+    if(!families) return;
     std::vector<VkQueueFamilyProperties> types(families);
     queues(gpu,&families,types.data());
     // Scratch and guard buffers are exclusive. An idle lease can change
@@ -101,12 +95,11 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
         graphics=f;
     }
     if(graphics==VK_QUEUE_FAMILY_IGNORED) return;
-    if((types[graphics].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
-       std::any_of(names.begin(),names.end(),[](const auto& n) {
-           return std::string_view(n.extensionName)==VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
-       })) {
+    if((types[graphics].queueFlags&VK_QUEUE_COMPUTE_BIT) && caps.conditional) {
+        auto readFeatures=reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(get(instance,"vkGetPhysicalDeviceFeatures2"));
         auto& condition=this->chain.condition;
-        query.pNext=&condition;readFeatures(gpu,&query);
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,&condition};
+        if(readFeatures) readFeatures(gpu,&query);
         indirect=condition.conditionalRendering && condition.inheritedConditionalRendering;
     }
     for(unsigned i=0;i<create.enabledExtensionCount;++i) extensions.push_back(create.ppEnabledExtensionNames[i]);
@@ -127,8 +120,9 @@ void Request::prepare(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhysic
         create.pNext=&features;
     }
     mode=2;
-    maxInstance=limits.maxMultiviewInstanceIndex;
-} catch(...) {}
+    reason=nullptr;
+    maxInstance=caps.maxInstance;
+} catch(...) {reason="multiview preparation failed";}
 namespace {
 struct Framebuffer {
     uint32_t width{},height{},count{};
@@ -237,6 +231,7 @@ struct Draw {
 struct Tape {
     Pass shape{};
     VkFramebuffer framebuffer{};
+    uint32_t epoch{};
     uint64_t schedule{};
     Draw bindings{};
     std::vector<Draw> draws;
@@ -246,6 +241,7 @@ struct Tape {
 };
 struct GuardLease {
     VkCommandBuffer owner{};
+    uint32_t epoch{};
     GuardBuffer guard{};
 };
 struct CachedPass {
@@ -254,6 +250,7 @@ struct CachedPass {
 };
 struct Pending {
     Pass pass{};
+    uint32_t epoch{};
     bool compact{};
     VkRenderPass original{};
     VkFramebuffer framebuffer{};
@@ -268,6 +265,7 @@ struct State {
     Api api{};
     VkPhysicalDeviceMemoryProperties props{};
     bool indirect{};
+    bool quality{},largeGuides{},suspended{};
     Trial scope{};
     GuardPipeline pipeline{};
     std::array<GuardLease,GuardPipeline::maxOwners> guards{};
@@ -283,21 +281,69 @@ struct State {
     unsigned samples{};
     TargetCache cache;
     CacheBudget budget;
+    QualityGovernor governor;
+    uint32_t epochPassed{},epochAccepted{};
+    bool announceConfirmation{};
     PFN_vkGetPhysicalDeviceMemoryProperties2 budgetQuery{};
     VkPhysicalDevice gpu{};
     std::chrono::steady_clock::time_point nextBudget{};
     unsigned promotions{},trims{};
-    void update_budget(std::chrono::steady_clock::time_point now) noexcept {
-        if(!budgetQuery || now<nextBudget) return;
-        nextBudget=now+std::chrono::seconds(2);
+    bool cooling() const noexcept {return quality && governor.paused();}
+    VkDeviceSize ceiling() const noexcept {
+        return quality && governor.limit<CacheBudget::base ? governor.limit : budget.ceiling;
+    }
+    void suspend(const char* reason) noexcept {
+        // Never discard a deferred batch. resize() drops only idle images;
+        // retire() frees the remainder when each recording is really over.
+        suspended=true;
+        ultraGuides=false;
+        status=Status::Fallback;
+        cache.resize(api,0);
+        try {
+            std::ostringstream msg;
+            msg<<"Native MV: using regular Native: "<<reason<<" (freeMiB="<<(budget.headroom>>20)
+               <<" pinnedMiB="<<(cache.used>>20)<<")";
+            log::write(log::Level::Info,msg.str());
+        } catch(...) {}
+    }
+    void update_budget(std::chrono::steady_clock::time_point now,bool startup=false) noexcept {
+        if(suspended || !budgetQuery || now<nextBudget) return;
+        nextBudget=now+std::chrono::seconds(quality ? 1 : 2);
         VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         VkPhysicalDeviceMemoryProperties2 m{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,&b};
         budgetQuery(gpu,&m);
-        const auto previous=budget.ceiling;
+        const auto previous=ceiling();
+        const auto prior=governor.limit;
         budget.sample(m.memoryProperties,b);
-        if(budget.ceiling>previous) pressure.entries={};
-        if(cache.capacity()>budget.ceiling) ++trims;
-        cache.resize(api,std::min(budget.ceiling,cache.capacity()));
+        if(quality) budget.constrain_growth(cache.used,largeGuides);
+        if(quality && (budget.heap==UINT32_MAX || !b.heapBudget[budget.heap] ||
+           !governor.sample(budget,cache.used,largeGuides,now))) return suspend("unavailable or changed local heap");
+        if(startup && quality && !budget.fits_quality(0,largeGuides)) return suspend("insufficient startup VRAM");
+        if(ceiling()>previous) pressure.entries={};
+        if(cache.capacity()>ceiling()) ++trims;
+        cache.resize(api,std::min(ceiling(),std::max(cache.capacity(),CacheBudget::base)));
+        if(!quality || prior==governor.limit) return;
+        if(cooling()) {
+            // Forget admission, not leases or pending executes. A recording
+            // spanning this pause can finish but cannot start another batch.
+            primaries.clear();
+            announceConfirmation=false;
+            ultraGuides=false;
+            status=Status::Cooling;
+        } else if(!prior) {
+            epochAccepted=epochPassed=0;
+            ultraGuides=largeGuides;
+            status=Status::Armed;
+        }
+        try {
+            std::ostringstream msg;
+            msg<<"Native MV: "<<(cooling() ? "VRAM pause; regular Native" :
+                !prior ? "paired geometry resumed" : "adjusted scratch limit")
+               <<" epoch="<<governor.epoch<<" freeMiB="<<(budget.headroom>>20)
+               <<" cacheMiB="<<(cache.used>>20)<<" limitMiB="<<(cache.capacity()>>20)
+               <<" reserveMiB="<<(CacheBudget::reserve(largeGuides)>>20);
+            log::write(log::Level::Info,msg.str());
+        } catch(...) {}
     }
     ColorPressure pressure;
     std::vector<CachedPass> privatePasses;
@@ -340,10 +386,18 @@ void retire(VkCommandBuffer cb,bool primary) noexcept {
     state.primaries.erase(cb);
     state.pending.erase(cb);
     state.cache.retire(cb);
+    if(state.cache.used>state.cache.capacity()) state.cache.resize(state.api,state.cache.capacity());
     for(auto& lease:state.guards) if(lease.owner==cb) {
         auto& g=lease.guard;
         for(unsigned j=0;j<g.slots;++j) {
-            if(g.verdicts[j]==0) ++state.passed;
+            if(g.verdicts[j]==0) {
+                ++state.passed;
+                if(!state.suspended && !state.cooling() && lease.epoch==state.governor.epoch &&
+                   ++state.epochPassed==1) {
+                    status.store(Status::Confirmed,std::memory_order_relaxed);
+                    state.announceConfirmation=true;
+                }
+            }
             if(g.verdicts[j]==1) ++state.rerouted;
         }
         g.slots=0;
@@ -351,11 +405,11 @@ void retire(VkCommandBuffer cb,bool primary) noexcept {
         break;
     }
 }
-GuardBuffer* guard_for(VkCommandBuffer cb) noexcept {
+GuardBuffer* guard_for(VkCommandBuffer cb,bool residentOnly) noexcept {
     GuardLease* free{};
     for(auto& l:state.guards) {
         if(l.owner==cb) return &l.guard;
-        if(!l.owner && !free) free=&l;
+        if(!l.owner && !free && (!residentOnly || l.guard.set)) free=&l;
     }
     if(!free) return nullptr;
     auto& g=free->guard;
@@ -365,6 +419,7 @@ GuardBuffer* guard_for(VkCommandBuffer cb) noexcept {
         return nullptr;
     }
     free->owner=cb;
+    free->epoch=state.governor.epoch;
     return &g;
 }
 bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffer& f,const Pass& p,Pending& pending) {
@@ -372,6 +427,7 @@ bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffe
        !within_extent(state.scope,f.width,f.height) || f.width!=b.renderArea.extent.width || f.height!=b.renderArea.extent.height ||
        f.count!=p.count || p.depth.layout!=VK_IMAGE_LAYOUT_GENERAL) return false;
     pending.framebuffer=b.framebuffer;pending.pass=p;pending.original=b.renderPass;
+    pending.epoch=state.governor.epoch;
     auto& t=pending.targets;
     t.pass=p;t.size=b.renderArea.extent;
     for(unsigned k=0;k<p.count;++k) {
@@ -399,10 +455,11 @@ bool eligible(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,const Framebuffe
 }
 void note(const char* event,unsigned draws=0) noexcept try {
     auto& s=state;
-    if(s.notes++>=40 && s.notes%1200!=0) return;
+    if(s.notes++>=40 && s.notes%1200!=0 && !s.announceConfirmation) return;
+    s.announceConfirmation=false;
     std::ostringstream msg;
     msg<<"Native MV batch: "<<event<<" draws="<<draws<<" cacheMiB="<<(s.cache.used>>20)
-       <<" limitMiB="<<(s.cache.capacity()>>20)<<" ceilingMiB="<<(s.budget.ceiling>>20)
+       <<" limitMiB="<<(s.cache.capacity()>>20)<<" ceilingMiB="<<(s.ceiling()>>20)
        <<" headroomMiB="<<(s.budget.headroom>>20)<<" grow="<<s.promotions<<" trim="<<s.trims
        <<" accepted="<<s.accepted<<" refused="<<s.refused<<" cap="<<s.cache.pressure
        <<" keptPacked="<<s.savedAttachments<<" wideBatches="<<s.wideBatches
@@ -416,12 +473,14 @@ void note(const char* event,unsigned draws=0) noexcept try {
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
        <<" maxAttachUs="<<s.maxAttachUs<<" maxRecordUs="<<s.maxRecordUs
        <<" gpuOk="<<s.passed<<" gpuFallback="<<s.rerouted
+       <<" epoch="<<s.governor.epoch<<" epochOk="<<s.epochPassed<<" epochAccepted="<<s.epochAccepted
+       <<" cooling="<<s.cooling()
        <<" poolCap="<<s.owners.refused
        <<" buffers="<<s.primaries.size()<<":"<<s.tapes.size()<<":"<<s.skipped.size();
     log::write(log::Level::Info,msg.str());
 } catch(...) {}
 template<class Body> void edit(VkCommandBuffer cb,Body body) noexcept {
-    if(!enabled()) return;
+    if(!accepting()) return;
     std::scoped_lock lock(gate);
     auto it=state.tapes.find(cb);
     if(it==state.tapes.end() || !it->second->valid || it->second->sealed) return;
@@ -435,21 +494,47 @@ void open(const DeviceState& dev,const Request& request) noexcept {
     state.device=dev.device;state.props=dev.memory_properties;state.maxInstance=request.maxInstance;
     state.gpu=dev.physical_device;state.budgetQuery=request.budgetQuery;
     state.scope=request.scope;
-    if(state.scope>=Trial::WmrDesktop)
-        log::write(log::Level::Info,state.scope==Trial::WmrDesktop ? "Native MV: WMR Desktop trial; packed targets up to 1920x1080" :
-            state.scope==Trial::WmrQuality ? "Native MV: WMR trial; packed targets 2304x1296 only" :
-                                             "Native MV: WMR trial; packed targets 2560x1440 only");
-    mode=(request.mode==2 && state.api.load(dev))?2u:1u;
+    state.quality=request.quality;
+    state.largeGuides=request.largeGuides;
+    if(state.scope==Trial::Audit) {
+        mode=1;
+        status=Status::Audit;
+        log::write(log::Level::Info,"Native MV: audit only; original Native renderer");
+        return;
+    }
+    if(request.mode!=2 || !state.api.load(dev)) {
+        status=Status::Fallback;
+        const auto why=request.reason ? request.reason : "missing device entry points";
+        try {log::write(log::Level::Info,std::string("Native MV: using regular Native: ")+why);} catch(...) {}
+        return;
+    }
+    if(state.quality) {
+        state.update_budget(std::chrono::steady_clock::now(),true);
+        if(state.suspended) return;
+    }
+    try {
+        std::ostringstream msg;
+        msg<<"Native MV: packed target=";
+        if(auto height=output_height(state.scope)) msg<<height*16/9<<"x"<<height;
+        else msg<<(state.scope==Trial::Desktop ? "Desktop" : "Simulator");
+        msg<<" qualityGuard="<<state.quality<<" ultraGuides="<<state.largeGuides;
+        log::write(log::Level::Info,msg.str());
+    } catch(...) {}
+    mode=2;
+    ultraGuides=state.largeGuides;
+    status=Status::Armed;
     state.indirect=enabled() && request.indirect && state.api.loadGuard(dev) &&
                    state.pipeline.create(state.api,dev.device);
     if(enabled()) log::write(log::Level::Info,state.indirect?
         "Native MV: indirect GPU guard ready":"Native MV: direct only");
-    log::write(log::Level::Info,enabled()?"Native MV: paired geometry armed":"Native MV: audit only; original Native renderer");
+    log::write(log::Level::Info,"Native MV: paired geometry armed");
 }
 void close(VkDevice device) noexcept {
     std::scoped_lock lock(gate);
     if(state.device!=device) return;
     mode=0;
+    ultraGuides=false;
+    status=Status::Off;
     state.pipeline.release(state.api,device);
     for(auto& lease:state.guards) lease.guard.release(state.api,device);
     state.cache.release(state.api);
@@ -519,7 +604,15 @@ void inspect(VkCommandBuffer cb,const VkRenderPassBeginInfo& b,VkSubpassContents
     auto p=state.passes.find(b.renderPass);
     auto f=state.frames.find(b.framebuffer);
     if(p==state.passes.end()) return;
-    if(enabled() && f!=state.frames.end() && state.primaries.contains(cb)) {
+    // defer() cannot run while paused. Poll on matching world passes
+    // only, without a new thread, allocation or wait on the game queue.
+    if(state.cooling()) {
+        if(!state.suspended && p->second.eligible() && f!=state.frames.end() &&
+           within_extent(state.scope,f->second.width,f->second.height))
+            state.update_budget(std::chrono::steady_clock::now());
+        return;
+    }
+    if(enabled() && !state.suspended && f!=state.frames.end() && state.primaries.contains(cb)) {
         Pending candidate;
         if(eligible(cb,b,f->second,p->second,candidate)) state.pending.insert_or_assign(cb,std::move(candidate));
     }
@@ -572,7 +665,7 @@ Program candidate(const VkGraphicsPipelineCreateInfo& p) noexcept try {
     }
     std::scoped_lock lock(gate);
     const auto i=state.passes.find(p.renderPass);
-    if(i==state.passes.end() || !i->second.eligible()) return {};
+    if(state.suspended || state.cooling() || i==state.passes.end() || !i->second.eligible()) return {};
     // A capacity-limited pass cannot use another two-view clone. Don't
     // compile one on the streaming thread just to reject it at submission.
     // Already-created pairs stay valid; the packed pipeline is always built.
@@ -602,13 +695,14 @@ bool inherit(const VkCommandBufferBeginInfo& info) noexcept {
        !info.pInheritanceInfo || info.pInheritanceInfo->pNext || info.pInheritanceInfo->subpass) return false;
     std::scoped_lock lock(gate);
     auto i=state.passes.find(info.pInheritanceInfo->renderPass);
-    return state.indirect && i!=state.passes.end() && i->second.eligible();
+    return !state.suspended && !state.cooling() && state.indirect && i!=state.passes.end() && i->second.eligible();
 }
 void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditional) noexcept try {
     std::scoped_lock lock(gate);
     const bool primary=state.owners.tracked(cb,true);
     if(!primary && !state.owners.tracked(cb,false)) return;
     retire(cb,primary);
+    if(state.suspended || state.cooling()) return;
     const auto skip=[&](const char* msg) {
         state.skipped.emplace(cb,msg);
     };
@@ -627,6 +721,7 @@ void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditio
     if(p==state.passes.end()) return skip("unknown inherited pass");
     if(!p->second.eligible()) return skip("unsupported inherited pass");
     auto tape=std::make_shared<Tape>();
+    tape->epoch=state.governor.epoch;
     tape->conditional=conditional;
     tape->shape=p->second;tape->framebuffer=inherit->framebuffer;
     state.tapes.emplace(cb,std::move(tape));
@@ -634,7 +729,7 @@ void begin(VkCommandBuffer cb,const VkCommandBufferBeginInfo& info,bool conditio
 void allocated(VkDevice dev,VkCommandPool pool,VkCommandBufferLevel level,
                std::span<const VkCommandBuffer> commands) noexcept try {
     std::scoped_lock lock(gate);
-    if(dev==state.device) state.owners.add(pool,level==VK_COMMAND_BUFFER_LEVEL_PRIMARY,commands);
+    if(dev==state.device && !state.suspended) state.owners.add(pool,level==VK_COMMAND_BUFFER_LEVEL_PRIMARY,commands);
 } catch(...) {}
 void reset_pool(VkDevice dev,VkCommandPool pool,bool destroy) noexcept {
     std::scoped_lock lock(gate);
@@ -741,6 +836,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         note(reason);
         return false;
     };
+    if(s.suspended || s.cooling() || batch.epoch!=s.governor.epoch) return fallback("VRAM reserve");
     if(!batch.commands.empty() || children.empty() || children.size()>128) return fallback("multiple executes");
     try {
         if(s.samples<22 && (s.samples<12 || s.notes%120==0)) {
@@ -772,6 +868,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
                 return fallback(s.primaries.contains(child)?"primary child":"unknown secondary");
             }
             auto& t=*r->second;
+            if(t.epoch!=s.governor.epoch) return fallback("pre-pause secondary");
             if(!t.valid) return fallback(t.failure);
             conditional&=t.conditional;
             if(!t.sealed || !batch.pass.compatible(t.shape) ||
@@ -801,9 +898,10 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         const auto start=std::chrono::steady_clock::now();
         if(start<s.retry) return fallback("allocation cooldown");
         s.update_budget(start);
-        const bool bound=target.copy_bound(count);
+        if(s.suspended || s.cooling()) return fallback("VRAM reserve");
+        const bool bound=target.copy_bound(count,s.quality);
         if(bound && target.compact_opaque(count)) {
-            batch.compact=s.compact.fits(schedule,target.copy_weight()) && s.budget.ceiling>=CacheBudget::middle;
+            batch.compact=s.compact.fits(schedule,target.copy_weight()) && s.ceiling()>=CacheBudget::middle;
             if(!batch.compact) ++s.compactHeld;
         }
         if(bound && !batch.compact) {
@@ -812,29 +910,40 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
             return fallback("copy budget");
         }
         if(s.pressure.blocked(target)) return fallback("steady packed color");
+        const bool residentOnly=native_timing::transition.active(start);
         if(batch.input.used) {
             if(!conditional || !s.indirect) return fallback("guard unsupported");
-            batch.guard=guard_for(cb);
+            batch.guard=guard_for(cb,residentOnly);
+            if(residentOnly && !batch.guard) {
+                ++native_timing::cutPacked;
+                return fallback("cut: cold guard");
+            }
             if(!batch.guard || !batch.guard->available()) return fallback("guard slots");
         }
         batch.commands.reserve(children.size());
         const auto errors=s.cache.failures;
         const auto pressure=s.cache.pressure;
-        bool attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap);
-        if(!attached && s.cache.pressure!=pressure && s.cache.capacity()<s.budget.ceiling) {
-            s.cache.resize(s.api,s.budget.promote(s.cache.capacity()));
+        bool attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap,s.quality,residentOnly);
+        if(!attached && residentOnly) {
+            ++native_timing::cutPacked;
+            return fallback("cut: cold targets");
+        }
+        if(!attached && s.cache.pressure!=pressure && s.cache.capacity()<s.ceiling()) {
+            s.cache.resize(s.api,std::min(s.ceiling(),s.budget.promote(s.cache.capacity())));
             ++s.promotions;
             s.pressure.entries={};
             s.cache.pressure=pressure; // count only passes actually kept on the packed route
-            attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap);
+            attached=s.cache.attach(s.api,s.device,s.props,cb,target,s.budget.heap,s.quality);
         }
         const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count();
         s.maxAttachUs=std::max(s.maxAttachUs,uint32_t(us));
         if(!attached) {
             if(s.cache.pressure!=pressure) s.pressure.missed(target,schedule);
-            if(errors!=s.cache.failures)
-                s.retry=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+            if(errors!=s.cache.failures) {
+                if(s.quality) s.suspend("scratch allocation failed");
+                else s.retry=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+            }
             return fallback("target");
         }
         batch.commands.assign(children.begin(),children.end());
@@ -898,7 +1007,10 @@ Count end(VkCommandBuffer cb) noexcept {
         state.multiSource+=batch.input.used>1;
         state.crossPipelineSaved+=saved;
         state.repacked+=batch.input.repacked;
-        ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);
+        ++state.accepted;
+        if(!state.suspended && !state.cooling() && batch.epoch==state.governor.epoch &&
+           ++state.epochAccepted==1) status.store(Status::Recorded,std::memory_order_relaxed);
+        note(batch.pass.colors?"opaque":"depth",count);
     }
     return {1,batch.pass.colors?0u:count,batch.pass.colors?count:0u};
 }

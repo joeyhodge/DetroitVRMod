@@ -156,6 +156,41 @@ int main() {
         CHECK(t.copy_weight()==5*t.pixels());
     }
     {
+        // Depth-only passes at higher resolutions also need enough draws
+        // to amortize the copies. Never transfer an unrequested aspect.
+        auto t=shape(3200,0);
+        t.size.height=1800;
+        Sidecar side;
+        t.sides[0]=&side;
+        auto& a=t.pass.items[0];
+        a.loadOp=a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
+        a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+        CHECK(!t.copy_bound(12) && t.copy_bound(12,true) && !t.copy_bound(55,true));
+        struct Copies {
+            mutable unsigned calls{},count{};
+            mutable VkImageCopy left{},right{};
+            void CmdCopyImage(VkCommandBuffer,VkImage,VkImageLayout,VkImage,VkImageLayout,
+                              uint32_t n,const VkImageCopy* regions) const {
+                ++calls;count=n;
+                if(n==2) {left=regions[0];right=regions[1];}
+            }
+        } copies;
+        t.transfer(copies,{},0,true);
+        CHECK(copies.calls==1 && copies.count==2 && copies.left.srcSubresource.aspectMask==DepthStencil &&
+              copies.right.dstSubresource.aspectMask==DepthStencil && copies.right.srcOffset.x==1600 &&
+              copies.right.dstSubresource.baseArrayLayer==1 && copies.right.srcSubresource.baseArrayLayer==0);
+        a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        t.transfer(copies,{},0,false);
+        CHECK(copies.calls==2 && copies.count==2 && copies.left.srcSubresource.aspectMask==VK_IMAGE_ASPECT_DEPTH_BIT &&
+              copies.right.srcSubresource.baseArrayLayer==1 && copies.right.dstSubresource.baseArrayLayer==0);
+        a.loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        t.transfer(copies,{},0,true);
+        CHECK(copies.calls==3 && copies.right.dstSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+        a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        t.transfer(copies,{},0,true);
+        CHECK(copies.calls==3);
+    }
+    {
         RecordingOwners owners;
         auto p=handle<VkCommandPool>(1), q=handle<VkCommandPool>(2);
         auto first=handle<VkCommandBuffer>(1), extra=handle<VkCommandBuffer>(2);
@@ -195,7 +230,7 @@ int main() {
         B policy;
         props.memoryHeapCount=1;
         props.memoryHeaps[0]={8192*M,VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
-        report.heapBudget[0]=7168*M;
+        report.heapBudget[0]=7260*M;
         const auto sample=[&](unsigned freeMiB) {
             report.heapUsage[0]=report.heapBudget[0]-freeMiB*M;
             policy.sample(props,report);
@@ -205,8 +240,65 @@ int main() {
         CHECK(sample(2010)==B::middle && sample(2010)==B::high && policy.promote(B::base)==B::middle &&
               policy.promote(B::middle)==B::high && sample(1500)==B::high);
         CHECK(sample(1100)==B::middle && sample(800)==B::base);
+        CHECK(policy.fits_quality(0));
+        sample(799);CHECK(!policy.fits_quality(0) && policy.fits_quality(M));
+        sample(512);CHECK(policy.fits_quality(B::base) && !policy.fits_quality(B::base-1));
+        sample(511);CHECK(!policy.fits_quality(B::high));
+        sample(1312);CHECK(policy.fits_quality(0,true));
+        sample(1311);CHECK(!policy.fits_quality(0,true) && policy.fits_quality(M,true));
+        sample(1024);CHECK(policy.fits_quality(B::base,true));
+        sample(1023);CHECK(!policy.fits_quality(B::high,true));
+        policy={};
+        CHECK(sample(1400)==B::base && sample(1400)==B::middle && sample(1152)==B::middle);
+        CHECK(policy.fits_quality(160*M,true) && !policy.fits_quality(160*M,true,B::middle));
+        auto constrained=policy;
+        constrained.constrain_growth(160*M,true);
+        CHECK(constrained.ceiling==B::base);
+        policy.constrain_growth(192*M,true);
+        CHECK(policy.ceiling==B::middle);
+        {
+            using G=QualityGovernor;
+            using namespace std::chrono;
+            G g;
+            G::Clock::time_point now{};
+            auto check=[&](unsigned free,unsigned used=0,unsigned step=1) {
+                now+=seconds(step);
+                sample(free);
+                return g.sample(policy,used*M,false,now);
+            };
+            CHECK(check(7208) && check(790,270) && g.limit==B::base);
+            CHECK(check(630,270) && g.limit==G::medium);
+            CHECK(check(550,180) && g.limit==G::small);
+            // r208 WMR: 414 MiB free, 120 MiB still pinned, then the
+            // process budget grew again. One healthy reading isn't enough.
+            CHECK(check(414,120) && g.paused() && !g.epoch);
+            for(int n=0;n<6;++n) CHECK(check(3197,120) && g.paused() && !g.votes);
+            CHECK(check(3197) && check(3197,0,0) && g.votes==1);
+            CHECK(check(1055) && !g.votes && g.paused());
+            CHECK(check(3197) && check(3197) && check(3197,0,6) && g.votes==1);
+            CHECK(check(3197) && check(3197) && g.paused());
+            CHECK(check(3197) && g.limit==G::small && g.epoch==1);
+            for(int n=0;n<3;++n) CHECK(check(3197,60));
+            CHECK(g.limit==G::medium);
+            for(int n=0;n<3;++n) CHECK(check(3197,120));
+            CHECK(g.limit==B::base);
+            CHECK(check(511,270) && g.paused());
+            for(int n=0;n<7;++n) CHECK(check(2000) && g.paused());
+            CHECK(check(2000) && g.epoch==2 && g.limit==G::small);
+            G high;
+            sample(1300);
+            CHECK(high.sample(policy,0,true,now) && high.limit==G::medium);
+            sample(1023);
+            CHECK(high.sample(policy,128*M,true,now+1s) && high.paused());
+            sample(1500);
+            for(int n=0;n<10;++n) CHECK(high.sample(policy,0,true,now+seconds(2+n)) && high.paused());
+            policy.heap=1;
+            CHECK(!g.sample(policy,0,false,now+20s));
+            policy.heap=UINT32_MAX;
+            CHECK(!g.sample(policy,0,false,now+21s));
+        }
         props.memoryHeapCount=2;props.memoryHeaps[1]=props.memoryHeaps[0];
-        CHECK(sample(3000)==B::base && sample(3000)==B::base && policy.heap==UINT32_MAX);
+        CHECK(sample(3000)==B::base && sample(3000)==B::base && policy.heap==UINT32_MAX && !policy.fits_quality(B::base));
         props.memoryHeaps[1].size=214*M;
         report.heapBudget[1]=204*M;report.heapUsage[1]=10*M;
         CHECK(sample(3000)==B::base && sample(3000)==B::high && policy.heap==0 && policy.headroom==3000*M);
@@ -215,6 +307,37 @@ int main() {
         auto t=shape(unsigned(63*M),0);
         CHECK(!extended.attach(local,dev,props,handle<VkCommandBuffer>(1),t,1) &&
               extended.pressure==1 && !extended.failures && !extended.used);
+        TargetCache guarded;
+        CHECK(!guarded.attach(local,dev,props,a,t,UINT32_MAX,true));
+        CHECK(!guarded.attach(local,dev,props,a,t,1,true) && !guarded.used && local.clean());
+        CHECK(guarded.attach(local,dev,props,a,t,0,true) && guarded.attach(local,dev,props,b,t,0,true));
+        guarded.retire(b);
+        guarded.resize(local,0);
+        CHECK(guarded.used==63*M && !local.bad && !guarded.attach(local,dev,props,b,t,0,true));
+        guarded.retire(a);
+        guarded.resize(local,0);
+        CHECK(guarded.used==0 && local.clean());
+        // Drop idle copies first. A pause must neither revoke live work
+        // nor reuse a sidecar while an old command buffer still owns it.
+        {
+            TargetCache c(B::base);
+            auto sixty=shape(unsigned(60*M),0);
+            for(unsigned n=1;n<=4;++n)
+                CHECK(c.attach(local,dev,props,handle<VkCommandBuffer>(n),sixty,0,true));
+            c.retire(a);c.retire(b);
+            c.resize(local,QualityGovernor::small);
+            CHECK(c.used==120*M && c.evictions==2 && local.frames.size()==2);
+            CHECK(!c.attach(local,dev,props,a,sixty,0,true));
+            c.resize(local,0);
+            CHECK(c.used==120*M && !c.attach(local,dev,props,b,sixty,0,true));
+            c.retire(handle<VkCommandBuffer>(3));c.resize(local,0);
+            CHECK(c.used==60*M && !local.bad);
+            c.retire(handle<VkCommandBuffer>(4));c.resize(local,0);
+            CHECK(local.clean() && !c.used);
+            c.resize(local,QualityGovernor::small);
+            CHECK(c.attach(local,dev,props,a,sixty,0,true) && c.used==60*M);
+            c.retire(a);c.release(local);CHECK(local.clean());
+        }
         props.memoryHeapCount=1;report.heapBudget[0]=0;
         policy.sample(props,report);CHECK(policy.headroom==0 && policy.ceiling==B::base);
         // r189's Wide run used four 63 MiB depth leases. Replay seven

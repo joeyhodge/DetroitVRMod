@@ -1,5 +1,6 @@
 #include "layer/StockPipelineRecipe.hpp"
 #include "layer/StockPipelineWork.hpp"
+#include "common/StockNativeTiming.hpp"
 #include "runtime/StockAtlasExport.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,23 @@ struct Api {
     }
     void DestroyRenderPass(VkDevice,VkRenderPass,const VkAllocationCallbacks*) const {++closed;}
 };
+void pipeline_index() {
+    JobIndex<int,8> index;
+    auto active=std::make_shared<int>(42);
+    auto next=std::make_shared<int>(91);
+    for(unsigned i=0;i<8;++i) index.remember(std::to_string(i),active);
+    for(unsigned i=0;i<64;++i) index.remember("busy"+std::to_string(i),next);
+    CHECK(!index.find("busy0"));
+    for(unsigned i=0;i<8;++i) CHECK(index.find(std::to_string(i))==active);
+    active.reset();
+    CHECK(!index.find("0"));
+    index.remember("0",next);
+    CHECK(index.find("0")==next);
+    for(unsigned i=0;i<64;++i) index.remember("stereo",next);
+    CHECK(index.find("stereo")==next && index.find("0")==next);
+    next.reset();
+    CHECK(!index.find("stereo"));
+}
 void recipes() {
     Api api;
     PassPool pool;
@@ -176,4 +194,16 @@ void simulator_exports() {
     CHECK(std::filesystem::remove(path));
 }
 }
-int main() { recipes();contention();simulator_exports(); }
+int main() {
+    using namespace std::chrono_literals;
+    detroitvr::native_timing::Transition window;
+    const auto t=decltype(window)::Clock::time_point{}+1s;
+    CHECK(!window.active(t) && window.backlog(false,t)==8);
+    window.mark(t);
+    CHECK(window.backlog(false,t+99ms)==3 && window.backlog(true,t+99ms)==32);
+    CHECK(!window.active(t+100ms));
+    window.mark(t+150ms);
+    window.mark(t+120ms); // late delivery from an earlier bind
+    CHECK(window.active(t+249ms) && !window.active(t+250ms));
+    pipeline_index();recipes();contention();simulator_exports();
+}

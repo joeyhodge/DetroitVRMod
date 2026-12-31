@@ -1,5 +1,6 @@
 #pragma once
 #include "layer/StockMultiviewTargets.hpp"
+#include <chrono>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -37,6 +38,71 @@ struct CacheBudget {
     }
     VkDeviceSize promote(VkDeviceSize current) const noexcept {
         return std::min(ceiling,current<middle ? middle:high);
+    }
+    // The measured headroom already excludes resident sidecars. Reserve
+    // space for streaming and the eye bridge even after filling the base tier.
+    static constexpr VkDeviceSize reserve(bool largeGuides) noexcept {
+        return (largeGuides ? 1024 : 512)*MiB;
+    }
+    bool fits_quality(VkDeviceSize resident,bool largeGuides=false,VkDeviceSize target=base) const noexcept {
+        return heap!=UINT32_MAX && headroom>=reserve(largeGuides)+(target-std::min(target,resident));
+    }
+    void constrain_growth(VkDeviceSize resident,bool largeGuides) noexcept {
+        // The legacy 320 MiB hysteresis can outlive the 1 GiB guide
+        // reserve. Check the entire proposed cap, not just the base tier.
+        if(ceiling==high && !fits_quality(resident,largeGuides,high)) ceiling=middle;
+        if(ceiling==middle && !fits_quality(resident,largeGuides,middle)) ceiling=base;
+    }
+};
+
+// Only for devices which passed the multiview checks. A shortfall is
+// reversible; an unknown heap or a failed Vulkan allocation is not.
+struct QualityGovernor {
+    using Clock=std::chrono::steady_clock;
+    using B=CacheBudget;
+    static constexpr VkDeviceSize small=96*B::MiB,medium=192*B::MiB;
+    VkDeviceSize limit=B::base;
+    Clock::time_point lastVote{},lastResume{};
+    uint32_t heap=UINT32_MAX,epoch{},votes{},relapses{};
+    bool paused() const noexcept {return !limit;}
+
+    // Called no more than once per second. Never credit unretired memory
+    // towards a restart, nor carry votes across a loading screen.
+    bool sample(const B& b,VkDeviceSize resident,bool largeGuides,Clock::time_point now) noexcept {
+        using namespace std::chrono;
+        if(b.heap==UINT32_MAX || (heap!=UINT32_MAX && b.heap!=heap)) return false;
+        heap=b.heap;
+        const auto reserve=B::reserve(largeGuides);
+        const auto fits=[&](auto bytes) {return b.fits_quality(resident,largeGuides,bytes);};
+        VkDeviceSize allowed=0;
+        if(fits(B::base) && b.headroom>=reserve+128*B::MiB) allowed=B::base;
+        else if(fits(medium) && b.headroom>=reserve+64*B::MiB) allowed=medium;
+        else if(fits(small)) allowed=small;
+        if(allowed<limit) {
+            if(!allowed && epoch && now>=lastResume && now-lastResume<30s)
+                relapses=std::min(2u,relapses+1);
+            limit=allowed;votes=0;
+            return true;
+        }
+        if(allowed==limit || (paused() && resident) ||
+           b.headroom<reserve+B::base+(paused()?256:128)*B::MiB) {
+            votes=0;
+            return true;
+        }
+        if(votes && now>=lastVote && now-lastVote<1s) return true;
+        if(now<lastVote || now-lastVote>2500ms) votes=0;
+        lastVote=now;
+        const auto required=paused() ? (4u<<relapses) : 3u;
+        if(++votes>=required) {
+            if(paused()) {
+                if(epoch && now-lastResume>=30s) relapses=0;
+                lastResume=now;
+                ++epoch;
+            }
+            limit=std::min(allowed,limit+small);
+            votes=0;
+        }
+        return true;
     }
 };
 
@@ -172,7 +238,8 @@ public:
 
     template<class Api> bool attach(const Api& a,VkDevice device,
         const VkPhysicalDeviceMemoryProperties& props,VkCommandBuffer owner,Targets& t,
-        unsigned expansionHeap=UINT32_MAX) noexcept {
+        unsigned expansionHeap=UINT32_MAX,bool requireHeap=false,bool residentOnly=false) noexcept {
+        if(!budget || (requireHeap && expansionHeap>=props.memoryHeapCount)) return false;
         if(!t.renderPass || !owner || !t.size.width || !t.size.height || !t.pass.eligible()) return false;
         const auto n=t.pass.count;
         t.sides={};t.framebuffer={};
@@ -194,6 +261,9 @@ public:
             ++frameHits;hits+=n;
             return true;
         }
+        // During a cut use an intact set or keep the original packed draw.
+        // This is not a capacity miss: no eviction, construction or strike.
+        if(residentOnly) return false;
         std::array<Slot*,Max> pick{};
         std::array<Sidecar,Max> staged{};
         std::array<VkMemoryRequirements,Max> req{};
@@ -248,7 +318,7 @@ public:
                 if(!staged[j].image && !staged[j].prepare(a,device,t.size,t.pass.items[j].format,
                                                            j==t.pass.z,req[j])) return rollback(false);
                 if(req[j].size>available-needed) return rollback(true);
-                if(budget>CacheBudget::base && expansionHeap!=UINT32_MAX) {
+                if(requireHeap || (budget>CacheBudget::base && expansionHeap!=UINT32_MAX)) {
                     // Check the actual image's type bits; a static heap
                     // size or aggregate budget doesn't imply eligibility.
                     for(unsigned k=0;k<props.memoryTypeCount;++k) {
