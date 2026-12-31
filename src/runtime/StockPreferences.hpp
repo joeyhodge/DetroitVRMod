@@ -11,7 +11,21 @@ struct LiveUiLayout {
     bool operator==(const LiveUiLayout&) const = default;
 };
 
-enum class StickAction : uint8_t { Menu, Recenter, Framing, Stats, Disabled, Reader, Count };
+enum class StickAction : uint8_t { Menu, Recenter, Framing, Stats, Disabled, Reader, Document, Count };
+
+// Shared across camera slots. Opening a document, cinema screen or pointer
+// is transient; only the user's tuning is serialized.
+struct StockExperience {
+    int8_t zoom{4}, distance{12}, height{}, follow{};
+    int8_t comfort{}, detail{}, reflections{}, aim{};
+    bool operator==(const StockExperience&) const = default;
+    constexpr bool valid() const noexcept {
+        return zoom>=0 && zoom<=12 && distance>=7 && distance<=30 && height>=-6 && height<=6 &&
+            follow>=0 && follow<=1 && comfort>=0 && comfort<=3 && detail>=0 && detail<=5 &&
+            reflections>=0 && reflections<=2 && aim>=0 && aim<=2;
+    }
+};
+static_assert(sizeof(StockExperience)==8);
 
 struct StockShortcuts {
     StickAction tap{StickAction::Menu}, hold{StickAction::Recenter};
@@ -34,9 +48,11 @@ struct StockMotionOptions {
     std::array<int8_t,4> bindings{Switch,Use,Focus,Inspect};
     // Physical order on Touch / HP: left X,Y, right A,B.
     std::array<int8_t,4> face{One,Two,Four,Three};
+    int8_t snap{}, relative{};
     bool operator==(const StockMotionOptions&) const = default;
     constexpr bool valid() const noexcept {
-        if(pointer<0 || pointer>2 || swap_sticks<0 || swap_sticks>1 || invert<0 || invert>1 ||
+        if(snap<0 || snap>3 || relative<0 || relative>1 ||
+           pointer<0 || pointer>2 || swap_sticks<0 || swap_sticks>1 || invert<0 || invert>1 ||
            deadzone<1 || deadzone>6 || turn<0 || turn>5 || drag<0 || drag>4 ||
            pointing<0 || pointing>4 || haptics<0 || haptics>4) return false;
         for(auto b:bindings) if(b<Disabled || b>=Count) return false;
@@ -91,9 +107,10 @@ struct StockPreferences {
     bool performance{};
     StockRendering rendering{};
     StockMotionOptions motion{};
+    StockExperience experience{};
     bool operator==(const StockPreferences&) const = default;
     bool valid() const noexcept {
-        if(!current.valid() || !shortcuts.valid() || !motion.valid() || selected>=saved.size() || occupied>=8 ||
+        if(!current.valid() || !shortcuts.valid() || !motion.valid() || !experience.valid() || selected>=saved.size() || occupied>=8 ||
             !valid_eye_scale(rendering.eye_scale)) return false;
         for(const auto& p:saved) if(!p.valid()) return false;
         return true;

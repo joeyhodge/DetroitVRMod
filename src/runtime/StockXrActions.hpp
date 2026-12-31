@@ -22,6 +22,9 @@ struct ExtraControllerProfiles {
 // sample, never a click from one controller frame and a ray from another.
 template<class Output>
 class SessionActions {
+#ifdef DETROITVR_TESTING
+    friend struct OpenXRRuntimeTestHarness;
+#endif
     using C=LiveControls;
     using Clock=std::chrono::steady_clock;
     using Content=motion::Content;
@@ -67,6 +70,8 @@ class SessionActions {
     std::mutex config_lock;
     Settings settings{};
     motion::Surface surface{};
+    motion::Frame guide{};
+    bool inspecting{};
     uint64_t surface_serial{};
     motion::Driver driver;
     motion::PanelDriver panel;
@@ -111,6 +116,7 @@ class SessionActions {
     }
 
     void clear() noexcept {
+        guide={};inspecting=false;
         input.reset();active=previous=press=0;
         pressed_target={};stick_navigation=false;
         driver.cancel();panel.cancel();settings_ray.clear();dot={};
@@ -156,6 +162,11 @@ private:
     Activity activity{};
 public:
     uint8_t mode() const noexcept {return playing ? 2 : attached ? 1 : 0;}
+    const motion::Frame* guide_frame(XrTime now,unsigned setting) const noexcept {
+        if(!setting || setting>2 || (setting==1 && !inspecting) || !playing || !guide.head_valid ||
+           !guide.time || now<guide.time || now-guide.time>70'000'000 || accepted!=Content::World) return nullptr;
+        return &guide;
+    }
     uint32_t controls() const noexcept {return mail.load().keys;}
     void read(C::Input& in) const noexcept {
         const auto value=mail.load(std::memory_order_acquire);
@@ -576,6 +587,7 @@ public:
             if(edges&C::Back) buzz(session,time,opt.haptics,1u<<(1-aim),.30f);
             if(edges&(C::Left|C::Right|C::Up|C::Down)) buzz(session,time,opt.haptics,2,.18f);
         }
+        guide={};inspecting=false;
         if(playing) {
             const bool recent=current!=Content::None && current==accepted && accepted_time &&
                 time>accepted_time && time-accepted_time<=125'000'000;
@@ -602,7 +614,13 @@ public:
             if(!output.post(command,window)) {
                 driver.cancel();panel.cancel();dot={};++activity.blocked;
             }
-            else if(command.feedback) buzz(session,time,opt.haptics,command.feedback,.50f);
+            else {
+                if(command.feedback) buzz(session,time,opt.haptics,command.feedback,.50f);
+                if(window && current==Content::World && tracked==3 && frame.head_valid) {
+                    guide=frame;
+                    inspecting=(command.down&motion::Secondary)!=0;
+                }
+            }
         }
         activity.tracked+=tracked==3;
         const unsigned status=tracked ? tracked : can_track && !spatial ? 4u : !pose_active ? 5u : 0u;

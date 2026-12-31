@@ -4,6 +4,7 @@
 #include "runtime/StockEyeContinuity.hpp"
 #include "runtime/StockEyeResolve.hpp"
 #include "runtime/StockFraming.hpp"
+#include "runtime/StockPresentation.hpp"
 #include "runtime/StockMono.hpp"
 #include "runtime/StockPosePrediction.hpp"
 #include "runtime/StockSettingsMenu.hpp"
@@ -90,6 +91,10 @@ public:
         bool defer_left=false) override;
     void stock_missed_tick(const CameraFrameKey& key,bool eligible) noexcept override;
     void note_stock_cut(StockCut reason) noexcept override {
+        if(m_experience.load().comfort==3 &&
+           (reason==StockCut::Rotation || reason==StockCut::Translation || reason==StockCut::History))
+            m_comfort.cut(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
         if(reason>StockCut::None && reason<StockCut::Count)
             m_stock_cuts[static_cast<size_t>(reason)].fetch_add(1,std::memory_order_relaxed);
     }
@@ -117,7 +122,10 @@ public:
         mark.subtitle.store(pair,std::memory_order_release);
     }
     // The held input never selects a camera or a layer.
-    void stock_motion_input(LiveControls::Input& input) const noexcept override {m_motion.read(input);}
+    void stock_motion_input(LiveControls::Input& input) const noexcept override {
+        m_motion.read(input);
+        input.game_panel=m_dismiss_screen.exchange(false);
+    }
     void stock_inspection_input(bool held) noexcept override {
         m_stock_rmb.store(held,std::memory_order_relaxed);
     }
@@ -137,6 +145,14 @@ public:
         if(input.hud_controls)
             m_stock_hud_tuning.store(input.effective_hud(),std::memory_order_relaxed);
         m_dialogue_reader.store(input.reader && !input.inspect,std::memory_order_relaxed);
+        if(input.experience.valid() && input.hud_controls) {
+            auto x=input.experience;
+            if(input.manual_comfort) x.comfort=0;
+            if(m_experience.load().comfort!=x.comfort) m_comfort.reset();
+            m_experience.store(x);
+            m_screen.store(StockScreen{int8_t(input.document ? 1 : input.theater ? 2 : 0),
+                x.zoom,x.distance,x.height,x.follow,input.pan_x,input.pan_y});
+        }
         if(input.detail.valid()) m_detail.store(input.detail,std::memory_order_relaxed);
         const bool visible=input.menu_open || input.performance;
         const bool diagnostics=input.menu_open && input.page==LiveControls::Page::Headset;
@@ -321,7 +337,9 @@ private:
         std::array<XrExtent2Di,2>& written);
     bool ensure_ui_swapchain();
     bool ensure_ui_upload();
-    bool upload_ui_overlay(StockSettingsMenu::Snapshot settings_only={});
+    bool upload_ui_overlay(StockSettingsMenu::Snapshot settings_only={},bool guide=false);
+    bool extra_layers(const XrCompositionLayerProjection&,XrFrameEndInfo&,
+        const XrCompositionLayerBaseHeader**,std::array<XrCompositionLayerQuad,4>&,bool);
     bool settings_surface_available() const noexcept;
     bool make_settings_quad(const std::array<XrView,2>& views,XrCompositionLayerQuad& quad);
     bool make_ui_quad(const std::array<XrView, 2>& views, XrCompositionLayerQuad& output);
@@ -660,6 +678,13 @@ private:
     std::atomic<StockDetail> m_detail{};
     std::atomic<StockHudTuning> m_stock_hud_tuning{};
     std::atomic_bool m_dialogue_reader{};
+    std::atomic<StockExperience> m_experience{};
+    std::atomic<StockScreen> m_screen{};
+    mutable std::atomic_bool m_dismiss_screen{};
+    StockComfort m_comfort{};
+    StockScreenAnchor m_screen_anchor{};
+    uint32_t m_layer_limit{1};
+    bool m_uploaded_guide{},m_guide_rejected{};
     std::atomic_bool m_stock_rmb{};
     std::atomic_bool m_stock_menu_requested{};
     std::atomic_bool m_performance_requested{},m_last_settings_visible{};
@@ -939,6 +964,7 @@ private:
         uint64_t gpu_sources{},host_sources{},probe_bytes{};
         uint64_t edge_pairs{},depth_pairs{},velocity_pairs{},guided_pairs{},jitter_pairs{},fx_pairs{},fx_fallback{},fx_rows{};
         uint64_t hud_exclusions{},hud_composites{},hud_regions{},dialogue_pairs{},mirror_exclusions{},effect_exclusions{};
+        uint64_t balance_dispatches{},detail_dispatches{},comfort_pairs{},document_frames{},theater_frames{},guide_frames{};
         uint64_t resolved{},blended{},wide_tiles{},direct_resolves{},motion_pairs{},contrast_pairs{};
         uint64_t idle_renewals{},cold_restarts{},gpu_naps{},gpu_hits{};
         uint64_t tail_deferrals{},gpu_wait_us{},gpu_timeouts{};

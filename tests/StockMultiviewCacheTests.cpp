@@ -121,6 +121,16 @@ int main() {
         CHECK(!t.compact_opaque(17));
         t.pass.items[0].format=VK_FORMAT_R16G16_SFLOAT;
         CHECK(t.copy_bound(17) && t.compact_opaque(17) && !t.compact_opaque(15));
+        t.size={1280,720};
+        CHECK(t.copy_bound(12) && t.compact_opaque(12) && !t.compact_opaque(11));
+        detroitvr::mv::CompactBudget compact;
+        CHECK(!compact.fits(0,1) && compact.fits(1,t.copy_weight()));
+        compact.spend(1,t.copy_weight());
+        CHECK(!compact.fits(1,compact.limit) && compact.fits(1,t.copy_weight()));
+        compact.spend(1,t.copy_weight());
+        CHECK(!compact.fits(1,1) && compact.fits(2,compact.limit));
+        compact.spend(2,compact.limit);
+        CHECK(!compact.fits(1,1) && !compact.fits(2,1) && !compact.fits(3,compact.limit+1));
         t.size={3072,1728};
         CHECK(!t.compact_opaque(88));
         t.size={2688,1512};

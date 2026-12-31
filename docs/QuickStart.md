@@ -47,6 +47,8 @@
 <li><strong>Settings:</strong> tap both stick buttons together (L3 + R3) or press <kbd>Insert</kbd>. Use the D-pad or arrow keys to adjust, A or Enter to select, B or Backspace to close.</li>
 <li><strong>Recenter:</strong> face forward and hold L3 + R3 for 0.8 seconds, or press <kbd>Ctrl+Alt+R</kbd>.</li>
 <li><strong>Text and framing:</strong> raise subtitles or resize the HUD in Quick settings. <kbd>F6</kbd> enlarges supported dialogue prompts. <kbd>F8</kbd> cycles Full lens, Fitted and Wide.</li>
+<li><strong>Reading:</strong> open a magazine in Detroit, press <kbd>F4</kbd> and use <kbd>+</kbd> or <kbd>-</kbd> for zoom. Use Documents in settings for placement. Press <kbd>F4</kbd> again before you walk away.</li>
+<li><strong>Comfort:</strong> <kbd>F3</kbd> toggles a stationary cinema screen. For less camera movement without switching to a screen, try Automatic shot comfort in Advanced. From the Quick settings title, go left once to Advanced or twice to Documents.</li>
 </ul>
 
 <p><img src="screenshots/quick-settings.png" width="640" alt="Quick settings with recenter, 3D framing, subtitle lift, HUD size and panel adjustments."></p>
@@ -61,6 +63,7 @@
 
 <ul>
 <li><strong>Settings:</strong> click the right stick to open or close. Click the left stick to recenter.</li>
+<li><strong>Advanced:</strong> try step turning, controller-relative walking, or the aim guide. The guide indicates controller direction, not a confirmed in-game target.</li>
 <li><strong>Detroit menus:</strong> close settings. Move either stick or hold right grip to aim. Right trigger selects or drags; left trigger goes back.</li>
 <li><strong>Gameplay:</strong> both controllers must track. Left stick walks, right stick looks. Hold right trigger, move your hand along the prompt, then release. Right grip investigates. X/Y/B/A send 1/2/3/4 on supported controllers. These simulate keyboard and mouse input, not virtual hands.</li>
 </ul>

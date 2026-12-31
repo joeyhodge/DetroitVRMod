@@ -172,6 +172,10 @@ The panel appears in the headset, not on the desktop mirror. The current
 </p>
 
 - **Ctrl+Alt+R** or hold **L3 + R3** for 0.8 seconds to recenter.
+- **F4** magnifies an open magazine or document for both eyes. Adjust
+  zoom with **+** and **-**. Press **F4** again before moving.
+- **F3** toggles a stationary cinema screen. For automatic shot comfort
+  instead of a screen, set **Advanced > Shot comfort** to **Automatic**.
 - **F5** toggles cinematic leveling. Use **Cinema** to trim the angle,
   adjust offsets, or limit lean. It never turns off physical head tracking.
 - **Graphics > OpenXR controllers for settings** enables the menu ray for
@@ -199,7 +203,7 @@ For the Ultra and Ultra+ comparison, see [Native rendering notes](docs/Native-r1
 
 [Native Vulkan multiview](docs/Native-r145.md) is a one-launch test.
 Select **OpenXR Simulator** or **Windows Mixed Reality** and **Native**, then
-check **Native 2.2 / Vulkan multiview (test)** under **Graphics**. Use
+check **Native 2.3 / Vulkan multiview (test)** under **Graphics**. Use
 Desktop, Quality or Ultra output with **Game setting** scene scale.
 The simulator also accepts Wide and Wide+. For WMR
 keep Detroit at 100%, **Auto** transfer and **Balanced** color resolve.
@@ -209,6 +213,8 @@ See [r190-r195 comparison and limitations](docs/Native-r195.md) for the cache,
 pipeline prewarming, FidelityFX filter, Depth guard and lighting exclusions.
 The [r196-r198 delivery notes](docs/Native-r198.md) cover the Native
 compiler worker, first-bind checks, resolution filter and GPU waits.
+The [r201-r206 guide](docs/Native-r206.md) covers reading, reflection
+balance, multiview, temporal detail, comfort and motion controls.
 
 Both paths use [r146 lighting stabilization](docs/Native-r146.md) to correct
 the scissor bounds of supported reflection passes and smooth small brightness changes on low-detail

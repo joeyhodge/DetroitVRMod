@@ -40,6 +40,9 @@ struct Model {
     StockMotionOptions hands{};
     LiveControls::Pointer pointer{};
     uint8_t controllers{},tracking{};
+    StockExperience experience{};
+    bool document{},theater{},manual{};
+    int8_t pan_x{},pan_y{};
     bool operator==(const Model&) const = default;
 };
 
@@ -74,6 +77,8 @@ void draw_panel(const Model& model) {
     const bool native=single_display(stock_display_launch.load(std::memory_order_acquire));
     const bool mono=stock_mono();
     const char* title=model.page==Page::Quick ? "Quick settings" :
+        model.page==Page::Documents ? "Document viewer" :
+        model.page==Page::Advanced ? "Scene and controls" :
         model.page==Page::Cinema ? "Cinematic comfort" :
         model.page==Page::Hands ? "Motion controllers" :
         model.page==Page::Bindings ? "Hands / gestures" :
@@ -109,7 +114,42 @@ void draw_panel(const Model& model) {
             list->AddRectFilled({x,y+pitch-9},{end,y+pitch-4},IM_COL32(255,155,55,255));
         }
     };
-    if(model.page==Page::Hands || model.page==Page::Bindings || model.page==Page::Choices) {
+    if(model.page==Page::Documents || model.page==Page::Advanced) {
+        const auto& x=model.experience;
+        if(!x.valid() || !model.hands.valid()) {ImGui::End();return;}
+        if(model.page==Page::Documents) {
+            char text[40];
+            row(Row::DocumentPage,"  Settings page","< Reader >");
+            row(Row::Book,"  Document (F4)",model.document ? "< Open >" : "< Off >");
+            std::snprintf(text,sizeof text,"< %d%% >",100+25*x.zoom);
+            row(Row::Magnify,"  Zoom (+ / -)",text);
+            std::snprintf(text,sizeof text,"< %.1f m >",x.distance*.1f);
+            row(Row::BookDistance,"  Distance",text);
+            std::snprintf(text,sizeof text,"< %+d cm >",x.height*5);
+            row(Row::BookHeight,"  Lift",text);
+            row(Row::BookFollow,"  Placement",x.follow ? "< Follow >" : "< Anchored >");
+            std::snprintf(text,sizeof text,"< %+d >",model.pan_x);
+            row(Row::PanX,"  Read left / right",text);
+            std::snprintf(text,sizeof text,"< %+d >",model.pan_y);
+            row(Row::PanY,"  Read up / down",text);
+            row(Row::BookClose,"  Close settings","Back / B");
+        } else {
+            constexpr const char* modes[]{"< Manual >","< Steady >","< Comfort >","< Automatic >"};
+            constexpr const char* levels[]{"< As launched >","< Performance >","< Balanced >","< Quality >","< Ultra quality >","< Native AA >"};
+            constexpr const char* effects[]{"< As launched >","< Water >","< Reflect + FX >"};
+            constexpr const char* turns[]{"< Smooth >","< Small step >","< Medium step >","< Large step >"};
+            constexpr const char* pointers[]{"< Hidden >","< Inspect >","< Tracked >"};
+            row(Row::AdvancedPage,"  Settings page","< Advanced >");
+            row(Row::Stabilize,"  Shot comfort",modes[model.manual ? 0 : x.comfort]);
+            row(Row::Screen,"  Stereo screen (F3)",model.theater ? "< On >" : "< Off >");
+            row(Row::Reconstruction,"  Temporal detail",levels[x.detail]);
+            row(Row::Effects,"  Reflection balance",effects[x.reflections]);
+            row(Row::Snap,"  Stick turn",turns[model.hands.snap]);
+            row(Row::Relative,"  Walk relative to",model.hands.relative ? "< Controller >" : "< Game >");
+            row(Row::Aim,"  Aim guide",pointers[x.aim]);
+            row(Row::AdvancedClose,"  Close settings","Back / B");
+        }
+    } else if(model.page==Page::Hands || model.page==Page::Bindings || model.page==Page::Choices) {
         const auto& h=model.hands;
         if(!h.valid()) { ImGui::End();return; }
         char text[40];
@@ -321,6 +361,7 @@ void draw_panel(const Model& model) {
             case StickAction::Framing: return "< Framing >";
             case StickAction::Stats: return "< Stats >";
             case StickAction::Reader: return "< Dialogue size >";
+            case StickAction::Document: return "< Document >";
             default: return "< Off >";
             }
         };
@@ -384,11 +425,13 @@ void draw_panel(const Model& model) {
     if(model.row==Row::InspectZoom) help="LB / right mouse. Total zoom capped at 200%.";
     if(model.row==Row::HudDepth) help="Full lens only. Does not move 3D targets.";
     if(model.row==Row::ReaderZoom) help="F6 toggles prompt size. Inspect takes priority.";
+    if(model.page==Page::Documents) help="F4: toggle. Turn pages with game controls.";
+    if(model.page==Page::Advanced) help="F5: manual tilt. F3: toggle stereo screen.";
     if(model.row==Row::Contrast) help="Only active on a matched subtitle strip.";
     if(model.row==Row::Dolly) help="Offset only. May clip walls. Enter resets.";
     if(model.row==Row::Yaw) help="Near center. 100% keeps 1:1 tracking.";
     if(model.row==Row::Bump) help="Filters short rig movements, not your head.";
-    if(model.row==Row::ShotGuard || model.row==Row::ShotLimit) help="Depth: Native near-plane and floor guard. Soft if unavailable.";
+    if(model.row==Row::ShotGuard || model.row==Row::ShotLimit) help="Depth: Native only. Falls back to Soft.";
     if(model.row==Row::Relief) help=mono ? "Saved for stereo. No depth offset in Mono." : "Left: nearer. Right: farther. Enter resets.";
     if(model.row==Row::MarkerInput) help=mono ? "One centered marker; no stereo depth offset." :
         native ? "Try HUD plane for doubled prompts. Enter resets." :
@@ -569,7 +612,8 @@ void StockSettingsMenu::update(const LiveControls::Update& input, StockFraming f
         input.camera,input.shortcuts,input.selected,input.occupied,
         input.running,input.requested,input.depth_option,input.route_info,headset,input.detail,input.reader,input.dialogue_zoom,
         input.motion,input.pointer,input.controllers,
-        input.page==Page::Hands || input.page==Page::Bindings ? input.tracking : uint8_t{}};
+        input.page==Page::Hands || input.page==Page::Bindings ? input.tracking : uint8_t{},
+        input.experience,input.document,input.theater,input.manual_comfort,input.pan_x,input.pan_y};
     if (state.requested == next) return;
     state.requested = next;
     m_active.store(true);

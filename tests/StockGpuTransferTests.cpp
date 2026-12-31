@@ -242,6 +242,16 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         CHECK(!budget.half_row && target().dst_width==1578 && target().dst_height==1440);
         run(430,2.28);
         CHECK(!budget.half_row && budget.step==2);
+        auto enhanced=budget;
+        for(int n=0;n<24;++n) enhanced.sample(2.6,900,true,false,true,false,true);
+        CHECK(enhanced.step==2 && enhanced.defer_detail && !enhanced.paused);
+        for(int n=0;n<480;++n) enhanced.sample(1.95,900,true,false,true);
+        CHECK(enhanced.step==2 && enhanced.defer_detail && !enhanced.paused);
+        auto overloaded=enhanced;
+        for(int n=0;n<24;++n) overloaded.sample(2.7,900,true,false,true);
+        CHECK(overloaded.step==3);
+        for(int n=0;n<360;++n) enhanced.sample(.78,900,true,false,true);
+        CHECK(enhanced.step==2 && !enhanced.defer_detail && !enhanced.half_row);
         auto congested=budget;
         for(int i=0;i<24;++i) congested.sample(2.28,900,true,false,true,true);
         CHECK(congested.step==3);
@@ -592,7 +602,7 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     CHECK(g2.extend(2416,4ull*(2472*2416+1280*1440),true));
     CHECK(g2.rows()==2416 && g2.dst_width==2472);
     CHECK(resolve.prepare(xr.d,vkGetDeviceProcAddr,xr.props,count*4,true,outPixels*4,true));
-    CHECK(resolve.fidelity && resolve.fidelity_row && resolve.fx_requested);
+    CHECK(resolve.fidelity && resolve.fidelity_row && resolve.fidelity_row_base && resolve.fx_requested);
     CHECK(resolve.reconstruct && resolve.previous && resolve.write_constants);
     reconstruction::Camera cam;
     cam.y_sign=-1;
@@ -606,6 +616,13 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
     moved.clip_to_world[1][13]=-.05f;
     CHECK(tr.make(moved,cam) && tr.previous[1][13]==.05f && tr.previous[0][13]==0.f);
     CHECK(tr.make(cam,moved) && tr.previous[1][13]==-.05f);
+    CHECK(tr.make(moved,cam,true) && tr.sibling[1][13]==.05f && tr.sibling[0][13]==-.05f);
+    for(unsigned level=1;level<=5;level++) {
+        auto q=grid;q.quality(level);
+        CHECK(q.width<=q.dst_width && q.dst_width<=grid.dst_width && q.height<=q.rows() && q.rows()<=grid.rows());
+        CHECK(q.spacing()==grid.spacing());
+        if(level==5) CHECK(q.dst_width==q.width && q.rows()==q.height);
+    }
     moved.jitter={.001f,-.002f};
     CHECK(tr.make(cam,moved) && tr.sample_uv[2]==.0005f && tr.sample_uv[3]==.001f);
     std::array<uint32_t,2*nx> spatial{};
@@ -715,6 +732,72 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
         ++stamp.first;++stamp.last;++stamp.schedule;stamp.display+=16'000'000;
     }
     }
+    // A neutral brightness difference may be reduced, not a disocclusion,
+    // transparent edge, mismatched motion field, glyph or subtitle.
+    for(unsigned level:{2u,4u,5u}) {
+        resolve.history={};
+        resolve.fx_requested=level!=2;
+        for(int pass=0;pass<2;++pass) {
+            auto job=grid;job.quality(level);
+            job.native_light=1u|(level<<1)|32u;
+            job.guidance=2;
+            const uint32_t text=(11u*2048u)|((13u*2048u)<<16);
+            job.subtitles(text,text,0);
+            job.hud[0]=stock_regions::bounds(nx/2,ny,10,25,20,29);
+            job.reuse=resolve.history.begin(stamp,job,&cam,&job);
+            CHECK(job.reuse==pass);
+            std::array<uint32_t,3*count> planes{};
+            for(unsigned i=0;i<count;++i) {
+                const bool right=i%nx>=nx/2;
+                const auto y=i/nx;
+                planes[i]=right ? 0xff767676u : 0xff666666u;
+                if(y>=20 && y<23) planes[i]&=0x7fffffffu;
+                planes[count+i]=y>=7 && y<10 && right ? 0x3e800000u : 0x3f000000u;
+                if(right && y>=15 && y<18) planes[2*count+i]=0x3c00u;
+                if(level==5) {
+                    const auto x=i%(nx/2);
+                    if(x>=3 && x<=5 && y>=2 && y<=4)
+                        planes[i]=x==5 ? 0xff949494u : x==4 && y==3 ? 0xff808080u : 0xff606060u;
+                }
+            }
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            VK(vkBeginCommandBuffer(xr.cb,&begin));
+            vkCmdUpdateBuffer(xr.cb,host,0,sizeof(planes),planes.data());
+            VkMemoryBarrier fence{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            fence.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            fence.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0,1,&fence,0,nullptr,0,nullptr);
+            resolve.record(xr.cb,{host,{}},{},true,job,true,false,{});
+            VkBufferCopy copy{0,0,8*outPixels};
+            vkCmdCopyBuffer(xr.cb,resolve.result,host,1,&copy);
+            fence.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(xr.cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                0,1,&fence,0,nullptr,0,nullptr);
+            VK(vkEndCommandBuffer(xr.cb));
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submit.commandBufferCount=1;submit.pCommandBuffers=&xr.cb;
+            VK(vkQueueSubmit(xr.q,1,&submit,{}));VK(vkQueueWaitIdle(xr.q));
+            for(unsigned e=0;e<2;++e) {
+                const auto* samples=static_cast<const uint32_t*>(ptr)+e*outPixels;
+                const auto sample=[&](unsigned y){return samples[(y*job.rows()/ny)*job.dst_width+job.dst_width/2];};
+                const auto original=e ? 0xff767676u:0xff666666u;
+                if(pass) {
+                    int delta=int(sample(4)&255u)-int(original&255u);
+                    CHECK(e ? delta<0 && delta>=-5 : delta>0 && delta<=5);
+                } else CHECK(sample(4)==original);
+                CHECK(sample(8)==original && sample(12)==original && sample(16)==original);
+                CHECK(sample(21)==(original&0x7fffffffu) && sample(27)==original);
+                if(level==5) {
+                    const auto pixel=samples[3*job.dst_width+4]&255u;
+                    CHECK(pass ? pixel>128 && pixel<=133 : pixel==128);
+                }
+            }
+            resolve.history.delivered(stamp.schedule,stamp.first,true);
+            ++stamp.first;++stamp.last;++stamp.schedule;stamp.display+=16'000'000;
+        }
+    }
+    std::puts("Native: matched lighting with depth, motion, text and coverage protection passed");
     resolve.release();
     std::puts("Native FidelityFX: per-eye accumulation, footprint rejection and fallback passed");
     std::puts("Native 2D: independent edges, guide depth, motion mismatch, camera cut and failed delivery passed");

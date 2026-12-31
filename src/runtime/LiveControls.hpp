@@ -18,10 +18,11 @@ public:
         Menu = 1U << 9, Up = 1U << 10, Down = 1U << 11, Left = 1U << 12,
         Right = 1U << 13, Select = 1U << 14, Back = 1U << 15, Performance = 1U << 16,
         NextPage = 1U << 17, RenderingMenu = 1U << 18, Reader = 1U << 19, MotionCenter = 1U << 20,
-        PointClick = 1U << 21, CinemaToggle = 1U << 22
+        PointClick = 1U << 21, CinemaToggle = 1U << 22, Document = 1U << 23,
+        Theater = 1U << 24, ZoomIn = 1U << 25, ZoomOut = 1U << 26
     };
     enum class Page { Quick, Reading, Camera, Profiles, Rendering, Headset, Comfort, Detail, Rig,
-        Cinema, Hands, Bindings, Choices, Count };
+        Cinema, Hands, Bindings, Choices, Documents, Advanced, Count };
     enum class Row { Center, Framing, SubtitleLift, HudScale, Size, Distance, Height, Reset, Close, Count,
         ReadingPage, Hints, Relief, MarkerZoom, MarkerInput, Boost, Stats, ResetHud, ReadingClose,
         CameraPage, World, Travel, Vertical, Forward, CameraReset, CameraClose,
@@ -34,8 +35,12 @@ public:
         CinemaPage, Level, Pitch, ShotHeight, ShotSide, ShotForward, ShotLimit, ShotReset, CinemaClose,
         HandsPage, Pointer, SwapSticks, Deadzone, TurnSpeed, Invert, Haptics, HandsReset, HandsClose,
         BindPage, TriggerL, TriggerR, GripL, GripR, Drag, Pointing, BindReset, BindClose,
-        ChoicePage, ChoiceX, ChoiceY, ChoiceA, ChoiceB, ChoiceReset, ChoiceClose };
+        ChoicePage, ChoiceX, ChoiceY, ChoiceA, ChoiceB, ChoiceReset, ChoiceClose,
+        DocumentPage, Book, Magnify, BookDistance, BookHeight, BookFollow, PanX, PanY, BookClose,
+        AdvancedPage, Stabilize, Screen, Reconstruction, Effects, Snap, Relative, Aim, AdvancedClose };
     static constexpr Row first_row(Page p) noexcept {
+        if(p==Page::Documents) return Row::DocumentPage;
+        if(p==Page::Advanced) return Row::AdvancedPage;
         if(p==Page::Choices) return Row::ChoicePage;
         if(p==Page::Hands) return Row::HandsPage;
         if(p==Page::Bindings) return Row::BindPage;
@@ -48,6 +53,8 @@ public:
                p==Page::Camera ? Row::CameraPage : p==Page::Rendering ? Row::RenderPage : Row::ProfilesPage;
     }
     static constexpr Row last_row(Page p) noexcept {
+        if(p==Page::Documents) return Row::BookClose;
+        if(p==Page::Advanced) return Row::AdvancedClose;
         if(p==Page::Choices) return Row::ChoiceClose;
         if(p==Page::Hands) return Row::HandsClose;
         if(p==Page::Bindings) return Row::BindClose;
@@ -77,6 +84,7 @@ public:
         bool foreground{}, control{}, alt{}; uint32_t keys{}; bool inspect{};
         Pointer pointer{};
         uint8_t controllers{},tracking{};
+        bool game_panel{};
     };
     struct Update {
         bool recenter{}, layout_changed{};
@@ -105,6 +113,9 @@ public:
         Pointer pointer{};
         uint8_t controllers{},tracking{};
         bool foreground{};
+        StockExperience experience{};
+        bool document{}, theater{}, manual_comfort{};
+        int8_t pan_x{}, pan_y{};
         StockHudTuning effective_hud() const noexcept {
             // No reliable semantic dialogue flag: switch the whole prompt,
             // never a glyph in isolation from its ring or its occlusion test.
@@ -128,6 +139,8 @@ public:
         m_page=Page::Quick;
         m_boost=0;
         m_reader=false;
+        m_document=m_theater=m_manual_comfort=false;
+        m_pan_x=m_pan_y=0;
         m_preferences={};
         m_framing=StockFraming::Full;
         m_preferences.current.layout=m_default;
@@ -164,6 +177,12 @@ public:
         out.controllers=input.controllers;
         out.tracking=input.tracking;
         out.motion=m_preferences.motion;
+        out.experience=m_preferences.experience;
+        if(!input.foreground || !enable_menu || input.game_panel) m_document=m_theater=false;
+        out.manual_comfort=m_manual_comfort;
+        out.document=m_document;
+        out.theater=m_theater;
+        out.pan_x=m_pan_x;out.pan_y=m_pan_y;
         out.hud_controls=m_hud_controls;
         out.hud=m_hud;
         out.inspect=input.foreground && input.inspect;
@@ -204,6 +223,7 @@ public:
         const auto prior=m_preferences;
         if (enable_menu) {
             if(m_hud_controls && (plain & CinemaToggle)) {
+                m_manual_comfort=true;
                 auto& level=m_preferences.current.camera.cinema;
                 if(level) { m_last_level=level;level=0; }
                 else level=m_last_level;
@@ -213,6 +233,12 @@ public:
             const auto action=tap==hold ? StickAction::Disabled :
                 tap ? out.shortcuts.tap : out.shortcuts.hold;
             out.pad_recenter=action==StickAction::Recenter;
+            auto& x=m_preferences.experience;
+            const auto book=[&] {m_document=!m_document;m_theater=false;m_pan_x=m_pan_y=0;};
+            const auto theater=[&] {m_theater=!m_theater;m_document=false;};
+            if(m_hud_controls && ((plain & Document) || action==StickAction::Document)) book();
+            else if(m_hud_controls && (plain & Theater)) theater();
+            if(m_document && !m_menu) x.zoom=int8_t(std::clamp(x.zoom+int(bool(plain&ZoomIn))-int(bool(plain&ZoomOut)),0,12));
             if(action==StickAction::Framing) out.toggle_dialogue=true;
             if(action==StickAction::Stats) m_performance=!m_performance;
             if(m_hud_controls && ((plain & Reader) || action==StickAction::Reader)) {
@@ -276,14 +302,31 @@ public:
                         v=int8_t(activate ? 0 : std::clamp(v+step,min,max));
                     };
                     switch (m_row) {
-                    case Row::Level: change(camera.cinema,0,3); break;
+                    case Row::Book: book();break;
+                    case Row::Screen: theater();break;
+                    case Row::Magnify: x.zoom=int8_t(activate ? 4 : std::clamp(x.zoom+step,0,12));break;
+                    case Row::BookDistance: x.distance=int8_t(activate ? 12 : std::clamp(x.distance+step,7,30));break;
+                    case Row::BookHeight: change(x.height,-6,6);break;
+                    case Row::BookFollow: x.follow=!x.follow;break;
+                    case Row::PanX: change(m_pan_x,-10,10);break;
+                    case Row::PanY: change(m_pan_y,-10,10);break;
+                    case Row::Stabilize: x.comfort=int8_t(cycle(m_manual_comfort ? 0 : x.comfort,4));m_manual_comfort=false;break;
+                    case Row::Reconstruction: x.detail=int8_t(cycle(x.detail,6));break;
+                    case Row::Effects: x.reflections=int8_t(cycle(x.reflections,3));break;
+                    case Row::Snap: hands.snap=int8_t(cycle(hands.snap,4));break;
+                    case Row::Relative: hands.relative=!hands.relative;break;
+                    case Row::Aim: x.aim=int8_t(cycle(x.aim,3));break;
+                    case Row::Level: change(camera.cinema,0,3);m_manual_comfort=true;break;
                     case Row::Pitch: change(camera.pitch,-6,6); break;
                     case Row::ShotHeight: change(camera.height,-10,10); break;
                     case Row::ShotSide: change(camera.lateral,-20,20); break;
                     case Row::ShotForward: change(camera.forward,-10,10); break;
                     case Row::ShotLimit: change(camera.guard,0,3); break;
                     case Row::ShotReset:
-                        if(activate) camera.cinema=camera.pitch=camera.height=camera.lateral=camera.forward=camera.guard=0;
+                        if(activate) {
+                            camera.cinema=camera.pitch=camera.height=camera.lateral=camera.forward=camera.guard=0;
+                            m_manual_comfort=true;
+                        }
                         break;
                     case Row::Pointer: hands.pointer=int8_t(cycle(hands.pointer,3)); break;
                     case Row::SwapSticks: hands.swap_sticks=!hands.swap_sticks; break;
@@ -311,6 +354,7 @@ public:
                         if(activate) {
                             hands.pointer=1;hands.swap_sticks=hands.invert=0;
                             hands.deadzone=3;hands.turn=hands.haptics=2;
+                            hands.snap=hands.relative=x.aim=0;
                         }
                         break;
                     case Row::BindReset:
@@ -432,6 +476,8 @@ public:
                     case Row::BindClose:
                     case Row::ChoiceClose:
                     case Row::DetailClose:
+                    case Row::BookClose:
+                    case Row::AdvancedClose:
                     case Row::RigClose:
                     case Row::ComfortClose:
                     case Row::HeadsetClose:
@@ -487,6 +533,11 @@ public:
         out.requested=m_preferences.rendering;
         out.route_info=m_route_info;
         out.motion=m_preferences.motion;
+        out.experience=m_preferences.experience;
+        out.document=m_document;
+        out.theater=m_theater;
+        out.manual_comfort=m_manual_comfort;
+        out.pan_x=m_pan_x;out.pan_y=m_pan_y;
         return out;
     }
 private:
@@ -500,6 +551,8 @@ private:
     bool m_armed{};
     bool m_menu{};
     bool m_performance{},m_reader{};
+    bool m_document{},m_theater{},m_manual_comfort{};
+    int8_t m_pan_x{},m_pan_y{};
     Row m_row{};
     Page m_page{};
     uint8_t m_boost{};

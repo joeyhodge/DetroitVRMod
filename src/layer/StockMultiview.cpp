@@ -182,7 +182,7 @@ struct Draw {
     float depth[3]{},blend[4]{};
     Indexed args{};
 
-    void record(const Api& a,VkCommandBuffer cmd,VkBuffer checked,VkDeviceSize& cursor,
+    unsigned record(const Api& a,VkCommandBuffer cmd,VkBuffer checked,VkDeviceSize& cursor,
                 const Draw* previous) const noexcept {
         // Only reuse state inside one uninterrupted inline recording.
         // Pipeline changes can invalidate previously dynamic state.
@@ -203,8 +203,12 @@ struct Draw {
             for(unsigned face=0;face<2;++face)
                 if(!prev || stencils[i][face]!=prev->stencils[i][face]) set(cmd,1u<<face,stencils[i][face]);
         }
+        // A pipeline switch is not a buffer bind. Only inherit vertex slots
+        // actually bound by the prior draw, never unused entries in a tape.
         const auto changed=[&](unsigned b) {
-            return (program.vertices&(1u<<b)) && (!prev || vertex[b]!=prev->vertex[b] || offsets[b]!=prev->offsets[b]);
+            const auto bit=1u<<b;
+            return (program.vertices&bit) && (!previous || !(previous->program.vertices&bit) ||
+                vertex[b]!=previous->vertex[b] || offsets[b]!=previous->offsets[b]);
         };
         for(unsigned b=0;b<Slots;) {
             if(!changed(b)) {++b;continue;}
@@ -212,17 +216,22 @@ struct Draw {
             while(b<Slots && changed(b)) ++b;
             a.CmdBindVertexBuffers(cmd,first,b-first,vertex+first,offsets+first);
         }
-        if(!prev || stream!=prev->stream || row!=prev->row) a.CmdBindVertexBuffers(cmd,15,1,&stream,&row);
-        if(!prev || setCount!=prev->setCount || dynamicCount!=prev->dynamicCount ||
-           !std::equal(descriptors,descriptors+setCount,prev->descriptors) ||
-           !std::equal(offsetsUBO,offsetsUBO+dynamicCount,prev->offsetsUBO))
+        const bool bindStream=!previous || stream!=previous->stream || row!=previous->row;
+        if(bindStream) a.CmdBindVertexBuffers(cmd,15,1,&stream,&row);
+        const bool bindSets=!previous || layout!=previous->layout || setCount!=previous->setCount ||
+           dynamicCount!=previous->dynamicCount ||
+           !std::equal(descriptors,descriptors+setCount,previous->descriptors) ||
+           !std::equal(offsetsUBO,offsetsUBO+dynamicCount,previous->offsetsUBO);
+        if(bindSets)
             a.CmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,setCount,descriptors,dynamicCount,offsetsUBO);
-        if(!prev || index!=prev->index || indexOffset!=prev->indexOffset || type!=prev->type)
+        const bool bindIndex=!previous || index!=previous->index || indexOffset!=previous->indexOffset || type!=previous->type;
+        if(bindIndex)
             a.CmdBindIndexBuffer(cmd,index,indexOffset,type);
         if(args.indirect) {
             a.CmdDrawIndexedIndirect(cmd,checked,cursor,args.count,uint32_t(IndirectInputs::stride));
             cursor+=args.count*IndirectInputs::stride;
         } else a.CmdDrawIndexed(cmd,args.count,args.instances,args.first,args.base,args.start);
+        return previous && !prev ? unsigned(!bindSets)+unsigned(!bindIndex)+unsigned(!bindStream) : 0u;
     }
 };
 struct Tape {
@@ -269,7 +278,8 @@ struct State {
     uint64_t savedAttachments{},wideBatches{};
     uint64_t multiSource{},repacked{};
     uint64_t boundedCopies{},copyBypass{},avoidedWeight{},depthBatches{},opaqueBatches{};
-    uint64_t compactBatches{},compactBytes{},compactSchedule{},compactHeld{};
+    uint64_t compactBatches{},compactBytes{},compactHeld{},crossPipelineSaved{},compactSeconds{};
+    CompactBudget compact{};
     unsigned samples{};
     TargetCache cache;
     CacheBudget budget;
@@ -401,6 +411,7 @@ void note(const char* event,unsigned draws=0) noexcept try {
        <<" frameHits="<<s.cache.frameHits<<" clipped="<<s.boundedCopies<<" copyBypass="<<s.copyBypass
        <<" bypassMiB="<<(s.avoidedWeight>>20)<<" depthBatches="<<s.depthBatches<<" opaqueBatches="<<s.opaqueBatches
        <<" compact="<<s.compactBatches<<" compactMiB="<<(s.compactBytes>>20)<<" compactHeld="<<s.compactHeld
+       <<" crossPipelineSaved="<<s.crossPipelineSaved<<" compactSeconds="<<s.compactSeconds
        <<" hits="<<s.cache.hits<<" allocations="<<s.cache.allocations<<" evictions="<<s.cache.evictions
        <<" cacheErrors="<<s.cache.failures<<" peakMiB="<<(s.cache.peak>>20)
        <<" maxAttachUs="<<s.maxAttachUs<<" maxRecordUs="<<s.maxRecordUs
@@ -792,9 +803,7 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
         s.update_budget(start);
         const bool bound=target.copy_bound(count);
         if(bound && target.compact_opaque(count)) {
-            // Limit additional bandwidth to one pass per camera schedule.
-            // Give the depth batches priority if there isn't a comfortable margin.
-            batch.compact=schedule>s.compactSchedule && s.budget.ceiling>=CacheBudget::middle;
+            batch.compact=s.compact.fits(schedule,target.copy_weight()) && s.budget.ceiling>=CacheBudget::middle;
             if(!batch.compact) ++s.compactHeld;
         }
         if(bound && !batch.compact) {
@@ -829,7 +838,10 @@ bool defer(VkCommandBuffer cb,std::span<const VkCommandBuffer> children) noexcep
             return fallback("target");
         }
         batch.commands.assign(children.begin(),children.end());
-        if(batch.compact) s.compactSchedule=schedule;
+        if(batch.compact) {
+            s.compact.spend(schedule,target.copy_weight());
+            if(s.compact.batches==2) ++s.compactSeconds;
+        }
         return true;
     } catch(...) {return fallback("allocation");}
 }
@@ -843,7 +855,7 @@ Count end(VkCommandBuffer cb) noexcept {
         state.pending.erase(i);
     }
     if(batch.commands.empty()) return {};
-    unsigned count{};
+    unsigned count{},saved{};
     auto& a=state.api;
     auto g=batch.guard;
     const auto start=std::chrono::steady_clock::now();
@@ -853,7 +865,7 @@ Count end(VkCommandBuffer cb) noexcept {
         VkDeviceSize cursor=IndirectInputs::base;
         const Draw* previous{};
         for(auto& tape:batch.batches) for(auto& draw:tape->draws) {
-            draw.record(a,cb,g?g->buffer:VK_NULL_HANDLE,cursor,previous);
+            saved+=draw.record(a,cb,g?g->buffer:VK_NULL_HANDLE,cursor,previous);
             previous=&draw;++count;
         }
         if(g) a.CmdEndConditionalRenderingEXT(cb);
@@ -884,6 +896,7 @@ Count end(VkCommandBuffer cb) noexcept {
             state.compactBytes+=batch.targets.copy_weight();
         }
         state.multiSource+=batch.input.used>1;
+        state.crossPipelineSaved+=saved;
         state.repacked+=batch.input.repacked;
         ++state.accepted;note(batch.pass.colors?"opaque":"depth",count);
     }

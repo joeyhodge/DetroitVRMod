@@ -75,7 +75,7 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
             DVR_VK(vkCreateShaderModule);
             DVR_VK(vkDestroyShaderModule);
             DVR_VK(vkCreateComputePipelines);
-            auto build=[&](const auto& code,VkPipeline& target,bool row=false) {
+            auto build=[&](const auto& code,VkPipeline& target,bool row=false,bool extra=true) {
                 if(target) return true;
                 VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
                 shader.codeSize=code.size()*sizeof(uint32_t);
@@ -87,9 +87,9 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
                 cp.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
                 cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
                 cp.stage.module=module;cp.stage.pName="main";
-                const VkBool32 enabled=VK_TRUE;
-                const VkSpecializationMapEntry item{0,0,sizeof(enabled)};
-                const VkSpecializationInfo specialization{1,&item,sizeof(enabled),&enabled};
+                const VkBool32 flags[]{VK_TRUE,extra ? VK_TRUE:VK_FALSE};
+                const VkSpecializationMapEntry items[]{{0,0,sizeof(VkBool32)},{1,sizeof(VkBool32),sizeof(VkBool32)}};
+                const VkSpecializationInfo specialization{2,items,sizeof(flags),flags};
                 if(row) cp.stage.pSpecializationInfo=&specialization;
                 VkPipeline result_pipeline{};
                 const auto status=vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&cp,nullptr,&result_pipeline);
@@ -99,8 +99,9 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
                 return true;
             };
             if(!build(shaders::kStockReconstructSpirv,reconstruct)) return false;
-            if(fx_requested && build(shaders::kStockFidelityFxSpirv,fidelity))
-                build(shaders::kStockFidelityFxSpirv,fidelity_row,true);
+            if(fx_requested && build(shaders::kStockFidelityFxSpirv,fidelity) &&
+               build(shaders::kStockFidelityFxSpirv,fidelity_row,true))
+                build(shaders::kStockFidelityFxSpirv,fidelity_row_base,true,false);
         }
     }
     bytes=per_eye;
@@ -156,6 +157,7 @@ bool Resolve::prepare(VkDevice d,PFN_vkGetDeviceProcAddr proc,const VkPhysicalDe
 #undef DVR_VK
 
 void Resolve::release() {
+    if(fidelity_row_base) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,fidelity_row_base,nullptr);
     if(fidelity_row) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,fidelity_row,nullptr);
     if(fidelity) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,fidelity,nullptr);
     if(reconstruct) fn<PFN_vkDestroyPipeline>("vkDestroyPipeline")(device,reconstruct,nullptr);
@@ -247,7 +249,8 @@ void Resolve::record(VkCommandBuffer cmd,const std::array<VkBuffer,2>& inputs,
         if(shift!=0.f) row=false;
     }
     fx_row=fx_dispatched && row;
-    bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx_dispatched ? (row ? fidelity_row:fidelity) :
+    const auto row_pipeline=fidelity_row_base && shape.native_light<=1 ? fidelity_row_base : fidelity_row;
+    bind(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,fx_dispatched ? (row ? row_pipeline:fidelity) :
          shape.dst_height ? reconstruct : pipeline);
     descriptor(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout,0,1,&set,0,nullptr);
     push(cmd,pipeline_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(shape),&shape);

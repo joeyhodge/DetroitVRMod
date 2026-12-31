@@ -216,7 +216,11 @@ int main(int argc, char** argv) {
     input.controllers=2;
     input.camera.cinema=3;
     input.camera.pitch=-6;
-    for(auto page:{LiveControls::Page::Cinema,LiveControls::Page::Hands,LiveControls::Page::Bindings,LiveControls::Page::Choices}) {
+    input.experience={12,30,-6,1,3,4,2,2};
+    input.motion.snap=3;
+    input.motion.relative=1;
+    for(auto page:{LiveControls::Page::Cinema,LiveControls::Page::Hands,LiveControls::Page::Bindings,
+                   LiveControls::Page::Choices,LiveControls::Page::Documents,LiveControls::Page::Advanced}) {
         input.page=page;
         input.row=LiveControls::first_row(page);
         input.pointer={int8_t(page),0,1};
@@ -226,8 +230,13 @@ int main(int argc, char** argv) {
             "controller pages carry the matching pointer page in both eyes");
         const auto mark=extent.width*(80+LiveControls::row_top+LiveControls::row_pitch-7)+128+620;
         require(eyes[mark]==0xff379bff && eyes[n+mark]==eyes[mark],"right pointer region highlighted on both eyes");
+        for(unsigned y=570;y<643;++y) for(unsigned x=874;x<896;++x)
+            require(eyes[y*extent.width+x]==0xff22160a && eyes[n+y*extent.width+x]==0xff22160a,
+                "both footer lines fit within the stereo settings panel");
         if(argc==3 && std::string_view(argv[1])==(page==LiveControls::Page::Cinema ? "--cinema-preview" :
             page==LiveControls::Page::Hands ? "--hands-preview" :
+            page==LiveControls::Page::Advanced ? "--advanced-preview" :
+            page==LiveControls::Page::Documents ? "--documents-preview" :
             page==LiveControls::Page::Choices ? "--choices-preview" : "--bindings-preview")) {
             require(panel.paint(latest,mono,1,VK_FORMAT_B8G8R8A8_UNORM,extent,scene),"motion preview");
             preview(argv[2]);

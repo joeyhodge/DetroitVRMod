@@ -121,7 +121,7 @@ class Driver {
     XrTime time{};
     uint32_t held{}, buttons{};
     bool armed{};
-    bool choiceMode{},neutralLook{};
+    bool choiceMode{},neutralLook{},turnLatched{};
     int direction{-1};
     // Aliases (e.g. S and walking backwards) share one physical key.
     static uint32_t choice_key(int8_t binding) noexcept {
@@ -224,11 +224,21 @@ public:
             default: cmd.down|=choice_key(opt.bindings[i]); break;
             }
         }
-        const auto walk=frame.hands[opt.swap_sticks].stick;
+        auto walk=frame.hands[opt.swap_sticks].stick;
+        if(opt.relative) {
+            const auto aim=glm::conjugate(rotation(frame.head))*rotation(frame.hands[opt.swap_sticks].aim)*glm::vec3{0,0,-1};
+            const float len=std::hypot(aim.x,aim.z);
+            // An almost vertical controller has no stable yaw. Never turn a
+            // small wrist wobble into a reverse movement.
+            if(len<.25f) walk={};
+            else walk={(-walk.x*aim.z+walk.y*aim.x)/len,(-walk.x*aim.x-walk.y*aim.z)/len};
+        }
         const auto look=frame.hands[1-opt.swap_sticks].stick;
         // Controllers without X/Y/A/B can use a configurable modifier and
         // the look stick. Latch the first direction until it returns to centre.
         const float excursion=std::max(std::abs(look.x),std::abs(look.y));
+        if(std::abs(look.x)<.30f) turnLatched=false;
+        else if(choices || grab>=0 || point>=0 || neutralLook) turnLatched=true;
         if(choices!=choiceMode) {
             choiceMode=choices;
             neutralLook=true;
@@ -273,6 +283,14 @@ public:
             if(n>dead && opt.turn) {
                 const float speed=(std::min(1.f,n)-dead)/(1.f-dead);
                 delta=glm::vec2{look.x,opt.invert ? look.y : -look.y}*(dt*450.f*opt.turn*speed*speed/n);
+                if(opt.snap) {
+                    delta.x=0;
+                    if(!turnLatched && std::abs(look.x)>.75f && std::abs(look.x)>std::abs(look.y)) {
+                        turnLatched=true;
+                        delta.x=std::copysign(float(opt.snap*48),look.x);
+                        cmd.feedback|=uint8_t(1u<<(1-opt.swap_sticks));
+                    }
+                }
             }
         }
         const auto amount=glm::clamp(delta+remainder,glm::vec2{-160.f},glm::vec2{160.f});
