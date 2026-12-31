@@ -6,9 +6,19 @@ and OpenXR motion controllers are experimental. The same Vulkan and OpenXR
 build lets you choose **Native**, **Synced
 Sequential**, **AFR** or experimental **[tracked Mono](docs/DetroitVRStockProfiles.md#tracked-mono)** at launch. Mono follows your head without binocular scene depth.
 
-**[Illustrated quick start](docs/QuickStart.md)** &middot; If you have the compiled
-ZIP, extract it and open `QuickStart.html` offline. Run Detroit normally without
-VR first, wait for shader compilation to finish, then quit at the main menu.
+**[Illustrated quick start](docs/QuickStart.md)** &middot;
+[Gamepad](docs/QuickStart.md#gamepad) &middot;
+[Motion controllers](docs/QuickStart.md#motion) &middot;
+[VR shortcuts](docs/QuickStart.md#shortcuts) &middot;
+[Troubleshooting](docs/QuickStart.md#help)
+
+**Playing from the compiled ZIP?** Extract it into a fresh folder and open
+`QuickStart.html` offline. Run Detroit without VR once, wait for shader
+compilation to finish and quit at the main menu. Double-click
+`DetroitVRLauncher.exe` as a normal user. No PowerShell, admin access,
+or build tools are required. For motion gameplay, check **Graphics >
+OpenXR controllers for settings** and **Also control Detroit (experimental)**
+before **each** launch. Leave both off for a gamepad.
 
 [Build on a new PC](#restore-on-a-new-pc) &middot; [Launch modes](#launch-modes) &middot;
 [In-headset controls](#in-headset-controls) &middot; [Headset support](#which-headset) &middot;
@@ -47,7 +57,7 @@ and right eyes. Select any screenshot to open it at full resolution.*
 
 ## Restore on a new PC
 
-This source backup includes the renderer, UI, launchers, default profile,
+**Building from source only.** This source backup includes the renderer, UI, launchers, default profile,
 tests and documentation screenshots. It does not include the game, asset
 files, GPU traces, personal profiles or prebuilt binaries. You don't need
 the original developer workspace to compile it.
@@ -82,7 +92,7 @@ the original developer workspace to compile it.
    Run it as a **normal user**. You do not need an administrator terminal,
    a PowerShell execution-policy change, or a system-wide mod install.
 
-The r199 graphical launcher starts its native C++ companion,
+The graphical launcher starts its native C++ companion,
 `DetroitVRSession.exe`, directly. Keep both executables, the profile and
 the layers folder together. Extract each update into a **new** writable
 folder, not over an older build. If a script prompt appears, check which

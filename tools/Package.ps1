@@ -21,7 +21,11 @@ function Get-OfflineGuide {
     $page=Get-Content -LiteralPath "$docs\QuickStart.html.in" -Raw -Encoding UTF8
     $body=Get-Content -LiteralPath "$docs\QuickStart.md" -Raw -Encoding UTF8
     $body=$body.Replace('href="DetroitVRStockProfiles.md"','href="Controls.md"')
-    foreach ($shot in 'desktop-launcher.png','desktop-graphics.png','quick-settings.png','the-hostage-native.jpg') {
+    $screenshots=@(
+        'desktop-launcher.png','desktop-graphics.png','quick-settings.png','the-hostage-native.jpg'
+        'motion-bindings.png','advanced-settings.png'
+    )
+    foreach ($shot in $screenshots) {
         $ref='src="screenshots/'+$shot+'"'
         $image=Get-Item -LiteralPath "$docs\screenshots\$shot"
         if (!$body.Contains($ref) -or !$image.Length -or ($image.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

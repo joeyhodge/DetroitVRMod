@@ -3,29 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DetroitVR quick start</title>
+<meta name="color-scheme" content="dark light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'">
+<title>DetroitVR | Quick start and controls</title>
 <style>
-  :root { color-scheme: dark; --ink: #e3eef8; --accent: #63e2db; --rule: #31495d; --panel: #162737; }
-  body {
-    margin: 0; color: var(--ink); font: 1.1rem/1.6 "Segoe UI", sans-serif;
-    background: linear-gradient(145deg, #16303f, transparent 38rem), #0b141e;
+  :root {
+    color-scheme: dark;
+    --ink: #e4edf5; --muted: #acc5d5; --accent: #65efe1; --rule: #30485c;
+    --panel: #132433; --strong: #f8fbff; --paper: #0b141e;
+    --code: "Cascadia Mono", Consolas, monospace;
   }
-  main { margin: auto; max-width: 52rem; padding: 2rem clamp(1rem, 5vw, 3rem) 4rem; overflow-wrap: anywhere; }
-  h1, h2 { line-height: 1.15; letter-spacing: -.025em; break-after: avoid; }
-  h1 { margin: 0; font-size: clamp(2rem, 6vw, 3.6rem); }
-  h1 + p { border-left: .25rem solid var(--accent); padding: .5rem 1rem; background: var(--panel); }
-  h2 { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); color: var(--accent); }
-  ul, ol { padding-left: 1.5rem; }
-  li { padding-left: .3rem; margin: .6rem 0; break-inside: avoid; }
-  li::marker, a { color: var(--accent); }
-  img { display: block; max-width: 100%; height: auto; margin: 1.25rem auto; border-radius: .4rem; break-inside: avoid; }
-  code, kbd { font: .91em Consolas, monospace; }
-  kbd { background: var(--panel); border: 1px solid var(--rule); border-radius: .25rem; padding: .08rem .35rem; }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 1rem; }
+  body {
+    margin: 0; color: var(--ink); font: 1.06rem/1.57 "Segoe UI", sans-serif;
+    background: linear-gradient(128deg, #153947 0, transparent 34rem),
+                repeating-linear-gradient(135deg, transparent 0 15px, #619ab006 15px 16px), var(--paper);
+  }
+  main { margin: auto; max-width: 56rem; padding: 2.5rem clamp(1rem, 4vw, 2.5rem) 4rem; overflow-wrap: anywhere; }
+  main::before {
+    content: "DETROIT VR    /    PC OPENXR"; white-space: pre; color: var(--accent); display: block;
+    font: 700 .81rem var(--code); letter-spacing: .13em; margin-bottom: .8rem;
+  }
+  h1, h2, h3 { color: var(--strong); line-height: 1.16; letter-spacing: -.02em; break-after: avoid; }
+  h1 { margin: 0; font-size: clamp(2.2rem, 7vw, 3.65rem); }
+  h2 { margin: 2.4rem 0 1rem; padding-top: 1.5rem; border-top: 1px solid var(--rule); font-size: clamp(1.55rem, 5vw, 2rem); }
+  h2 small { color: var(--accent); font-size: .63em; letter-spacing: 0; }
+  h3 { margin: 2rem 0 .5rem; font-size: 1.25rem; }
+  h2 a[name] { scroll-margin-top: 2.5rem; }
+  strong { color: var(--strong); font-weight: 650; }
+  p { margin: .8rem 0 1rem; }
+  h1 + p, .note { padding: .8rem 1rem; border-left: 3px solid var(--accent); background: var(--panel); }
+  a, summary strong { color: var(--accent); text-underline-offset: .2em; }
+  a:hover, summary:hover strong { color: var(--strong); }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+  .jump { display: flex; flex-wrap: wrap; gap: .45rem; margin: 1.4rem 0; }
+  .jump a {
+    background: var(--panel); border: 1px solid var(--rule); border-radius: .35rem;
+    text-decoration: none; font-size: .93rem; font-weight: 600; padding: .6rem .78rem;
+  }
+  .jump a:hover { border-color: var(--accent); }
+  ol, ul { padding-left: 1.5rem; margin-top: .55rem; }
+  li { margin: .55rem 0; padding-left: .28rem; break-inside: avoid; }
+  li::marker { color: var(--accent); font-weight: bold; }
+  details { margin: 1.25rem 0; border-left: 1px solid var(--rule); padding-left: 1rem; }
+  summary { cursor: pointer; padding: .4rem 0; color: var(--accent); }
+  table {
+    border-spacing: 0; width: 100%; font-size: .96em; line-height: 1.45; text-align: left;
+    border: 1px solid var(--rule); border-radius: .45rem; margin: 1rem 0 1.5rem; background: var(--paper);
+  }
+  tr { break-inside: avoid; }
+  td, th { padding: .65rem .84rem; vertical-align: top; }
+  th { background: var(--panel); color: var(--accent); font-weight: 650; }
+  td { border-top: 1px solid var(--rule); }
+  tbody td:first-child { font-weight: 600; min-width: 7.5rem; }
+  td + td, th + th { border-left: 1px solid var(--rule); }
+  img { display: block; max-width: 100%; height: auto; margin: 1.4rem auto; border: 1px solid var(--rule); border-radius: .45rem; break-inside: avoid; }
+  .caption { color: var(--muted); text-align: center; font-size: .91rem; margin: -.7rem auto 1.4rem; break-before: avoid; }
+  code, kbd { font: .92em var(--code); }
+  kbd { display: inline-block; background: var(--panel); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: .25rem; padding: .13rem .31rem; }
+  @media (max-width: 38rem) {
+    body { font-size: 1rem; }
+    main { padding-top: 1.5rem; }
+    table { font-size: .9rem; }
+    td, th { padding: .49rem .4rem; }
+    tbody td:first-child { min-width: 0; }
+    .jump { display: grid; grid-template-columns: 1fr 1fr; text-align: center; }
+    .jump a { padding-inline: .35rem; }
+  }
   @media print {
-    :root { color-scheme: light; --ink: #111; --accent: #075760; --rule: #888; --panel: transparent; }
-    body { background: white; font-size: 11pt; }
-    main { padding: 0; }
-    img { max-width: 70%; }
+    :root { color-scheme: light; --paper: white; --panel: white; --ink: #101820; --strong: #051423; --muted: #364b59; --accent: #065959; --rule: #9aabb6; }
+    body { font-size: 10.5pt; background: white; }
+    main { max-width: none; padding: 0; }
+    h1 { font-size: 24pt; }
+    h2 { margin-top: 1.25rem; padding-top: .75rem; font-size: 16pt; }
+    h3 { margin-top: 1rem; font-size: 13pt; }
+    .jump { display: none; }
+    td, th { padding: .32rem .45rem; }
+    img { max-width: 70%; max-height: 2.7in; width: auto; margin-block: 1rem; }
+    .caption { font-size: 9pt; }
+    h1 + p, .note { padding-block: .25rem; }
   }
 </style>
 </head>

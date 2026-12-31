@@ -43,7 +43,16 @@ try {
             throw 'Quick start has a missing step, broken link or external dependency'
         }
         $images=[regex]::Matches($guide,'<img src="data:image/(png|jpeg);base64,([^"]+)"[^>]* alt="[^"]+"')
-        if ($images.Count -ne 4) {throw 'Expected four illustrated steps with alt text'}
+        if ($images.Count -ne 6) {throw 'Expected six illustrated steps with alt text'}
+        foreach ($step in 'DetroitVRLauncher.exe','DetroitVRSession.exe','No PowerShell',
+            'OpenXR controllers for settings','Also control Detroit (experimental)',
+            'L3','R3','0.8 s','Hand drag gain','Inspect ray gain','Aim guide') {
+            if (!$guide.Contains($step)) {throw "Missing quick start instruction: $step"}
+        }
+        foreach ($link in [regex]::Matches($guide,'href="#([^"]+)"')) {
+            $anchor='name="'+$link.Groups[1].Value+'"'
+            if (!$guide.Contains($anchor)) {throw "Broken quick start link: $anchor"}
+        }
         foreach ($image in $images) {
             $bytes=[Convert]::FromBase64String($image.Groups[2].Value)
             $magic=if ($image.Groups[1].Value -eq 'png') {'89-50-4E-47'} else {'FF-D8-FF'}

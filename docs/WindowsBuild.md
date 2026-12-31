@@ -24,8 +24,8 @@ the GitHub UI requires the workflow to be on the default branch.
   The package contains the desktop launcher, native session helper, shortcuts, Vulkan layer, loader,
   probe, base settings, controls guide, licenses and build identity.
   It omits game binaries, logs, personal settings, captures, PDBs and test
-  executables. Open `QuickStart.html` after extraction. It embeds the four
-  screenshots from the repository guide and links to the bundled `Controls.md`.
+  executables. Open `QuickStart.html` after extraction. It embeds the launch,
+  controller and headset screenshots and links to the bundled `Controls.md`.
 - An ordinary push does **not** publish a release. Only pushing an explicit
   stable tag of the form `vMAJOR.MINOR.PATCH` can run the release step.
   This separate job checks the artifact checksum and publishes the same
@@ -34,7 +34,8 @@ the GitHub UI requires the workflow to be on the default branch.
 
 Check that the revision in `Build.json` matches the intended commit. A
 checksum beside the archive detects damage, not an untrusted source.
-Use a trusted run and a new writable directory for every upgrade:
+Use a trusted run and a new writable directory for every upgrade. The following
+terminal steps are optional checks for maintainers, not player launch steps:
 
 ```powershell
 $zip = @(Get-ChildItem -File DetroitVR-r*-win64-*.zip)
