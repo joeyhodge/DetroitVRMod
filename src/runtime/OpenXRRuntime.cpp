@@ -4,6 +4,7 @@
 #include "runtime/StockGpuBridge.hpp"
 #include "runtime/StockGpuRegions.hpp"
 #include "runtime/StockDisplayLaunch.hpp"
+#include "runtime/StockMultiviewLaunch.hpp"
 #include "runtime/StockMonoUi.hpp"
 #include "engine/StockDisplayRepeat.hpp"
 #include "engine/StockPairedViewport.hpp"
@@ -4096,7 +4097,9 @@ void OpenXRRuntime::select_stock_transfer(const GameVulkanCopyContext& game,Stoc
         std::shared_ptr<gpu::Lane> lane;
         if(m_xr_access.storage && game.gpu_access.storage) {
             if(m_resolve.reconstruction_mode==2 && m_resolve.previous && m_resolve.write_constants &&
-               m_game_scene_capture.cmd_copy_buffer && m_game_scene_capture.byte_size<=reconstruction::maximum_plane)
+               m_game_scene_capture.cmd_copy_buffer && reconstruction::guide_size(m_game_scene_capture.byte_size,
+                   mv::ultraGuides.load() && m_resolve.fx_requested && m_resolve.fidelity ?
+                       m_game_scene_capture.extent : VkExtent2D{}))
                 lane=prepare(true,true);
             if(!lane) lane=prepare(true);
         }

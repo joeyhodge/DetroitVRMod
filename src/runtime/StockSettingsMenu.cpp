@@ -312,7 +312,7 @@ void draw_panel(const Model& model) {
         const char* mvLabel=mvState==mv::Status::Confirmed ? "< GPU confirmed >" :
             mvState==mv::Status::Recorded ? "< Recorded >" : mvState==mv::Status::Armed ? "< Armed >" :
             mvState==mv::Status::Audit ? "< Audit only >" : "< Native fallback >";
-        row(Row::RouteInfo,trial ? "  Native 2.3 / MV" : "  Route status",trial ? mvLabel :
+        row(Row::RouteInfo,trial ? "  Native 2.4 / MV" : "  Route status",trial ? mvLabel :
             mono ? "< Mono: centered >" : model.route_info==1 ?
             (synced ? "< Sync seq: active >" : "< Sync seq: off >") :
             model.route_info==2 ? (native ? "< Native: one frame >" : "< Native: off >") :

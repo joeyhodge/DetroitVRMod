@@ -15,6 +15,23 @@ struct Api {
     }
     void DestroyRenderPass(VkDevice,VkRenderPass,const VkAllocationCallbacks*) const {++closed;}
 };
+void pipeline_index() {
+    JobIndex<int,8> index;
+    auto active=std::make_shared<int>(42);
+    auto next=std::make_shared<int>(91);
+    for(unsigned i=0;i<8;++i) index.remember(std::to_string(i),active);
+    for(unsigned i=0;i<64;++i) index.remember("busy"+std::to_string(i),next);
+    CHECK(!index.find("busy0"));
+    for(unsigned i=0;i<8;++i) CHECK(index.find(std::to_string(i))==active);
+    active.reset();
+    CHECK(!index.find("0"));
+    index.remember("0",next);
+    CHECK(index.find("0")==next);
+    for(unsigned i=0;i<64;++i) index.remember("stereo",next);
+    CHECK(index.find("stereo")==next && index.find("0")==next);
+    next.reset();
+    CHECK(!index.find("stereo"));
+}
 void recipes() {
     Api api;
     PassPool pool;
@@ -176,4 +193,4 @@ void simulator_exports() {
     CHECK(std::filesystem::remove(path));
 }
 }
-int main() { recipes();contention();simulator_exports(); }
+int main() { pipeline_index();recipes();contention();simulator_exports(); }

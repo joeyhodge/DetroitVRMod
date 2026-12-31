@@ -156,6 +156,41 @@ int main() {
         CHECK(t.copy_weight()==5*t.pixels());
     }
     {
+        // Depth-only passes at higher resolutions also need enough draws
+        // to amortize the copies. Never transfer an unrequested aspect.
+        auto t=shape(3200,0);
+        t.size.height=1800;
+        Sidecar side;
+        t.sides[0]=&side;
+        auto& a=t.pass.items[0];
+        a.loadOp=a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_LOAD;
+        a.storeOp=a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_STORE;
+        CHECK(!t.copy_bound(12) && t.copy_bound(12,true) && !t.copy_bound(55,true));
+        struct Copies {
+            mutable unsigned calls{},count{};
+            mutable VkImageCopy left{},right{};
+            void CmdCopyImage(VkCommandBuffer,VkImage,VkImageLayout,VkImage,VkImageLayout,
+                              uint32_t n,const VkImageCopy* regions) const {
+                ++calls;count=n;
+                if(n==2) {left=regions[0];right=regions[1];}
+            }
+        } copies;
+        t.transfer(copies,{},0,true);
+        CHECK(copies.calls==1 && copies.count==2 && copies.left.srcSubresource.aspectMask==DepthStencil &&
+              copies.right.dstSubresource.aspectMask==DepthStencil && copies.right.srcOffset.x==1600 &&
+              copies.right.dstSubresource.baseArrayLayer==1 && copies.right.srcSubresource.baseArrayLayer==0);
+        a.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        t.transfer(copies,{},0,false);
+        CHECK(copies.calls==2 && copies.count==2 && copies.left.srcSubresource.aspectMask==VK_IMAGE_ASPECT_DEPTH_BIT &&
+              copies.right.srcSubresource.baseArrayLayer==1 && copies.right.dstSubresource.baseArrayLayer==0);
+        a.loadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        t.transfer(copies,{},0,true);
+        CHECK(copies.calls==3 && copies.right.dstSubresource.aspectMask==VK_IMAGE_ASPECT_STENCIL_BIT);
+        a.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        t.transfer(copies,{},0,true);
+        CHECK(copies.calls==3);
+    }
+    {
         RecordingOwners owners;
         auto p=handle<VkCommandPool>(1), q=handle<VkCommandPool>(2);
         auto first=handle<VkCommandBuffer>(1), extra=handle<VkCommandBuffer>(2);
@@ -205,8 +240,16 @@ int main() {
         CHECK(sample(2010)==B::middle && sample(2010)==B::high && policy.promote(B::base)==B::middle &&
               policy.promote(B::middle)==B::high && sample(1500)==B::high);
         CHECK(sample(1100)==B::middle && sample(800)==B::base);
+        CHECK(policy.fits_quality(0));
+        sample(799);CHECK(!policy.fits_quality(0) && policy.fits_quality(M));
+        sample(512);CHECK(policy.fits_quality(B::base) && !policy.fits_quality(B::base-1));
+        sample(511);CHECK(!policy.fits_quality(B::high));
+        sample(1312);CHECK(policy.fits_quality(0,true));
+        sample(1311);CHECK(!policy.fits_quality(0,true) && policy.fits_quality(M,true));
+        sample(1024);CHECK(policy.fits_quality(B::base,true));
+        sample(1023);CHECK(!policy.fits_quality(B::high,true));
         props.memoryHeapCount=2;props.memoryHeaps[1]=props.memoryHeaps[0];
-        CHECK(sample(3000)==B::base && sample(3000)==B::base && policy.heap==UINT32_MAX);
+        CHECK(sample(3000)==B::base && sample(3000)==B::base && policy.heap==UINT32_MAX && !policy.fits_quality(B::base));
         props.memoryHeaps[1].size=214*M;
         report.heapBudget[1]=204*M;report.heapUsage[1]=10*M;
         CHECK(sample(3000)==B::base && sample(3000)==B::high && policy.heap==0 && policy.headroom==3000*M);
@@ -215,6 +258,16 @@ int main() {
         auto t=shape(unsigned(63*M),0);
         CHECK(!extended.attach(local,dev,props,handle<VkCommandBuffer>(1),t,1) &&
               extended.pressure==1 && !extended.failures && !extended.used);
+        TargetCache guarded;
+        CHECK(!guarded.attach(local,dev,props,a,t,UINT32_MAX,true));
+        CHECK(!guarded.attach(local,dev,props,a,t,1,true) && !guarded.used && local.clean());
+        CHECK(guarded.attach(local,dev,props,a,t,0,true) && guarded.attach(local,dev,props,b,t,0,true));
+        guarded.retire(b);
+        guarded.resize(local,0);
+        CHECK(guarded.used==63*M && !local.bad && !guarded.attach(local,dev,props,b,t,0,true));
+        guarded.retire(a);
+        guarded.resize(local,0);
+        CHECK(guarded.used==0 && local.clean());
         props.memoryHeapCount=1;report.heapBudget[0]=0;
         policy.sample(props,report);CHECK(policy.headroom==0 && policy.ceiling==B::base);
         // r189's Wide run used four 63 MiB depth leases. Replay seven

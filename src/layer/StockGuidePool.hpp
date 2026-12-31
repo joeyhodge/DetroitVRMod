@@ -22,8 +22,8 @@ struct GuidePool {
         if(e.memory) a.FreeMemory(device,e.memory,nullptr);
         e={};
     }
-    template<class Api> reconstruction::Pin acquire(const Api& a,VkDevice device,VkDeviceSize bytes) {
-        if(!bytes || bytes>reconstruction::maximum_plane || Clock::now()<retry) return {};
+    template<class Api> reconstruction::Pin acquire(const Api& a,VkDevice device,VkDeviceSize bytes,VkExtent2D trial={}) {
+        if(!reconstruction::guide_size(bytes,trial) || Clock::now()<retry) return {};
         Entry* idle{};
         VkDeviceSize used{};
         for(auto& e:entries) {

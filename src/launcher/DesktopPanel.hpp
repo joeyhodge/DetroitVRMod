@@ -310,13 +310,13 @@ struct Panel {
         } else c.motion_play=false;
         if(c.stereo==1) {
             ui::BeginDisabled(!c.can_multiview());
-            ui::Checkbox("Native 2.3  /  Vulkan multiview (test)",&c.multiview);
+            ui::Checkbox("Native 2.4  /  Vulkan multiview (test)",&c.multiview);
             ui::EndDisabled();
-            if(c.runtime!=3) hint(c.can_multiview() ?
-                "One launch. Use 100% game scaling. The game GPU is checked at startup. Unsupported devices and passes keep regular Native." :
-                "Use Desktop, Quality or Ultra, Game scene scale, Auto transfer and Balanced color resolve.");
-            else hint(!c.can_multiview() ? "Use Game setting with Desktop through Ultra, or a Native Wide profile." :
-                "One launch only. Compatible passes draw both eyes at once. Other passes keep Native.");
+            if(!c.can_multiview())
+                hint("Use Game scale, Auto transfer, Balanced or FidelityFX, and any Native output except 4K.");
+            else if(c.output>2 || c.resolve==9)
+                hint("One launch. Use 100% game scale. If memory runs low, regular Native takes over until restart.");
+            else hint("One launch. Use 100% game scaling. Unsupported devices and passes keep regular Native.");
             if(c.portable() && app.checks.headset) {
                 const auto pos=app.output.find("Multiview GPU: ");
                 if(pos!=std::string::npos) hint(app.output.substr(pos,app.output.find_first_of("\r\n",pos)-pos).c_str());

@@ -32,12 +32,13 @@ take **--epic**; without it they select Steam regardless of the GUI selection.
 
 ## Choose a renderer
 
-**Native 2.3 / Vulkan multiview (test)** is an optional single-launch
+**Native 2.4 / Vulkan multiview (test)** is an optional single-launch
 optimization. It is available on System OpenXR, SteamVR via OpenXR,
 the WMR shortcut in the launcher and the simulator. Choose Native in
-DetroitVRLauncher.exe, then Graphics. For a headset choose Desktop,
-Quality or Ultra; use 100% in-game resolution scaling, Game scene scale,
-Auto transfer and Balanced resolve. Select the checkbox last. To compare
+DetroitVRLauncher.exe, then Graphics. For a headset choose any Native output
+except 4K; use 100% in-game resolution scaling, Game scene scale, Auto
+transfer and Balanced or FidelityFX resolve. Start with Desktop or Ultra
+and Balanced. Select the checkbox last. To compare
 regular Native, restart without checking it. Start-*.cmd files are optional
 shortcuts and do not inherit the graphical launcher settings.
 
@@ -45,8 +46,10 @@ Detect headset reports the runtime GPU as a candidate, not proof. Detroit's
 device and each geometry pass are checked again. In the Rendering page
 (F7), Armed means ready, Recorded means commands were built, and GPU
 confirmed means at least one guarded batch ran during this session. Native
-fallback means the device check failed. Unsupported passes keep the normal
-stereo renderer. See Diagnostics for reasons and cumulative counts.
+fallback means the device, output or memory check failed. FidelityFX and
+outputs above Ultra require a reported local memory budget. Losing the
+reserve during play disables multiview until restart. Unsupported individual
+passes keep regular Native. See Diagnostics for reasons and cumulative counts.
 
 Start the corresponding game client normally. Open **DetroitVRLauncher.exe**,
 choose the installation, runtime and renderer, then **Launch VR**. A new Epic
@@ -139,7 +142,8 @@ need a previous frame. These modes do not add render samples or raise
 Detroit's source resolution. Try Ultra (1440p), Game scene scale and
 100% XR scale with multiview off. Compare Edge first, then Reconstruct.
 If moving objects leave trails, use Edge. Return to Balanced if the
-extra GPU work affects delivery. Headset multiview still requires Balanced.
+extra GPU work affects delivery. Headset multiview supports Balanced or
+FidelityFX, not Edge or Reconstruct.
 Reconstruct slows recovery after a sustained GPU overrun. It can reduce
 the expansion above tile size to half, then a quarter, then zero before
 pausing history. This does not resize the game or change your field of view.
@@ -237,9 +241,11 @@ Wide requires 6 GiB / 3456 MiB; Wide+ requires 7 GiB / 4608 MiB.
 These two follow a separate ladder (Wide+ to Wide to Ultra), not the
 Ultra+ ladder. They preserve the aspect ratio and lens projection. With
 Reconstruct or FidelityFX, Wide keeps extra horizontal samples when the GPU
-budget requires reducing the resolved image. Wide multiview is simulator-only.
-Above Wide+ (3072x1728), the snapshot pool does not capture depth and
-velocity; use a smaller tier to test history.
+budget requires reducing the resolved image. The normal depth and velocity
+capture limit is Wide+ (3072x1728). Only an admitted Ultra+ multiview trial
+with FidelityFX can also use 3200x1800 guides. If the memory reserve,
+matching depth or motion is missing, don't assume temporal history is active.
+4K has neither multiview nor these guides.
 
 **GPU budget** is the share of a display period targeted for XR upload,
 not a limit on total game frame time. Start with Auto (18%). Quality

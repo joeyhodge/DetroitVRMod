@@ -70,6 +70,8 @@ struct Driver {
     VkDevice d{};
     VkQueue q{};
     uint32_t family{};
+    uint32_t timestamp_bits{};
+    float timestamp_period{};
     VkCommandPool pool{};
     VkCommandBuffer cb{};
     VkPhysicalDeviceMemoryProperties props{};
@@ -117,6 +119,12 @@ struct Driver {
         constexpr auto needed=VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT;
         for(;family<n;++family) if((queues[family].queueFlags&needed)==needed) break;
         if(family==n) return 77;
+        if(task==Task::Multiview) {
+            VkPhysicalDeviceProperties properties{};
+            vkGetPhysicalDeviceProperties(pd,&properties);
+            timestamp_period=properties.limits.timestampPeriod;
+            timestamp_bits=queues[family].timestampValidBits;
+        }
         float priority=1;
         VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue.queueFamilyIndex=family;queue.queueCount=1;queue.pQueuePriorities=&priority;
@@ -815,7 +823,8 @@ static int check_resolve(Driver& xr,VkBuffer host,const void* ptr) {
 }
 
 int check_marker_gpu(VkDevice,VkQueue,VkCommandBuffer,const VkPhysicalDeviceMemoryProperties&,const char*,const char*,const char*);
-int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,const char*,const char*);
+int check_mv_gpu(VkDevice,VkQueue,VkCommandBuffer,VkCommandPool,const VkPhysicalDeviceMemoryProperties&,
+                 const char*,const char*,const char*,uint32_t,float);
 
 // Exercise the production depth transfer, including nonzero offsets and
 // re-recording, without a game capture. Each patch has a unique exact float.
@@ -1004,10 +1013,11 @@ int main(int argc,char** argv) {
             if(auto result=check_depth(gpu,format)) return result;
         return 0;
     }
-    if(argc==4 && !strcmp(argv[1],"--multiview")) {
+    if((argc==4 && !strcmp(argv[1],"--multiview")) || (argc==5 && !strcmp(argv[1],"--multiview-quality"))) {
         Driver gpu;
         if(int ret=gpu.init(Driver::Task::Multiview)) return ret;
-        return check_mv_gpu(gpu.d,gpu.q,gpu.cb,gpu.pool,gpu.props,argv[2],argv[3]);
+        return check_mv_gpu(gpu.d,gpu.q,gpu.cb,gpu.pool,gpu.props,argv[2],argv[3],argc==5 ? argv[4] : nullptr,
+                            gpu.timestamp_bits,gpu.timestamp_period);
     }
     if(argc==3 || argc==4) {
         Driver gpu;

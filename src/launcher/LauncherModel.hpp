@@ -106,9 +106,11 @@ struct Options {
         output=int(index);
     }
     bool can_multiview() const {
-        if(stereo!=1) return false;
-        if(runtime>=0 && runtime<=2) return output<=2 && (large_native() || !scene) && !resolve && !transfer;
-        return runtime==3 && (output<=2 || output==6 || output==7) && (large_native() || !scene);
+        if(!valid() || stereo!=1 || output==5 || (!large_native() && scene)) return false;
+        // Keep the original simulator comparison modes. The new large
+        // targets must use the same transfer and resolve as the headset.
+        if(runtime==3 && (output<=2 || output>=6)) return true;
+        return !transfer && (resolve==0 || resolve==9);
     }
     bool operator==(const Options&) const = default;
     bool portable() const {return runtime<2;}
@@ -310,7 +312,8 @@ struct MultiviewReport {
         }
         if(line.find("Native MV: paired geometry armed")!=line.npos) {*this={};armed=true;}
         if(line.find("Native MV: audit only;")!=line.npos) {*this={};audit=true;}
-        if(line.find("Native MV batch:")==line.npos) return;
+        // In-flight batches may retire after the device switched to packed Native.
+        if(!unavailable.empty() || line.find("Native MV batch:")==line.npos) return;
         // Guard decisions are cumulative, not per-interval counters.
         const auto ok=metric<unsigned>(line," gpuOk="),alt=metric<unsigned>(line," gpuFallback=");
         const auto bytes=metric<unsigned>(line," peakMiB="),cap=metric<unsigned>(line," cap=");

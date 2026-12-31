@@ -29,6 +29,11 @@ int main(int argc,char** argv) {
     {
         using Route=StockDisplayLaunch;
         using Trial=mv::Trial;
+        static_assert(reconstruction::guide_size(reconstruction::maximum_plane));
+        static_assert(!reconstruction::guide_size(0) && !reconstruction::guide_size(reconstruction::ultra_plane));
+        static_assert(!reconstruction::guide_size(reconstruction::ultra_plane,{2880,2000}));
+        static_assert(reconstruction::guide_size(reconstruction::ultra_plane,{3200,1800}));
+        static_assert(!reconstruction::guide_size(3840ull*2160*4,{3840,2160}));
         mv::Support support{};
         CHECK(mv::probe({},nullptr,{},VK_API_VERSION_1_1,support)!=nullptr);
         support={2,2,4096,true,true,true};
@@ -69,7 +74,15 @@ int main(int argc,char** argv) {
         CHECK(!mv::within_extent(Trial::Desktop,1922,1080) && !mv::within_extent(Trial::Desktop,1920,1081));
         CHECK(!mv::within_extent(Trial::Desktop,1919,1080) && !mv::within_extent(Trial::Desktop,0,1080));
         CHECK(mv::within_extent(Trial::Simulator,2560,1440) && !mv::within_extent(Trial::Simulator,2880,1620));
-        CHECK(mv::within_extent(Trial::Simulator,2688,1512) && mv::within_extent(Trial::Audit,3072,1728));
+        CHECK(!mv::within_extent(Trial::Simulator,2688,1512) && !mv::within_extent(Trial::Simulator,3200,1800));
+        CHECK(mv::tier(L"2160")==Trial::Off && mv::tier(L"1800p")==Trial::Off);
+        for(auto scope:{Trial::Quality,Trial::Ultra,Trial::Wide,Trial::Detail,Trial::WidePlus,Trial::UltraPlus}) {
+            const auto h=mv::output_height(scope);
+            const auto dims=output::size(h);
+            CHECK(mv::matches_output(scope,h) && !mv::matches_output(scope,0) && !mv::matches_output(scope,h-1));
+            CHECK(mv::within_extent(scope,dims.width,dims.height));
+            CHECK(!mv::within_extent(scope,dims.width-2,h) && !mv::within_extent(scope,dims.width,h+1));
+        }
         CHECK(!mv::within_extent(Trial::Ultra,2688,1512) && !mv::within_extent(Trial::Simulator,3072,1440));
         for(std::wstring_view tag:{L"Q",L"U"}) {
             const auto high=[&](std::wstring_view k){
@@ -155,7 +168,7 @@ int main(int argc,char** argv) {
         CHECK(!inputs.append(a,64,0,1,32) && inputs.used==32 && inputs.regions.size()==35);
         CHECK(inputs.append(b,64,0,1,32) && inputs.runs[31].count==2);
     }
-    if(argc==4 && std::string_view(argv[1])=="--multiview") {
+    if((argc==4 || argc==5) && std::string_view(argv[1])=="--multiview") {
         const auto convert=[](const fs::path& in,const fs::path& output) {
             auto words=read_spv(in);
             auto mv=vertex_variant(words,true);
@@ -168,6 +181,13 @@ int main(int argc,char** argv) {
         };
         if(fs::is_regular_file(argv[2])) {
             CHECK(convert(argv[2],argv[3]));
+            if(argc==5) {
+                const auto packed=vertex_variant(read_spv(argv[2]));
+                CHECK(packed);
+                std::ofstream file(argv[4],std::ios::binary);
+                file.exceptions(std::ios::badbit|std::ios::failbit);
+                file.write(reinterpret_cast<const char*>(packed->code.data()),packed->code.size()*4);
+            }
             return 0;
         }
         fs::create_directories(argv[3]);

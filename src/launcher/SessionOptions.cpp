@@ -92,7 +92,7 @@ Request parse(std::span<const Wide> args) {
     require(!o.budget || adaptive(o.resolve),"Select an adaptive resolve for a performance profile.");
     require(!o.output || (o.stereo==1 && !o.scene),"Native output requires Native with game scene scale.");
     require(!o.multiview || (!req.ask && !detect && o.can_multiview() && !o.scene && (!req.audit || req.simulator())),
-            "Multiview requires explicit Native at game scale. Headsets: Desktop through Ultra, Balanced resolve, Auto transfer. Audit is simulator-only.");
+            "Multiview requires Native at game scale, up to Ultra+ (not 4K), Auto transfer and Balanced or FidelityFX. Audit is simulator-only.");
     require(req.simulator() || !(req.g2 || req.sample || req.seconds || !req.simulator_manifest.empty()),
             "Simulator switches require -Mode Simulator.");
     require(!req.sample || o.stereo==1,"SampleAtlas needs Native.");
@@ -146,9 +146,10 @@ void configure_game(Environment& v,const Request& req,const Path& root,const Pat
     const bool native=o.stereo==1;
     if(o.multiview && !req.simulator()) {
         require(o.can_multiview() && !o.scene && !req.audit && game_scale==100,
-                "Headset multiview requires Native, 100% game scale, Desktop through Ultra, Balanced and Auto.");
+                "Headset multiview requires Native, 100% game scale, up to Ultra+, Auto and Balanced or FidelityFX.");
+        const Wide tier=o.output==0 ? L"1" : o.output==1 ? L"Q" : o.output==2 ? L"U" : widen(nativeOutputs[o.output]);
         v[o.portable() ? L"DETROITVR_OPENXR_MULTIVIEW" : L"DETROITVR_WMR_MULTIVIEW"]=
-            o.output==1 ? L"Q" : o.output==2 ? L"U" : L"1";
+            o.resolve==9 ? L"F"+tier : tier;
     }
     if(req.install.epic) {
         v[req.simulator() ? L"DETROITVR_EPIC_SIMULATOR" :

@@ -58,15 +58,21 @@ struct Request {
     VkPhysicalDeviceMultiviewFeatures features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
     ConditionChain chain{};
     bool indirect{};
+    bool quality{},largeGuides{};
     Trial scope{};
     const char* reason{};
     unsigned mode{},maxInstance{};
     std::vector<const char*> extensions;
-    void prepare(VkInstance,PFN_vkGetInstanceProcAddr,VkPhysicalDevice,uint32_t,VkDeviceCreateInfo&) noexcept;
+    void prepare(VkInstance,PFN_vkGetInstanceProcAddr,VkPhysicalDevice,uint32_t,VkDeviceCreateInfo&,uint32_t) noexcept;
 };
 inline std::atomic_uint mode{};
-inline bool observing() noexcept { return mode.load(std::memory_order_relaxed)!=0; }
+inline bool observing() noexcept {
+    return mode.load(std::memory_order_relaxed)!=0 && status.load(std::memory_order_relaxed)!=Status::Fallback;
+}
 inline bool enabled() noexcept { return mode.load(std::memory_order_relaxed)==2; }
+// Keep enabled() true while draining: deferred original commands and
+// recording-scoped leases still need the end/reset/free hooks.
+inline bool accepting() noexcept {return enabled() && status.load(std::memory_order_relaxed)!=Status::Fallback;}
 void open(const DeviceState&,const Request&) noexcept;
 void close(VkDevice) noexcept;
 void buffer(VkDevice,VkBuffer,const VkBufferCreateInfo*) noexcept;

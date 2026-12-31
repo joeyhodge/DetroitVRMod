@@ -10,6 +10,7 @@ namespace detroitvr::mv {
 struct Support {
     uint32_t views{},viewports{},maxInstance{};
     bool multiview{},multiViewport{},viewportIndex{},conditional{},budget{};
+    uint32_t storageRange{};
 
     constexpr const char* unavailable() const noexcept {
         if(!multiview || views<2) return "requires two Vulkan multiview views";
@@ -38,6 +39,7 @@ inline const char* probe(VkInstance instance,PFN_vkGetInstanceProcAddr get,VkPhy
     out.views=limits.maxMultiviewViewCount;
     out.maxInstance=limits.maxMultiviewInstanceIndex;
     out.viewports=props.properties.limits.maxViewports;
+    out.storageRange=props.properties.limits.maxStorageBufferRange;
     out.multiview=supported.multiview!=VK_FALSE;
     out.multiViewport=query.features.multiViewport!=VK_FALSE;
     uint32_t count{};

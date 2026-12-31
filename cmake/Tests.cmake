@@ -35,7 +35,7 @@ add_test(NAME DetroitVRPipelineWork COMMAND DetroitVRPipelineWorkTests)
 set_tests_properties(DetroitVRPipelineWork PROPERTIES TIMEOUT 15)
 set(mv_fixture "${CMAKE_BINARY_DIR}/fixtures/StockMultiview")
 add_test(NAME DetroitVRMultiviewShader COMMAND DetroitVRStockAtlasTests --multiview
-    "${mv_fixture}.vert.spv" "${mv_fixture}.two.spv")
+    "${mv_fixture}.vert.spv" "${mv_fixture}.two.spv" "${mv_fixture}.one.spv")
 set_tests_properties(DetroitVRMultiviewShader PROPERTIES FIXTURES_SETUP mv_program)
 add_test(NAME DetroitVRMultiviewValidate COMMAND "${spirv-val_EXE}" --target-env vulkan1.1 "${mv_fixture}.two.spv")
 set_tests_properties(DetroitVRMultiviewValidate PROPERTIES FIXTURES_REQUIRED mv_program)
@@ -54,14 +54,16 @@ if(DVR_TEST_VULKAN)
         "${CMAKE_BINARY_DIR}/fixtures/StockMarker.vert.spv" "${CMAKE_BINARY_DIR}/fixtures/StockMarker.frag.spv")
     add_test(NAME DetroitVRMultiviewGpu COMMAND DetroitVRStockGpuTransferTests --multiview
         "${mv_fixture}.two.spv" "${mv_fixture}.frag.spv")
-    set_tests_properties(DetroitVRMultiviewGpu PROPERTIES FIXTURES_REQUIRED mv_program
+    add_test(NAME DetroitVRMultiviewQualityGpu COMMAND DetroitVRStockGpuTransferTests --multiview-quality
+        "${mv_fixture}.two.spv" "${mv_fixture}.frag.spv" "${mv_fixture}.one.spv")
+    set_tests_properties(DetroitVRMultiviewGpu DetroitVRMultiviewQualityGpu PROPERTIES FIXTURES_REQUIRED mv_program
         FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD-")
     foreach(layout IN ITEMS solid batch)
         add_test(NAME DetroitVRStockPromptGpu-${layout} COMMAND DetroitVRStockGpuTransferTests --${layout}
             "${CMAKE_BINARY_DIR}/fixtures/StockPrompt.${layout}.vert.spv"
             "${CMAKE_BINARY_DIR}/fixtures/StockPrompt.${layout}.frag.spv")
     endforeach()
-    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu DetroitVRMultiviewGpu
+    set_tests_properties(DetroitVRStockGpuTransfer DetroitVRStockMarkerGpu DetroitVRMultiviewGpu DetroitVRMultiviewQualityGpu
         DetroitVRStockPromptGpu-solid DetroitVRStockPromptGpu-batch DetroitVRStockDepthGpu PROPERTIES
         LABELS hardware SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
 endif()

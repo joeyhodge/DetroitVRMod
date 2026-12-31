@@ -38,6 +38,12 @@ struct CacheBudget {
     VkDeviceSize promote(VkDeviceSize current) const noexcept {
         return std::min(ceiling,current<middle ? middle:high);
     }
+    // The measured headroom already excludes resident sidecars. Reserve
+    // space for streaming and the eye bridge even after filling the base tier.
+    bool fits_quality(VkDeviceSize resident,bool largeGuides=false) const noexcept {
+        const auto reserve=(largeGuides ? 1024 : 512)*MiB;
+        return heap!=UINT32_MAX && headroom>=reserve+(base-std::min(base,resident));
+    }
 };
 
 // Three capacity misses in nearby frames mean that the in-flight copies
@@ -172,7 +178,8 @@ public:
 
     template<class Api> bool attach(const Api& a,VkDevice device,
         const VkPhysicalDeviceMemoryProperties& props,VkCommandBuffer owner,Targets& t,
-        unsigned expansionHeap=UINT32_MAX) noexcept {
+        unsigned expansionHeap=UINT32_MAX,bool requireHeap=false) noexcept {
+        if(!budget || (requireHeap && expansionHeap>=props.memoryHeapCount)) return false;
         if(!t.renderPass || !owner || !t.size.width || !t.size.height || !t.pass.eligible()) return false;
         const auto n=t.pass.count;
         t.sides={};t.framebuffer={};
@@ -248,7 +255,7 @@ public:
                 if(!staged[j].image && !staged[j].prepare(a,device,t.size,t.pass.items[j].format,
                                                            j==t.pass.z,req[j])) return rollback(false);
                 if(req[j].size>available-needed) return rollback(true);
-                if(budget>CacheBudget::base && expansionHeap!=UINT32_MAX) {
+                if(requireHeap || (budget>CacheBudget::base && expansionHeap!=UINT32_MAX)) {
                     // Check the actual image's type bits; a static heap
                     // size or aggregate budget doesn't imply eligibility.
                     for(unsigned k=0;k<props.memoryTypeCount;++k) {

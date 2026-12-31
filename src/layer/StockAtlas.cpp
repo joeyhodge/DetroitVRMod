@@ -330,7 +330,7 @@ struct Job {
         const auto start=Clock::now();
         const auto status=once.run(demand,[&]() noexcept {
             mv::Program views{};
-            views.pass=paired;
+            if(paired && mv::accepting()) views.pass=paired;
             result=clone(recipe->info,vs,*vertex,pixel.get(),&views,stereo.get(),!demand);
             both=views.handle;
             layout=std::move(recipe->layout);
@@ -361,7 +361,7 @@ struct Compiler {
     std::unordered_map<VkPipelineLayout,std::shared_ptr<prewarm::Layout>> layouts;
     prewarm::PassPool passes;
     std::unordered_map<VkPipeline,std::shared_ptr<Job>> jobs;
-    std::unordered_map<std::string,std::weak_ptr<Job>> index;
+    prewarm::JobIndex<Job> index;
     prewarm::Queue<Job> queue{2};
 
     void remember(VkShaderModule h,const VkShaderModuleCreateInfo* ci,bool vertex) noexcept try {
@@ -408,8 +408,7 @@ struct Compiler {
             ++native_timing::otherSync;return false;
         }
         auto key=recipe->key(v->second.id,f==modules.end()?0:f->second.id,prog.multiview.pass);
-        std::shared_ptr<Job> task;
-        if(auto i=index.find(key);i!=index.end()) task=i->second.lock();
+        auto task=index.find(key);
         const bool shared=bool(task);
         if(!task) {
             task=std::make_shared<Job>();
@@ -419,8 +418,7 @@ struct Compiler {
             if(f!=modules.end()) task->pixel=f->second.pixel;
             task->paired=prog.multiview.pass;
             if(task->paired) task->stereo=stereo;
-            if(index.size()>=16384) index.clear(); // jobs owns every live result
-            index[std::move(key)]=task;
+            index.remember(std::move(key),task);
         }
         prog.scheduled=true;
         if(!jobs.emplace(prog.original,task).second) return false;
@@ -525,7 +523,7 @@ void module(VkDevice d,VkShaderModule h,const VkShaderModuleCreateInfo* info) no
         auto adjusted=marker_coverage_variant(words);
         if(!adjusted) adjusted=fx==LightProgram::Reflection || light_program(words,false)==LightProgram::Reflection ?
             reflection_variant(words,fx==LightProgram::Reflection) : vertex_variant(words);
-        if(adjusted && mv::enabled() && adjusted->light==LightProgram::None) {
+        if(adjusted && mv::accepting() && adjusted->light==LightProgram::None) {
             if(auto stereo=vertex_variant(words,true)) pair=std::make_shared<Variant>(std::move(*stereo));
         }
         if(adjusted) v=std::make_shared<Variant>(std::move(*adjusted));
@@ -571,7 +569,7 @@ void pipeline(VkDevice d,VkPipeline h,const VkGraphicsPipelineCreateInfo* p) noe
     if(entry==s.variants.end()) {++s.refused;return;}
     auto vertex=entry->second;
     std::shared_ptr<const Variant> pair;
-    if(mv::enabled()) if(auto i=s.views.find(p->pStages[vs].module);i!=s.views.end()) pair=i->second;
+    if(mv::accepting()) if(auto i=s.views.find(p->pStages[vs].module);i!=s.views.end()) pair=i->second;
     std::shared_ptr<const Variant> fragment;
     Program prog{};
     prog.original=h;
@@ -830,7 +828,8 @@ static void sample_guides(VkCommandBuffer cb,bool probing) {
     auto i=state.recordings.find(cb);
     if(i==state.recordings.end() || !f->valid()) return;
     auto& r=i->second;
-    auto plane=state.guides.acquire(state.api,state.device,4ull*f->size.width*f->size.height);
+    auto plane=state.guides.acquire(state.api,state.device,4ull*f->size.width*f->size.height,
+                                   mv::ultraGuides.load() ? f->size : VkExtent2D{});
     if(!plane) {++f->guideBusy;return;}
     auto writer=std::make_shared<reconstruction::Writer>(plane);
     if(depth) {++f->depthCopies;r.depthPlane=writer;r.depthOwner=f;}

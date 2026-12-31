@@ -4,8 +4,42 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 
 namespace detroitvr::atlas::prewarm {
+
+// The compiler gate serializes lookups. Jobs, not this index, own pipeline
+// lifetimes. When full, reclaim one expired key with bounded work rather
+// than dropping every warm lookup in the middle of a camera change.
+template<class Job,size_t Capacity=16384> class JobIndex {
+    std::unordered_map<std::string,std::weak_ptr<Job>> slots;
+    size_t cursor{};
+public:
+    std::shared_ptr<Job> find(const std::string& key) const {
+        const auto i=slots.find(key);
+        return i==slots.end() ? nullptr : i->second.lock();
+    }
+    void remember(std::string key,const std::shared_ptr<Job>& job) {
+        if(slots.size()>=Capacity) {
+            if(auto i=slots.find(key);i!=slots.end()) {
+                if(i->second.expired()) i->second=job;
+                return;
+            }
+            const auto buckets=slots.bucket_count();
+            for(size_t n=0;n<8 && n<buckets;++n) {
+                const auto b=cursor++%buckets;
+                auto i=slots.begin(b);
+                if(i!=slots.end(b) && i->second.expired()) {
+                    slots.erase(i->first);
+                    break;
+                }
+            }
+            if(slots.size()>=Capacity) return; // The new job can still run unindexed.
+        }
+        slots.insert_or_assign(std::move(key),job);
+    }
+};
 
 // A first bind can claim a queued recipe without draining the queue. A
 // background callback encountering an already claimed recipe never waits.

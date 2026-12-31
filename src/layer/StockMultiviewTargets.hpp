@@ -231,10 +231,10 @@ struct Targets {
             bytes+=(k==pass.z ? 5u:4u)*(unsigned(load(k))+unsigned(save(k)));
         return pixels()*bytes;
     }
-    bool copy_bound(size_t recorded) const noexcept {
+    bool copy_bound(size_t recorded,bool includeDepth=false) const noexcept {
         // Never move several full color surfaces for a handful of draws.
         // Recorded draw calls, not untrusted indirect instance counts.
-        return pass.colors && copy_weight()>(uint64_t(recorded)<<20);
+        return (pass.colors || includeDepth) && copy_weight()>(uint64_t(recorded)<<20);
     }
     // One fully verified opaque target, never a deferred MRT, UI or alpha
     // pass. Limit both total bytes and bytes per recorded indexed draw.
@@ -254,25 +254,26 @@ struct Targets {
     template<class Api> void transfer(const Api& a,VkCommandBuffer cb,unsigned k,bool unpack) const noexcept {
         const auto& item=pass.items[k];
         const auto& side=*sides[k];
-        std::array<VkImageCopy,4> copies{};
-        unsigned count{};
-        const auto copy=[&](VkImageAspectFlags aspect) {
-            for(unsigned eye:{0u,1u}) {
-                auto& c=copies[count++];
-                const auto r=region(eye);
-                c.srcOffset=c.dstOffset={r.offset.x,r.offset.y,0};
-                c.srcSubresource={aspect,0,unpack?0:eye,1};
-                c.dstSubresource={aspect,0,unpack?eye:0,1};
-                c.extent={r.extent.width,r.extent.height,1};
-            }
-        };
+        // Both images have the same format. Transfer depth + stencil in
+        // one image region per eye when both operations are requested.
+        VkImageAspectFlags aspects{};
         if(unpack ? item.loadOp==VK_ATTACHMENT_LOAD_OP_LOAD : item.storeOp==VK_ATTACHMENT_STORE_OP_STORE)
-            copy(k==pass.z?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT);
+            aspects|=k==pass.z?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT;
         if(k==pass.z && (unpack ? item.stencilLoadOp==VK_ATTACHMENT_LOAD_OP_LOAD :
                                   item.stencilStoreOp==VK_ATTACHMENT_STORE_OP_STORE))
-            copy(VK_IMAGE_ASPECT_STENCIL_BIT);
-        if(count) a.CmdCopyImage(cb,unpack?originals[k]:side.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-              unpack?side.image:originals[k],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,count,copies.data());
+            aspects|=VK_IMAGE_ASPECT_STENCIL_BIT;
+        if(!aspects) return;
+        std::array<VkImageCopy,2> copies{};
+        for(unsigned eye:{0u,1u}) {
+            auto& c=copies[eye];
+            const auto r=region(eye);
+            c.srcOffset=c.dstOffset={r.offset.x,r.offset.y,0};
+            c.srcSubresource={aspects,0,unpack?0:eye,1};
+            c.dstSubresource={aspects,0,unpack?eye:0,1};
+            c.extent={r.extent.width,r.extent.height,1};
+        }
+        a.CmdCopyImage(cb,unpack?originals[k]:side.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+              unpack?side.image:originals[k],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,2,copies.data());
     }
 
     // Called immediately after the original, now empty, load/store pass.
